@@ -8,7 +8,7 @@ import unittest
 
 import httpx
 
-from bocomadp_sdk import (
+from bocomadp import (
     InvalidAgentIdError,
     ManageClient,
     ManageClientError,

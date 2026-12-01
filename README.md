@@ -24,7 +24,6 @@ src/bocomadp/                  平台集成包
   services/                    Agent / Skill / Tool / 编排映射服务
   routers/                     平台管理端 HTTP 路由（不含场景业务）
   app.py                       平台应用装配入口
-src/bocomadp_sdk/              旧导入路径兼容层
 tests/                         单元测试
 scripts/migrate_agents.py      存量数据迁移 CLI
 config/                        依赖冻结与本地存储配置
