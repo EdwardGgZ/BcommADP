@@ -19,8 +19,10 @@ src/bocomadp/                  平台集成包
   migration.py                 存量 Agent 数据迁移
   config_mount/                SDK 配置文件生成与挂载
   sdk/manage_client.py         SDK /api/manage 客户端
+  scenarios/                   通用场景适配框架（注册/契约/事件/状态/身份）
+  scenarios_builtin/           内置场景实现，按 scene_code 分目录隔离
   services/                    Agent / Skill / Tool / 编排映射服务
-  routers/                     平台管理端 HTTP 路由
+  routers/                     平台管理端 HTTP 路由（不含场景业务）
   app.py                       平台应用装配入口
 src/bocomadp_sdk/              旧导入路径兼容层
 tests/                         单元测试
@@ -29,8 +31,9 @@ config/                        依赖冻结与本地存储配置
 runtime/                       SDK starter 运行资产与容器启动入口
 web/                           控制台前端（原通用控制台 UI 基线）
 deploy/mysql/init/             MySQL 初始化脚本
+deploy/mock/                   本地 Mock 服务（按 profile 启用）
 Dockerfile                     平台容器镜像
-docker-compose.yml             MySQL + Redis + 平台一键启动
+docker-compose.yml             MySQL + Redis + 平台 + 控制台一键启动
 wheels/                        本地 whl 制品目录（git 忽略）
 记录/                          原架构研读记录
 ```
@@ -138,6 +141,22 @@ docker compose logs -f platform
 
 控制台前端保留原通用控制台 UI，容器通过 nginx 将 `/api` 代理到平台服务。前端内部 API 路径仍沿用旧架构，后续需逐步适配到 SDK manage API。
 
+## 本地 Mock 服务
+
+默认四服务不启动 Mock；需要本地问答/召回闭环或身份链路时按需启用：
+
+```bash
+# FAQ 9400 + ELLM 9200
+docker compose --profile mock up -d
+
+# 追加 GUWP 9300
+docker compose --profile mock --profile mock-guwp up -d
+```
+
+平台容器内 FAQ / ELLM / GUWP 地址通过 compose 环境变量注入，使用 service 名（`faq`、`ellm`、`guwp`）而非 `127.0.0.1`。不启用 profile 时这些地址不可达，FAQ 短路按 fail-open 降级，不影响四服务启动。
+
+详见 `deploy/mock/README.md`。
+
 停止：
 
 ```bash
@@ -160,6 +179,7 @@ docker compose down -v
 - 编排映射与 target 校验；
 - SDK 配置文件挂载；
 - 存量数据迁移脚本；
-- FastAPI 平台路由骨架。
+- FastAPI 平台路由骨架；
+- 按 profile 启用的本地 Mock 服务。
 
-详细讨论与决策见 `docs/03-迁移开发待讨论事项.md`。
+能力覆盖三档与逐项取舍见 `openspec/changes/migrate-platform-to-bocomagent/design.md` D12–D18；详细讨论见 `docs/03-迁移开发待讨论事项.md`。

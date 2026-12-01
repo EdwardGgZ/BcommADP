@@ -1,0 +1,26 @@
+{
+  "portraits": [
+    {
+      "portraitContent": "偏好结论先行、要点列表式的回答。",
+      "portraitType": 1
+    },
+    {
+      "portraitContent": "关注对公账户余额、跨境汇款与结售汇业务。",
+      "portraitType": 2
+    }
+  ],
+  "memories": [
+    {
+      "memory": "用户此前咨询过对公账户的跨境汇款手续费与到账时效。",
+      "score": 0.9
+    },
+    {
+      "memory": "用户偏好用表格对比不同存款产品的起存金额与利率。",
+      "score": 0.85
+    },
+    {
+      "memory": "用户所在机构为华东地区分行，关注季度考核口径。",
+      "score": 0.8
+    }
+  ]
+}

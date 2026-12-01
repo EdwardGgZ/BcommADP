@@ -4,12 +4,12 @@
 
 ### Requirement: 会话与消息接口契约
 
-上游调用方 MUST 使用目标框架的会话与消息接口，事件流 MUST 使用框架生成的 AG-UI SSE 事件。
+上游调用方 MUST 使用 SDK 的会话与消息接口，事件流 MUST 使用 SDK 生成的 AG-UI SSE 事件。
 
 #### Scenario: 建会话与发消息
 
 - **GIVEN** 一个上游业务系统需要发起智能体问答
-- **WHEN** 调用目标框架接口
+- **WHEN** 调用平台 API
 - **THEN** MUST 使用 `/api/sessions` 创建会话
 - **AND** MUST 使用 `/api/sessions/{id}/messages` 发送消息
 - **AND** MUST 通过对应 `/stream` 接口订阅事件流
@@ -20,83 +20,124 @@
 - **WHEN** 事件流推送到前端
 - **THEN** 确认卡片与错误码 MUST 符合 AG-UI 事件约定
 - **AND** 前端 MUST 能通过 confirm 接口续跑被暂停的任务
+- **AND** AG-UI MUST 作为平台内部标准协议，本期 MUST NOT 开放场景自定义事件
 
-### Requirement: 身份统一
+### Requirement: 智能体标识映射
 
-平台调用 MUST 以 GUWP 为唯一身份来源，旧版 `X-User-ID`、`login_name`、`user_name` 头 MUST 被替换。
+平台对外 MUST 统一使用 `agent_id`，其值等于 SDK 的 `agent_code`；SDK 自生成的字符串 `agent_id` 平台 MUST NOT 使用。
 
-#### Scenario: 合法身份请求
+#### Scenario: 标识转换
+
+- **GIVEN** 管理端或场景前端传入平台 `agent_id`
+- **WHEN** 调用 SDK manage API 或会话接口
+- **THEN** 适配层 MUST 将其映射为 `agent_code`
+- **AND** 返回给调用方的字段 MUST 还原为 `agent_id`
+
+#### Scenario: 旧标识不保留
+
+- **GIVEN** 存量平台使用服务端 UUID 作为 Agent 主键
+- **WHEN** 执行迁移
+- **THEN** 旧 UUID MUST NOT 保留，MUST 按平台 `agent_id`（即 SDK `agent_code`）重建关联
+
+### Requirement: 身份与鉴权分层
+
+业务 API MUST 以 GUWP 为唯一身份来源；管理端 API MUST 走独立管理鉴权，不经 GUWP。
+
+#### Scenario: 业务 API 合法身份请求
 
 - **GIVEN** 请求携带合法 `guwptoken`
-- **WHEN** 调用任意需要身份的会话接口
+- **WHEN** 调用任意需要身份的业务接口
 - **THEN** 服务 MUST 解析出用户身份并绑定会话
 - **AND** `/auth/me` MUST 返回一致身份信息
 
-#### Scenario: 无身份请求
+#### Scenario: 业务 API 无身份请求
 
 - **GIVEN** 请求未携带任何身份凭证
-- **WHEN** 调用需要身份的会话接口
+- **WHEN** 调用需要身份的业务接口
 - **THEN** 路由层 MUST 返回 401
-- **AND** 不得回退到 `X-User-ID` 等旧头
+- **AND** MUST NOT 回退到 `X-User-ID`、`login_name`、`user_name` 等旧头
+- **AND** 微应用 SDK 缺失时 HTTP 直连 MUST 可作为预期降级
 
-### Requirement: 本地存储资源优先接入
+#### Scenario: 管理端独立鉴权
 
-初期数据库与存储资源服务 MUST 在本地部署接入：MySQL 8.4.6 容器、Redis standalone 与 Mock 服务；生产切换 MUST 仅通过环境变量完成，不改业务代码。
+- **GIVEN** 管理端请求访问 `/api/manage/*` 或平台管理路由
+- **WHEN** 请求经内网网关进入
+- **THEN** 网关 MUST 校验独立运营账号 token（对应 `X-Admin-Token`）
+- **AND** 无 token 或无效 token MUST 被拒绝
+- **AND** 管理端 MUST NOT 依赖 GUWP 登录态
 
-#### Scenario: 本地数据库与缓存启动
+#### Scenario: 开放访问语义兼容
 
-- **GIVEN** 本地无行内 OceanBase 与 Redis 服务
-- **WHEN** 执行一键启动脚本
-- **THEN** MySQL 8.4.6 容器 MUST 提供 `bocomagent` 库与 utf8mb4 字符集
+- **GIVEN** 本期不按用户/场景做 `agent_id` 可见性白名单
+- **WHEN** 已通过身份校验的用户访问不同 Agent
+- **THEN** 平台 MUST 保留原平台开放访问语义
+- **AND** GUWP 身份 MUST 仅用于审计与用量统计
+
+### Requirement: 本地存储资源与一键部署
+
+初期运行形态 MUST 为 `docker compose` 一键启动的 MySQL、Redis、platform、console 四个服务；生产切换 MUST 仅通过环境变量完成，不改业务代码。
+
+#### Scenario: 一键启动
+
+- **GIVEN** 本地无行内数据库、缓存与对象存储
+- **WHEN** 执行 `docker compose up -d --build`
+- **THEN** MySQL 8.4.6、Redis 7.4、platform、console 四个服务 MUST 全部 healthy
+- **AND** MySQL MUST 提供 `bocomagent` 库与 utf8mb4 字符集
 - **AND** MUST NOT 使用 MySQL 8.4 已移除的 `mysql_native_password` 参数
-- **AND** Redis MUST 以 standalone 模式在 127.0.0.1:6379 可达
+- **AND** `docker compose config` MUST 通过校验
 
 #### Scenario: 建表与表所有权
 
 - **GIVEN** 本地数据库为空库
 - **WHEN** 服务启动
-- **THEN** `init_db` MUST 创建 `sessions`、`messages`、`webhook_config` 与记忆表
+- **THEN** SDK MUST 创建运行态表与 19 张配置表
 - **AND** 6 张管理态表 MUST 仅由框架在 `database` 模式下创建和写入
-- **AND** 工程 MUST NOT 手工修改任何运行态或管理态表结构
+- **AND** 平台管理 API MUST NOT 改写任何运行态或管理态表结构
 
 #### Scenario: 本地 Mock 与外部服务
 
 - **GIVEN** 行内 ELLM/GUWP/技能市场/FAQ/记忆服务不可达
-- **WHEN** 执行 `mock/start.sh --all`
-- **THEN** ELLM(9200)、GUWP(9300)、skillhub(9090)、jiaoxin-mcp(8080)、FAQ(9400)、memory(9401) MUST 全部启动
+- **WHEN** 在本地联调
+- **THEN** 平台 MUST 支持通过 Mock 服务或本地降级链路完成验证
 - **AND** OSS 配置留空时上传 MUST 走本地目录降级
-
-#### Scenario: 存量会话迁移
-
-- **GIVEN** 旧平台中存在历史会话与消息
-- **WHEN** 执行迁移脚本
-- **THEN** 会话与消息 MUST 可在新服务中查询
-- **AND** 迁移脚本 MUST 输出条数与抽取校验结果
-
-#### Scenario: 用户隔离
-
-- **GIVEN** 两个不同用户各有会话
-- **WHEN** 任一用户请求读取对方会话
-- **THEN** 服务 MUST 拒绝访问
-- **AND** 工作区中的文件与工具执行结果 MUST 按用户隔离
+- **AND** compose 服务集合 MUST NOT 依赖原 `mock/start.sh --all` 六服务作为启动前提
 
 #### Scenario: 生产切换
 
 - **GIVEN** 本地验证已完成
 - **WHEN** 切换到 sit/uat/prd 环境
-- **THEN** 仅 `.env.{sit,uat,prd}` 中的数据库/Redis/GUWP/ELLM/OSS 地址与凭据发生变化
+- **THEN** 仅 `.env.{sit,uat,prd}` 与 compose 环境变量中的数据库/Redis/GUWP/ELLM/OSS 地址与凭据发生变化
 - **AND** 业务代码与配置结构 MUST 保持不变
+- **AND** 行内基础设施切换清单 MUST 经平台方确认后方可执行
+
+### Requirement: 控制台前端接入
+
+平台 MUST 提供可操作的控制台前端，并通过同源 `/api` 代理访问平台服务。
+
+#### Scenario: 控制台容器
+
+- **GIVEN** `web/` 中已恢复原架构通用控制台
+- **WHEN** compose 启动
+- **THEN** console 服务 MUST 在 `http://localhost:3000` 可访问
+- **AND** nginx MUST 将 `/api/` 代理到 `platform:8012`
+
+#### Scenario: SSE 长连接代理
+
+- **GIVEN** 前端订阅 `/api/sessions/{id}/stream`
+- **WHEN** nginx 转发请求
+- **THEN** MUST 关闭 proxy buffering 并设置长连接超时
+- **AND** 事件流 MUST 不被网关缓冲或提前截断
 
 ### Requirement: 可观测与开关治理
 
-迁移后的服务 MUST 保持 trace_id 日志贯通与指标采集，工作区开关与配置生效方式 MUST 可审计。
+迁移后的服务 MUST 保持 trace_id 日志贯通与指标采集，并按 `agent_id` + `scenario_id` 维度统计用量。
 
 #### Scenario: 链路追踪
 
 - **GIVEN** 一次完整问答包含模型调用与工具调用
 - **WHEN** 查询日志与指标
 - **THEN** 模型与工具 span MUST 串联在同一 trace_id 下
-- **AND** token 消耗与预算告警指标 MUST 可采集
+- **AND** token 预算 MUST 按 `agent_id` 统计，`scenario_id` MUST 作为标签维度
 
 #### Scenario: 发布窗口区分
 
@@ -104,3 +145,147 @@
 - **WHEN** 执行灰度发布
 - **THEN** 发布流程 MUST 将两类配置拆分为不同窗口
 - **AND** 每个窗口 MUST 有对应验收检查项
+
+### Requirement: 跨实例调用契约
+
+平台 MUST 复用 SDK 的跨实例 REST/MCP 调用与暴露白名单，不重建原平台自研 A2A 协议。
+
+#### Scenario: 暴露白名单
+
+- **GIVEN** `remote_expose.yml` 的 `exposed_agents` 为空或未配置
+- **WHEN** 调用方请求 `/agents/discovery` 或 `/agents/invoke`
+- **THEN** 该 Agent MUST 对外不可见且不可调用
+- **AND** 名单内 Agent MUST 按发现即授权语义开放
+
+#### Scenario: HITL 旁路授权
+
+- **GIVEN** 某 Agent 的 `allow_hitl_bypass: true`，调用方声明跳过 HITL
+- **WHEN** 执行跨实例调用
+- **THEN** 绕过确认 MUST 同时满足服务方授权与调用方声明
+- **AND** 任一条件不满足时 MUST 返回 `requires_confirmation`
+
+### Requirement: 平台治理能力保留
+
+原平台具备而 SDK 缺失的调度、凭证、用量与审计能力 MUST 由平台侧自建，不得因 SDK 未提供而消失。
+
+#### Scenario: 定时调度
+
+- **GIVEN** 原平台存在 schedule 定时任务
+- **WHEN** 迁移到 SDK 基线
+- **THEN** 平台 MUST 提供业务侧表、管理端 CRUD 与执行器
+- **AND** MUST 与 SDK webhook 事件回调区分
+
+#### Scenario: 凭证管理
+
+- **GIVEN** SDK `credential_model_router` 已实现但未挂载
+- **WHEN** 平台需要凭证管理
+- **THEN** 平台 MUST 评估挂载可行性，不可行时 MUST 自建
+- **AND** 密钥 MUST NOT 明文出现在响应或日志
+
+#### Scenario: token 预算与用量
+
+- **GIVEN** 一次问答产生 token 消耗
+- **WHEN** 查询用量
+- **THEN** MUST 按 `agent_id` 统计并按 `scenario_id` 打标签
+- **AND** 超出预算时 MUST 触发告警或护栏
+
+#### Scenario: 统一审计查询
+
+- **GIVEN** manage 操作人列与 HITL 审计表已有数据
+- **WHEN** 审计人员查询
+- **THEN** 平台 MUST 提供按时间、操作人、Agent 检索的统一接口
+- **AND** 审计记录 MUST 可关联 trace_id
+
+### Requirement: mock 按需接入
+
+本地 mock 服务 MUST 通过独立 compose profile 按需启用，不得成为默认四服务的启动前提。
+
+#### Scenario: profile 隔离
+
+- **GIVEN** 执行默认 `docker compose up -d --build`
+- **WHEN** 服务启动完成
+- **THEN** 默认仅 MySQL、Redis、platform、console 四个服务就绪
+- **AND** mock 服务 MUST NOT 因默认启动而拉起
+
+#### Scenario: FAQ 与 ELLM 闭环
+
+- **GIVEN** 执行 `docker compose --profile mock up -d`
+- **WHEN** 平台容器访问 FAQ 或 ELLM
+- **THEN** mock 服务 MUST 监听 `0.0.0.0` 且可经 compose service 名访问
+- **AND** 平台配置 MUST NOT 使用 `127.0.0.1` 指向 mock 端口
+
+#### Scenario: 可选 mock
+
+- **GIVEN** 身份链路或 SkillHub/MCP/记忆场景需要 mock
+- **WHEN** 启用对应服务
+- **THEN** GUWP 9300、SkillHub 9090、JiaoXin MCP 8080、Memory 9401 MUST 可独立启用
+- **AND** OSS MUST 按空配置走本地目录降级
+
+### Requirement: 场景前端接入
+
+场景前端 MUST 通过平台适配层接入，Agent 配置 MUST 固定在 SDK 配置真源，场景业务配置 MUST 由场景后端持有；前端 MUST NOT 直接改动 Agent 配置或用演示数据冒充后端能力。场景适配器 MUST 以 `scene_code` 注册到通用框架，具体路径、事件与状态由场景实现提供。
+
+#### Scenario: 固定 Agent 标识
+
+- **GIVEN** 深度研究等场景前端需要调用智能体
+- **WHEN** 发起会话或任务
+- **THEN** 前端 MUST 使用平台固定的 `agent_id`
+- **AND** 平台 MUST 映射为 SDK `agent_code`，Agent 的 systemPrompt/skills/tools/memory MUST 保持由 SDK 配置真源管理
+
+#### Scenario: 事件协议映射
+
+- **GIVEN** SDK 产出 AG-UI 事件，场景前端约定 `plan`/`step`/`section`/`progress`/`done`/`error`/`ping` 事件
+- **WHEN** 事件流推送到场景前端
+- **THEN** 平台适配层 MUST 完成两类事件的语义映射
+- **AND** MUST 保留 `id:` 与 `Last-Event-ID` 重放能力
+- **AND** MUST NOT 把场景自定义事件作为平台内部协议
+
+#### Scenario: 任务状态机封装
+
+- **GIVEN** 场景前端需要「建任务 → 确认计划 → 执行 → 追问 → 取消/重试」
+- **WHEN** 调用 `/api/v1/research/tasks/*`
+- **THEN** 平台 MUST 基于 SDK `/api/sessions` 与 `/messages` 封装状态机
+- **AND** 状态与前端契约 MUST 一致，失败与取消 MUST 可回放
+
+#### Scenario: 身份与响应字段映射
+
+- **GIVEN** 场景前端约定 `Bearer <token>`/Cookie 与 `{code,message,data}` 响应
+- **WHEN** 调用业务 API
+- **THEN** 平台 MUST 以 GUWP 为唯一身份源并把 `/auth/me` 字段映射为前端所需结构
+- **AND** 无凭证请求 MUST 返回 401，MUST NOT 回退旧身份头
+
+### Requirement: 原平台能力看齐
+
+平台 MUST 按原平台后端证据迁移可看齐的能力；原平台无后端依据的能力 MUST 标注为场景新增并单独决策，不得冒充看齐原平台。
+
+#### Scenario: 有后端证据的能力
+
+- **GIVEN** 运营报表、用量统计、知识库与跨知识搜索、文档上传解析、产物打包下载、审批人角色白名单
+- **WHEN** 迁移到平台
+- **THEN** 这些能力 MUST 按原平台路由与服务口径迁移
+- **AND** 验收 MUST 引用原平台后端证据，不得仅引用前端页面
+
+#### Scenario: 无后端证据的能力
+
+- **GIVEN** 研究报告管理、成果模板、数据源启停、通知公告、用户偏好后端、通用管理员权限配置、完整研究任务两段式状态机
+- **WHEN** 规划场景接入
+- **THEN** 每项 MUST 在 `tasks.md` 标注为场景新增并明确自建或放弃
+- **AND** MUST NOT 以「原平台已有」为理由跳过取舍
+
+### Requirement: 外部研究引擎边界
+
+外部深度研究引擎 MUST 作为算法参考或独立服务接入，MUST NOT 成为平台内部底座或默认 compose 服务。
+
+#### Scenario: 引擎定位
+
+- **GIVEN** deer-flow 等 LangGraph 研究后端
+- **WHEN** 接入深度研究场景
+- **THEN** 其编排、搜索工具、报告持久化能力 MUST 仅作为实现参考或经平台适配层调用
+- **AND** MUST NOT 并入平台默认 compose 四服务，MUST NOT 共享平台数据库表结构
+
+#### Scenario: 协议与身份隔离
+
+- **GIVEN** 外部引擎使用非 AG-UI 事件与非 GUWP 身份头
+- **WHEN** 平台调用该引擎
+- **THEN** 事件 MUST 经平台映射为 AG-UI 后再转场景事件
+- **AND** 身份 MUST 由平台以 GUWP 映射后的合规上下文传递，MUST NOT 直接透传 `X-User-Info` 等旧头

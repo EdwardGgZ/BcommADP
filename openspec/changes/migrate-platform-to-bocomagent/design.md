@@ -1,122 +1,220 @@
-# Design: 一个月迁移至 BocomAgentFramework SDK（本地存储优先）
+# Design: 迁移至 BocomAgentFramework SDK（干净基线 + 容器化）
 
 ## Context
 
-源框架是 AgentScope 2.0 上的企业集成层：核心 SDK + `create_app` 服务层 + `examples/agent_service/bocomadp/` 适配包。目标以 `/home/zhenggong/BocomAgentFramework` 的 `release-prd-261127` 分支（HEAD `29840ae`）为唯一 SDK 基线：`bocomagent` 1.1.4、Python ≥ 3.12、`agentscope==2.0.11`、`bocom-starter` 脚手架、`bocom-chat-ui` 前端。
+源框架是 AgentScope 2.0 上的企业集成层：核心 SDK + `create_app` 服务层 + `examples/agent_service/bocomadp/` 适配包。目标改为以 whl 消费 BocomAgentFramework：`bocomagent==1.1.4`、`agentscope==2.0.11`，starter 运行资产复制到 `runtime/`，平台自身代码只保留 `src/bocomadp/`、`scripts/`、`web/` 与部署文件。旧架构整体舍弃，仓库重置为单一首次提交。
 
-分支现状关键点：
+已确认的关键事实与口径：
 
-- `patch_toolkit()` 在 `app/main.py:19` 与 `config_runtime/bootstrap.py:109-111` 均被调用；自建 `/mcp` 服务端已完成 MCP 2.x 改造（`remote_agent_mcp.py:13-22`），不再阻塞。
-- 配置支持 `file` / `database` 双模式；`.env.local` 使用 `CONFIG_SOURCE=database` + `CONFIG_SEED_FROM_FILES=true`（`:158-163`），本地手册中的 `CONFIG_SOURCE=file` 是旧口径。
-- DAO 与配置表解耦，6 张表为管理态拥有：`scene_config`、`agent_config`、`agent_skill`、`agent_tool`、`skill_config`、`tool_config`（`dao/database.py:46-67`）；运行态配置 DAO 只读。
-- 本地部署条件齐备：手册 `:17-24` 给出 MySQL 8.4.6 + Redis 6379；`mock/start.sh --all` 一键起 6 个 Mock（端口 9200/9300/9090/8080/9400/9401）；OSS 留空走本地降级。
-- 编排后端 10 种可用，前端仅展示 7 种；`SUPERVISOR` / `GRAPH` 需业务预装配或退化（`ExecutionModePicker.tsx:19-27,94-107`）。
-- 扩展点新增 `StartupStep` 自定义启动类、`plugins/` 类路径插件、`middlewares.yml`（`MIDDLEWARE_ENABLED` / `MIDDLEWARE_MODULES`）。
-
-约束：一个月交付（4 周，按 3 人约 12 人周 / 60 人日）；初期只用本地数据库与存储资源；不改 whl 内实现；存量调用方与前端需同步切换。
+- SDK 以 whl 形态消费，whl 内路由、中间件、装配时序与 6 张管理态表结构不可改；平台差异经 `src/bocomadp/`、`runtime/` 与允许的配置目录承接。
+- 配置采用 `CONFIG_SOURCE=database` + `CONFIG_SEED_FROM_FILES=true`；database 模式下 `agent` 字段已可下发，历史 `_convert_mng_configs` 缺口不再作为回退理由。
+- 管理态 6 张表由框架创建并独占写入；平台管理 API 只读写 SDK 配置表与业务侧自建表。
+- 编排后端支持 `SUPERVISOR` / `GRAPH`，前端隐藏只是调试 UI；自有前端可展示，但后端仍需预装配主控或图。debate 本期不做。
+- 本地运行形态为 `docker compose` 四服务（MySQL、Redis、platform、console），不依赖 `mock/start.sh --all` 六服务作为启动前提；FAQ/ELLM 等 mock 通过独立 compose profile 按需启用，不进入默认基线。
+- SDK 已可直接承接运行态主链路（Agent CRUD/执行、会话消息/SSE/cancel、AG-UI、HITL、工具/MCP、10 种编排、workspace、模型列表、OTel trace、GUWP 业务身份）；原平台的产品化管理能力大半不在 whl 内，需逐项决定平台自建或放弃。
+- 任务清单按条目推进，不按周次或阶段划分。
 
 ## Goals / Non-Goals
 
 **Goals**
 
-1. 在一个月内交付可运行的 SDK 化迁移版本：单 Agent 全链路 + 四类编排 + 核心平台契约。
-2. 本地 MySQL/Redis/Mock 环境完整跑通，形成可复制的启动与验收脚本。
-3. 生产切换只改配置（`.env.{sit,uat,prd}`），不改业务代码。
-4. 建立回归、双跑、灰度、回滚的最小闭环并完成演练。
+1. 以当前 SDK 集成状态重建干净仓库基线，平台代码最小化。
+2. 冻结 SDK 依赖与本地存储配置，保证镜像可重复构建。
+3. 容器一键启动 MySQL、Redis、platform、console，控制台可访问平台。
+4. 完成平台管理契约、配置挂载、存量迁移与编排映射的最小闭环。
+5. 建立单测、CI、回放、双跑、灰度与回滚的验收门禁。
 
 **Non-Goals**
 
-1. 不改 AgentScope 官方源码，不 fork 目标 whl。
-2. 本期不接行内 OceanBase/GUWP/ELLM/对象存储/记忆服务（仅留配置与切换清单）。
-3. 本期不做 TTS、渠道 Channel、真实微应用通道联调。
-4. 不做高于 2.0.11 的 AgentScope 升级，不重写业务逻辑本身。
+1. 不复制或修改 SDK whl 内源码，不 fork 框架。
+2. 不保留旧 AgentScope 平台代码与仓库历史。
+3. 本期不接行内 OceanBase/GUWP/ELLM/对象存储/记忆服务（只留切换清单）。
+4. 本期不做 TTS、渠道 Channel、真实微应用通道联调、用户级记忆灰度、debate 编排。
+5. 不按日期或阶段组织任务，按 OpenSpec 任务条目逐条推进。
 
 ## Decisions
 
-### D1：SDK 消费边界与分支扩展点
+### D1：干净仓库基线
 
-- **Decision**：业务侧只改 `agent_configs/`、`models/*.yaml`、`.env.local`、`src/tools/*.py`、`src/plugins/`、`src/middlewares/`；框架能力走 whl，自定义启动用 `StartupStep`。
-- **Rationale**：分支提供 `StartupStep`（`common/startup/base.py:56-129`）、插件类路径、`middlewares.yml`，足以覆盖平台差异，不必改 whl。
-- **Alternatives**：继续维护 `bocomadp` 适配包——双轨装配，否决。
+- **Decision**：清除原平台源码与历史，单一首次提交；README、`pyproject.toml` 按 SDK 集成平台重写。
+- **Rationale**：基于 SDK 后平台代码大幅收敛，旧架构无保留价值；保留旧历史会污染依赖与目录边界。
+- **Alternatives**：在原平台上增量改造——双轨装配与依赖冲突，否决。
 
-### D2：版本与制品坐标
+### D2：SDK 消费形态与版本冻结
 
-- **Decision**：以分支 `requirements.txt:2` 的 `agentscope==2.0.11` 与 `setup.py:95-96` 的 `bocomagent` 1.1.4 为准；`bocom-starter/requirements.txt:1`（`bocom-euvd-bocomagent>=1.1.3`）与 `pyproject.toml:7`（拼写缺 `t`）仍需在制品库确认；仓库 `wheels/` 无 1.1.4 成品，需重建或从制品库取。
-- **Rationale**：文档 `Agent.md` 仍写 2.0.5，升级文档为历史口径；分支代码是当前真源。
-- **Alternatives**：按文档 2.0.5——与 MCP 2.x 及分支 API 不一致，否决。
+- **Decision**：以 `bocomagent==1.1.4`、`agentscope==2.0.11` 为唯一版本；`wheels/` 本地放置或 `BOCOM_WHEEL_INDEX` 私有源注入；发行名与导入名均为 `bocomagent`。
+- **Rationale**：分支代码与发布分支已给出明确版本；历史文档的 2.0.5 与拼写差异为旧口径。
+- **Alternatives**：复制 SDK 源码进仓库——破坏 whl 边界与升级路径，否决。
 
-### D3：`patch_toolkit()` 启动门禁
+### D3：运行资产与启动入口
 
-- **Decision**：自定义入口统一经 bootstrap 封装：先 `patch_toolkit()`，再断言 `agent_factories > 0`；标准入口复用同一自检。
-- **Rationale**：`toolkit_compat.py:1135-1169`；`config_runtime/bootstrap.py:109-111` 已有调用，自定义路径仍需覆盖。
-- **Alternatives**：只在 `app.main` 保证——本地调试入口静默失败，否决。
+- **Decision**：复制 SDK starter 的 `agent_configs`、`micro_config`、`middlewares`、`models`、`plugins`、`tools` 到 `runtime/`；`runtime/main.py` 调用 `bocomagent.app.main.create_app()`，再 `include_router` 挂载平台路由。
+- **Rationale**：保留 SDK 原生装配时序，平台路由独立叠加，避免改 whl。
+- **Alternatives**：平台自建 app 全量装配——重复框架启动逻辑，否决。
 
-### D4：配置驱动与双模式
+### D4：`patch_toolkit()` 启动门禁
 
-- **Decision**：初期使用 `CONFIG_SOURCE=database` + `CONFIG_SEED_FROM_FILES=true`：管理态表由框架建并从 `agent_configs/` 灌库；同时保留 `file` 模式作为回滚/快速验证路径。意图编排字段写在 `intent_definitions.json`，Agent 映射写在 `intent_skill_mapping.json`。
-- **Rationale**：`.env.local:158-163`、`manage/__init__.py:20-70`；两种 Provider 互相设闸门防误用。
-- **Alternatives**：只用 file 模式——无法验证 database 模式的生产路径；只用 database 模式——本地排障困难，否决。
+- **Decision**：自定义入口统一先 `patch_toolkit()`，再断言 `agent_factories > 0`；标准入口复用同一自检。
+- **Rationale**：SDK 源码没有硬断言，只有文档红线；缺少断言会导致本地调试入口静默失败。
+- **Alternatives**：只在 `app.main` 保证——覆盖不到自定义入口，否决。
 
-### D5：服务契约与身份
+### D5：配置挂载与数据库模式
 
-- **Decision**：上游切到 `/api/sessions` + `/api/sessions/{id}/messages` + `/stream`；AG-UI SSE 由框架产生；身份统一 GUWP。本地用 `mock_guwp_server.py`（9300）验证直连通道；微应用 SDK 缺失时降级 HTTP 直连视为预期。
-- **Rationale**：本地手册 `:124-142` 明确微应用通道需行内真实 SDK；`X-User-ID` 在源框架只是临时方案。
-- **Alternatives**：保留旧路由兼容层——需复制 whl 路由，否决。
+- **Decision**：`ConfigMountPlan` 渲染 `agents.yml`、`skills.yml`、`middlewares.yml`、`remote_expose.yml`、`.env.bocomadp`；初期 `CONFIG_SOURCE=database` + `CONFIG_SEED_FROM_FILES=true`，不依赖 file 模式 FileWatch。
+- **Rationale**：database 模式经 manage 触发 `reload_scope` 与 Redis 版本广播，符合生产路径；`.py` 工具与 `.env` 仍按重启生效处理。
+- **Alternatives**：只用 file 模式——无法验证生产配置路径，否决。
 
-### D6：本地数据库与存储资源优先
+### D6：标识与服务契约
 
-- **Decision**：初期运行形态为本地 Docker MySQL 8.4.6（库 `bocomagent`、root/`bocomagent`、3306、utf8mb4）+ Redis standalone（127.0.0.1:6379、DB 0）+ 6 个 Mock 服务；表由 `init_db` 自动创建，管理态 6 表只由框架写；OSS 配置留空走上传本地降级；FAQ 与记忆默认关闭，按需用 mock 开启。
-- **Rationale**：`.env.local:39-62,127-156` 已给出全套本地值；手册 `:38-52` 提供容器启动参数（不得加 `mysql_native_password`，MySQL 8.4 已移除）；`get_oss_client()` 无配置时返回 None，`upload.py` 有本地分支。
-- **Alternatives**：直接接行内 OceanBase/Redis/GUWP——依赖行内网络与审批，一个月内不可控，否决；用 SQLite 替代——与 aiomysql/OceanBase 方言不一致，否决。
-- **生产切换**：只替换 `.env.{sit,uat,prd}` 中数据库/Redis/GUWP/ELLM 地址与凭据，代码与配置结构不变。
+- **Decision**：平台对外 `agent_id` 等于 SDK `agent_code`，SDK 自生成 `agent_id` 不使用；旧 UUID 不保留。会话与消息走 `/api/sessions` + `/api/sessions/{id}/messages` + `/stream`。
+- **Rationale**：两端都有管理端但定位不同；统一标识可避免双主键歧义。
+- **Alternatives**：保留 UUID 做双映射——增加长期维护成本，否决。
 
-### D7：多智能体编排映射
+### D7：身份与鉴权分层
 
-- **Decision**：链式→`PIPELINE_SEQUENTIAL`、主从→`SUPERVISOR`、广播→`PIPELINE_PARALLEL`、辩论→`DEBATE`；`SUPERVISOR` 因前端隐藏，采用 `demo_orchestration` 式业务预装配或降级为 `PIPELINE_PARALLEL`，并通过意图路由触发。
-- **Rationale**：后端 10 种（`pattern_type.py:11-58`）可用，前端白名单仅 7 种（`ExecutionModePicker.tsx:19-27,38-45`）；未装配的 `SUPERVISOR` 退化为普通主控，`GRAPH` 报 `CompiledGraph 未设置`。
-- **Alternatives**：把主从直接暴露在前端面板——分支前端不支持，否决。
+- **Decision**：业务 API 以 GUWP 为唯一身份源，旧头彻底禁止；管理端走内网网关 + 独立运营账号 token（`X-Admin-Token`），不经 GUWP；保留原平台开放访问语义，GUWP 身份只用于审计与用量。
+- **Rationale**：管理端与业务端身份来源不同，混用会导致越权与审计失真。
+- **Alternatives**：管理端也走 GUWP——与内网运营账号体系冲突，否决。
 
-### D8：缺口能力分级
+### D8：工具、技能与记忆边界
 
-- **Decision**：MCP 2.x 分支已完成，仅做启动验证；RAG/召回用 `mock_faq_server.py`（9400）+ `ENTITY_RECALL_PROVIDER` 插件验证，行内 `EmbeddingService` 后续接入；TTS、渠道 Channel、微应用通道本期不做。
-- **Rationale**：`remote_agent_mcp.py:13-22`；`recall_provider.py:1-8,100-126` 提供插件注入；发布通知 TTS 仍为后续计划。
-- **Alternatives**：本期自研 TTS/渠道——超出一个月范围，否决。
+- **Decision**：`local_tools` 默认可用；`tool_permission` 只约束 MCP / 企业 / 高风险工具；SkillHub 仅作下载包来源，安装/解绑走 manage；记忆只做 Agent 级开关，用户级灰度本期不做。
+- **Rationale**：规避 SkillHub database 写库缺陷，并保留原平台“项目工具恒可用”语义。
+- **Alternatives**：调用 `/skill/.../download` 写库分支——在 database 模式不热更，否决。
 
-## 四周实施路径
+### D9：编排映射
 
-| 周 | 主题 | 关键交付 |
-| --- | --- | --- |
-| W1 | 基线与环境 | 分支/制品锁定；本地 MySQL+Redis+Mock 一键脚本；最小 Agent 会话/SSE 闭环 |
-| W2 | 契约与配置 | 上游 API 切换；AG-UI/HITL/前端；双配置模式灌库；GUWP Mock；trace_log |
-| W3 | 能力平移 | Agent/工具/技能/MCP/记忆配置化；四类编排；FAQ/召回插件；工作区权限 |
-| W4 | 验证与割接 | 三层回归；影子双跑；灰度与回滚演练；差异说明与 OpenSpec 归档 |
+- **Decision**：线性 workflow → `PIPELINE_SEQUENTIAL`，分支 → `GRAPH`，广播 → `PIPELINE_PARALLEL` / `MSGHUB`，free_handoff / 专家团有主控 → `SUPERVISOR` 否则 `MSGHUB`；target 校验留在平台层；debate 本期不做。
+- **Rationale**：SDK 作为执行底座，不强制业务语义 SDK 化；`SUPERVISOR` / `GRAPH` 后端可用，自有前端可展示。
+- **Alternatives**：因调试 UI 隐藏而降级 `PIPELINE_PARALLEL`——丢失主从语义，否决。
 
-每周五为验收点；W2 与 W3 由不同模块组并行，W4 统一割接。
+### D10：容器化部署
+
+- **Decision**：`docker-compose.yml` 定义 MySQL 8.4.6、Redis 7.4、platform、console 四服务；SQL 初始化放 `deploy/mysql/init/`；前端 nginx 代理 `/api` 并关闭缓冲、延长超时。
+- **Rationale**：SQL 与 Redis 需随平台一键启动；console 需同源访问平台 API 与 SSE。
+- **Alternatives**：依赖 `mock/start.sh --all` 六服务作为启动前提——与容器基线不符，否决。
+
+### D11：质量门禁与归档
+
+- **Decision**：21 个单测 + `docker compose config` 纳入 CI；真实 whl 容器启动、同输入回放、影子双跑、分批灰度与回滚演练作为割接门禁；最后按 OpenSpec 归档。
+- **Rationale**：避免以 mock 依赖或未回放通过的状态宣称迁移完成。
+- **Alternatives**：仅靠人工验证——不可重复，否决。
+
+### D12：能力覆盖三档原则
+
+- **Decision**：按 SDK 已有程度分三档处理。A 档（SDK 已有等价能力）平台只透出与适配，不重建第二套；B 档（SDK 有半成品/调试级能力或仅扩展点）平台封装增强，不改 whl；C 档（SDK 没有、原平台有）逐项明确自建或放弃，不允许悬空。
+- **A 档**：Agent CRUD/执行、会话消息/SSE/cancel/续跑、AG-UI、技能绑定、本地工具/MCP、10 种编排、workspace 沙箱、模型列表/卡、OTel trace/BizLogger、GUWP 业务身份、跨实例 REST/MCP 调用。证据见 `bocom-agentscope/src/manage/router.py:693+`、`gateway/routes/messages.py:288-320,2034-2062,3043-3124`、`executor/strategy/pattern_type.py:11-58`、`gateway/routes/agent_invoke.py:76-170`。
+- **B 档**：Agent 复制/导出导入、SkillHub 安装卸载、`tool_permission`、FAQ 短路/实体召回、文档与图片上传、凭证管理、记忆、专家团、审计。
+- **C 档**：逐项取舍见 D13–D18。
+- **Rationale**：先判断 SDK 能否承接，再决定平台是否自建，避免重复实现与范围膨胀。
+- **Alternatives**：按原平台模块逐一迁移——会把 whl 已有能力复制成双轨，否决。
+
+### D13：产品化 Agent 能力保留
+
+- **Decision**：Agent 模板、市场、发布审批、对话式工厂保留，平台侧自建；以 `/api/manage/*` 为 CRUD 底座，模板/市场元数据用业务侧自建表，工厂工具用普通 Agent + `@tool` 实现；Agent 复制用 SDK `/agents/export`、`/agents/import` 作为配置级基础，平台封装产品化语义。
+- **Rationale**：`manage/resources.py:108-188` 资源白名单无 `agent_template`、`market`、`factory`；这四项是原平台必要产品能力，SDK 调试管理台无法替代。
+- **Alternatives**：完全依赖 SDK 管理台——缺失模板/市场/工厂，否决。
+
+### D14：调度、知识库与量化能力保留
+
+- **Decision**：定时调度 schedule、知识库管理与文档召回闭环、平台级 token 预算与 `agent_id + scenario_id` 用量统计、统一管理端审计查询均保留为平台侧自建能力，纳入任务清单。
+- **Rationale**：SDK 全仓无 cron/scheduler（只有 `webhook/` 事件回调）；`app/api/routers.py:15-31` 未挂载 knowledge 路由；SDK 只有局部 token 限制，无按 Agent/scenario 的预算 API；审计只有操作人列与 HITL 审计表，无统一查询接口。
+- **Alternatives**：本期砍掉——原平台已具备且业务依赖，直接放弃会形成功能倒退，否决。
+
+### D15：跨实例调用以 SDK 原生能力承接
+
+- **Decision**：跨实例调用复用 SDK `/agents/invoke` 与 `/agents/discovery` 及 `remote_expose.yml` 白名单，不重建原平台自研 A2A 协议与注册表；`allow_hitl_bypass` 必须服务方授权与调用方声明同时成立。
+- **Rationale**：`Agent.md:73,670` 明确自研 A2A 适配已移除，SDK REST/MCP 跨实例链路完整（`agent_invoke.py:76-170`）；白名单 fail-closed，发现即授权。
+- **Alternatives**：在平台侧重建 A2A 注册表——与 SDK 能力重复且破坏统一契约，否决。
+
+### D16：明确放弃的能力
+
+- **Decision**：TTS、IM 渠道 Channel（飞书/钉钉/Discord）、图片理解/OCR、真实微应用通道联调、用户级记忆灰度、debate 编排本期不做；原 A2A 协议按 D15 由 SDK 跨实例能力替代，不单独实现。
+- **Rationale**：SDK 无 TTS/Channel 模块（`Agent.md:73`），`model_registry.py:13-14` 明确无多模态运行链路；这些在 AGENTS.md 与本变更 Non-Goals 中已为范围外。
+- **Alternatives**：本期自研——超出交付范围，否决。
+
+### D17：mock 服务按需接入
+
+- **Decision**：默认 compose 四服务不变；新增 `mock` profile 承载 FAQ 9400、ELLM 9200 与可选 GUWP 9300，通过 `docker compose --profile mock up` 启用。FAQ 与 ELLM 是本地问答/召回闭环的关键依赖，GUWP 仅身份链路验收需要；SkillHub 9090、JiaoXin MCP 8080、Memory 9401 按场景按需接入，OSS 无 mock 走本地降级。
+- **Rationale**：`.env.sit:147-152` 已开启 FAQ 并指向 9400，但 compose 四服务无该端口，链路实际不通；`.env.sit:6,9,12` 已开 `ELLM_SCENE_CODE` 但 base URL 留空。把 mock 放进 profile 既满足闭环验收，又不违反「四服务 MUST NOT 依赖六 Mock 作为启动前提」。
+- **Alternatives**：把六个 mock 全部并入默认 compose——与容器基线冲突且污染生产配置；完全不接——FAQ/召回与身份链路无法本地验收，均否决。
+
+### D18：mock 跨容器网络改造
+
+- **Decision**：复制到 `deploy/mock/` 的 mock 脚本 MUST 监听 `0.0.0.0`，平台容器内 URL MUST 使用 compose service 名而非 `127.0.0.1`；GUWP 与 SkillHub 原本硬编码 `127.0.0.1`，复制后必须改造。
+- **Rationale**：`start.sh:61` 以 `127.0.0.1` 启动，`mock_guwp_server.py:388`、`mock_skillhub_server.py:382` 写死 host；容器内 `127.0.0.1` 指向容器自身，直连不通。
+- **Alternatives**：用 `network_mode: host` 把平台挂到宿主机网络——破坏 compose 隔离与端口映射，否决。
+
+### D19：场景接入与原平台能力依据
+
+- **Decision**：场景前端的 Agent 配置固定，平台对外只给 `agent_id`（映射 SDK `agent_code`）；场景业务配置由场景后端持有，前端不直接改 Agent 配置。深度研究前端 `/home/zhenggong/Bocomm_DeepResearch` 当前为纯演示工程（`src/` 零 `fetch`/`EventSource`，枚举写死在 `src/data.js:3-100`），接入时由平台提供适配层：固定 `agent_id`、AG-UI → 场景事件映射、`/api/v1/research/tasks/*` 状态机封装。
+- **看齐原平台（有后端证据，任务 50–55）**：运营报表（`/home/zhenggong/agentscope/examples/agent_service/bocomadp/routers/agent_report.py:26-78` 与 `agent_report_service.py:279-290,394-401`）、用量统计（`routers/session_usage.py:4-24`）、知识库与跨知识搜索（`src/agentscope/app/_router/_knowledge_base.py:1-9,56-60`、`bocomadp/routers/agent_cross_search_config.py:1-10`、`agent_cross_search_refs.py`）、文档上传解析（`bocomadp/uploads/file_conversion.py:2-24`）、产物打包下载（`bocomadp/routers/oss_download.py:2-16`）、单一 reviewer 角色白名单（`bocomadp/role_store.py:1-20`、`routers/market.py:34-40,434-440`）。
+- **场景新增（原平台无依据，任务 57）**：研究报告管理（列表/正文/版本/导出/分享/归档）、成果模板实体、数据源启停、通知公告、用户偏好后端、通用管理员权限配置、完整研究任务两段式状态机。原平台仅有 plan/HITL 面板（`examples/web_ui/frontend/src/pages/chat/ChatViewport.tsx:217,292-297`）与团队计划工具（`bocomadp/team/tools.py:41-49,198-230`），不能据此声称具备完整业务流。
+- **Rationale**：用户要求「看齐原平台」，但必须区分后端真实能力与前端演示；把没有依据的能力标成看齐会造成虚假验收。
+- **Alternatives**：把前端演示数据当作原平台能力直接迁移——会以演示态冒充实现，否决。
+
+### D20：AG-UI 与场景事件协议
+
+- **Decision**：平台内部 MUST 使用 AG-UI，场景前端约定的 `plan`/`step`/`section`/`progress`/`done`/`error`/`ping` 事件由平台适配层映射，保留 `id:` 与 `Last-Event-ID` 重放；MUST NOT 让场景自定义事件成为平台内部协议。
+- **Rationale**：SDK 事件为 `RUN_STARTED`/`TEXT_MESSAGE_CONTENT`/`TOOL_CALL_*`（`ag_ui_event.py:4-16`），深度研究前端 README 约定 8 类事件（`Bocomm_DeepResearch/README.md:298-318`），两者语义不同；平台规格已定「本期不开放场景自定义事件」。
+- **Alternatives**：让 SDK 直接产出场景事件——需改 whl，违反红线，否决。
+
+### D21：deer-flow 研究引擎定位
+
+- **Decision**：`/home/zhenggong/deer-flow`（FastAPI + LangGraph 深度研究后端，已适配 ELLM/GUWP/Bocom 搜索/MinIO/PostgreSQL）MUST NOT 作为 BocomADP 平台底座或默认 compose 服务；定位为算法引擎参考或独立外部服务，由平台适配层之后接入。
+- **Rationale**：其框架为 LangGraph + 自研 ReactLoop（`src/graph/builder.py:115-143`、`src/agents/agents.py:30-56`），非 AgentScope/AG-UI；SSE 为 `message_chunk`/`tool_calls`/`interrupt`/`phase_progress` 且无 `id:`/`Last-Event-ID`（`src/server/app.py:1679`、`docs/API_REFERENCE.md:97-104`）；无 `/api/v1`、无任务实体、无 `/research/tasks/*`；认证用 `X-User-Info`/`guwpToken`（`src/server/auth_middleware.py:4-12`），与 GUWP 唯一身份源冲突。其 compose 含 PostgreSQL/Nginx/MinIO/Next.js（`docker-compose.uat.yml:1-145`），端口与平台默认四服务冲突。
+- **可借鉴**：多角色编排、计划中断恢复（`planner.py:268-270`）、Bocom 搜索工具链（`src/tools/bocom_search.py`）、报告持久化与看板统计（`SQL/002_create_reports_table.sql`、`src/server/dashboard_router.py:27-98`）；这些只作为任务 47–58 的实现参考，不直接迁移 DDL 或协议。
+- **Alternatives**：把 deer-flow 合并为平台内部引擎——需改 whl 协议、共享存储且破坏 AG-UI 统一契约，否决；完全忽略其算法资产——重复造研究编排，否决。
+
+### D22：场景框架与场景实现隔离
+
+- **Decision**：平台 MUST 提供通用场景接入能力 `src/bocomadp/scenarios/`（contracts、identity、事件映射与状态机的通用机制）和场景智能体 ID 申请 API，只定义协议与通用机制；具体场景的前后端 MUST 放在场景自己的仓库，不进入平台仓库。深度研究场景的前端与后端实现放在 `/home/zhenggong/Bocomm_DeepResearch`：前端在既有 `src/`，后端新建 `backend/`，通过 HTTP 调用平台的场景接入 API 与 SDK 会话接口。平台管理路由 `routers/`、通用服务 `services/` 与框架层 MUST NOT 含深度研究的 `/api/v1/research/*`、`plan/step/section/progress/done` 等场景业务。
+- **Rationale**：用户明确「深度研究只是一个场景举例，代码结构应该隔离」且要求「把深度研究的前后端放在 `/home/zhenggong/Bocomm_DeepResearch` 里」。场景前后端同仓可独立开发、独立部署；平台只收敛智能体治理与通用能力，避免被单场景污染。当前 `src/bocomadp/` 只有 `/platform/agents` 管理路由（`routers/agent.py:13`）与通用服务，无场景代码，可从零按隔离结构设计。
+- **场景接入契约**：场景后端 MUST 声明 `scene_code`、持有平台分配的固定 `agent_id`、实现 AG-UI → 场景事件的映射与任务状态机，并通过 HTTP 调用平台；平台侧只提供契约定义、身份映射、智能体 ID 申请与共享服务接口。场景之间不得共享业务实现。
+- **Alternatives**：把场景实现放平台 `scenarios_builtin/`——场景与平台同仓部署，违背独立开发要求，否决；在框架层直接实现深度研究路由与事件——单场景耦合，否决。
+
+### D23：场景与智能体平台的职责边界
+
+- **Decision**：场景前端与场景后端由各场景独立开发、独立部署；智能体的创建、配置、执行与治理统一走智能体平台。场景在平台创建好 Agent 后只引用固定 `agent_id`，不自行改 Agent 配置，也不自建 Agent 管理体系。场景后端 MUST 接入平台框架并复用共享服务（身份、事件、状态机、报告、知识库、用量、审计），MUST NOT 自建身份头、事件协议或报告存储。
+- **Rationale**：场景自治可独立迭代，智能体统一治理避免配置真源分散；若场景完全不接平台框架，会像 deer-flow 一样协议/身份/存储各自为政，最终无法接入。
+- **Alternatives**：全部走平台统一封装——平台被单场景业务污染，与 D22 冲突；智能体也由场景自建——配置真源分散、治理失效，否决。
+
+### D24：场景智能体 ID 申请与绑定
+
+- **Decision**：平台 MUST 提供按业务场景申请并绑定智能体 ID 的能力：场景注册时声明业务 `scene_code`，由平台调用 SDK `POST /api/manage/agents`（后端生成 `agent_id`）创建专用智能体并持久化「场景 → 固定 `agent_id`」绑定；重复申请 MUST 幂等。该能力 MUST 标注为平台新增，MUST NOT 声称看齐原平台。
+- **依据**：原平台无此机制——`POST /agent/` 只做普通 CRUD 且 `agent_id` 由 `uuid4().hex` 服务端生成（`_common.py:19`、`_model/_agent.py:68-79`），创建请求无 scene_code 与 ID 申请字段（`_schema/agent.py:13-59`）；原平台 `scene_code` 是 ELLM 凭证字段，用于向 `createSceneApiKey.do` 申请 API key（`credential/ellm.py:64-68`、`providers/ellm_key.py:66-92`），不是申请智能体 ID；市场审批只针对发布上架与删除（`routers/market.py:8-9,655-684,996-1015`）；`_` 前缀是硬编码系统内置约定（`tool_catalog.py:25`、`main.py:289`）。SDK 侧 `agent_config.scene_code` 只是智能体自身属性列（`dao/config_models.py:76-78`），创建时 `agent_id` 仍由后端生成（`manage/router.py:822-823`），无按场景申请流程。
+- **两类 scene_code MUST 区分**：ELLM 场景码（申请 API key）与业务场景码（场景标识）。场景注册使用业务场景码，并单独配置映射的 ELLM 场景码。
+- **Alternatives**：把 ELLM 场景码当业务场景绑定——语义混用且无法区分多个场景共用同一 ELLM 码的情况，否决。
+
+## 任务推进
+
+任务逐条列在 `tasks.md`，不按周次或阶段划分。进度以勾选状态为准；未勾选项 MUST NOT 视为完成。
 
 ## 风险与缓解
 
 | 风险 | 影响 | 缓解 |
 | --- | --- | --- |
-| 制品坐标未确认 / `wheels/` 无 1.1.4 | 依赖安装失败 | W1 首日门禁；本地重建 whl 并从制品库核对坐标 |
-| 本地 MySQL 8.4 认证参数误用 | 容器启动失败 | 严格按 `.env.local` + 手册 `:38-52`，不加 `mysql_native_password` |
-| 手册与 `.env.local` 口径冲突 | 连错库/端口 | 以 `.env.local` 和分支代码为准，手册旧段加标注 |
-| 管理态 6 表被手改 | 升级后结构冲突 | `init_db` 建表 + 只读 DAO，禁止业务侧 DDL |
-| database 模式 `agent` 键不下发 | 意图映射缺失 | 补 `_convert_mng_configs` 映射或临时用 file 模式 |
-| `SUPERVISOR`/`GRAPH` 前端不可用 | 编排配置失败 | 预装配实例或降级 `PIPELINE_PARALLEL`，明确验收口径 |
-| 四周范围过宽 | 交付质量下降 | W0 冻结范围；TTS/渠道/行内真实服务移出本期 |
-| 微应用 SDK 本地缺失 | 身份链路只能验证直连 | 预期降级；行内联调列入后续 |
+| 真实 whl 未放入 `wheels/` 或未配置私有源 | 镜像构建不可验收 | 容器启动门禁；不得用 mock 依赖替代 |
+| 控制台旧 API 未完成适配 | 前端只能展示静态页面 | 先完成 `/agent/*`、`/chat/*`、`/sessions/*` 兼容层 |
+| `SUPERVISOR` / `GRAPH` 未预装配 | 编排实例创建失败 | 后端预装配主控或图，自有前端可展示 |
+| 管理态 6 表被手改 | 升级后结构冲突 | 平台 API 禁改管理态表，只读由框架管理 |
+| 同输入回放差异未闭环 | 割接质量不可控 | 回放门禁，差异清单闭环后才进入双跑 |
+| mock 只在宿主机 127.0.0.1 监听 | 容器内 FAQ/ELLM 链路仍不通 | compose profile 内监听 0.0.0.0，URL 用 service 名 |
+| C 档能力逐项悬空 | 功能倒退或范围失控 | D13–D16 已逐项定性，保留项进任务、放弃项进 Non-Goals |
+| 把前端演示当原平台能力 | 虚假「看齐」与错误验收 | D19 逐项标注后端证据，无依据项进任务 57 单独决策 |
+| AG-UI 与场景事件语义冲突 | 深度研究前端无法消费事件流 | D20 由平台映射，不改 whl、不开放场景自定义事件 |
+| deer-flow 协议与平台不兼容 | 误当底座会破坏 AG-UI 与身份口径 | D21 限定为算法参考/外部服务，任务 59–63 评估后再接 |
+| 行内基础设施未确认 | 生产切换受阻 | 切换清单经平台方确认，代码零改动 |
 
 ## 回滚
 
-1. 保留旧 AgentScope 服务与数据快照，四周内不销毁。
-2. 上游通过网关/配置开关切回旧 `/chat` + `/sessions/{id}/stream`；SDK 侧切回 `CONFIG_SOURCE=file`。
-3. 新服务本地数据按时间窗口丢弃或同步回旧库，避免污染。
+1. 保留旧 AgentScope 服务与数据快照，割接前不销毁。
+2. 上游通过网关/配置开关切回旧接口契约；SDK 侧可切回 `CONFIG_SOURCE=file` 或旧配置基线。
+3. 新服务产生的数据按时间窗口处理，避免污染旧库。
 4. 回滚后执行最小闭环用例（装配、会话、SSE、身份）验证。
 
 ## Open Questions
 
-1. `bocomagent` 1.1.4 whl 的正式制品坐标与获取方式（私有源名 vs 本地 `wheels/` 重建）。
-2. 本地 MySQL 库名以 `.env.local` 的 `bocomagent` 为准，还是统一到 `migrations/ddl.sql` 的 `bcomagtdb`？
-3. `SUPERVISOR` 主从场景本期采用预装配还是降级为 `PIPELINE_PARALLEL`？
-4. database 模式 `agent` 键映射缺口由框架侧补，还是本期临时用 file 模式？
-5. 四周后的行内基础设施（OceanBase/GUWP/ELLM/对象存储）切换由谁负责、何时排期？
+1. 真实 `bocomagent-1.1.4*.whl` 的获取方式与私有源地址由谁提供。
+2. 行内基础设施（OceanBase/GUWP/ELLM/对象存储/记忆）切换的排期与责任人。
+3. 控制台旧 API 兼容层完成前，是否允许灰度只覆盖管理端只读页面。

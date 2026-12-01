@@ -1,0 +1,73 @@
+[
+  {
+    "paraId": "faq-001",
+    "paraTitle": "怎么修改交易密码",
+    "content": "请登录手机银行→安全中心→交易密码→按指引重置；柜面修改需携带身份证原件及银行卡至任一网点办理。",
+    "qaType": "FAQ",
+    "fileId": "doc-001",
+    "fileName": "账户服务FAQ手册.pdf",
+    "sourceOrgId": "1000000002",
+    "spaceCode": "SP0000001",
+    "domainTags": ["账户服务", "安全"],
+    "customTags": ["密码"]
+  },
+  {
+    "paraId": "faq-002",
+    "paraTitle": "如何查询银行卡余额",
+    "content": "手机银行首页→我的账户即可查看实时余额；也可拨打客服热线或前往柜面/ATM查询。",
+    "qaType": "FAQ",
+    "fileId": "doc-001",
+    "fileName": "账户服务FAQ手册.pdf",
+    "sourceOrgId": "1000000002",
+    "spaceCode": "SP0000001",
+    "domainTags": ["账户服务"],
+    "customTags": ["余额"]
+  },
+  {
+    "paraId": "faq-003",
+    "paraTitle": "网银登录密码忘记了怎么办",
+    "content": "在登录页点击「忘记密码」，通过预留手机号验证后自助重置；重置后请妥善保管新密码。",
+    "qaType": "FAQ",
+    "fileId": "doc-002",
+    "fileName": "电子银行FAQ手册.pdf",
+    "sourceOrgId": "1000000002",
+    "spaceCode": "SP0000001",
+    "domainTags": ["电子银行", "安全"],
+    "customTags": ["密码"]
+  },
+  {
+    "paraId": "faq-004",
+    "paraTitle": "转账手续费多少钱",
+    "content": "手机银行转账免手续费；柜面同城转账按笔收取2元，异地按金额分档收取，以柜面公示为准。",
+    "qaType": "FAQ",
+    "fileId": "doc-002",
+    "fileName": "电子银行FAQ手册.pdf",
+    "sourceOrgId": "1000000003",
+    "spaceCode": "SP1000001",
+    "customTags": ["手续费"]
+  },
+  {
+    "paraId": "qp-001",
+    "paraTitle": "什么是结构性存款",
+    "content": "结构性存款是嵌入金融衍生产品的存款，本金安全、收益浮动，不属于普通存款保险全额保障范围。",
+    "qaType": "QP",
+    "fileId": "doc-003",
+    "fileName": "产品知识库.pdf",
+    "sourceOrgId": "1000000003",
+    "spaceCode": "SP0000001",
+    "domainTags": ["理财产品"],
+    "customTags": []
+  },
+  {
+    "paraId": "tri-001",
+    "paraTitle": "外汇牌价",
+    "content": "三元组样本：汇率-发布机构-发布时间。",
+    "qaType": "TRIPLES",
+    "fileId": "doc-004",
+    "fileName": "三元组知识库.pdf",
+    "sourceOrgId": "1000000004",
+    "spaceCode": "SP2000001",
+    "domainTags": ["外汇"],
+    "customTags": []
+  }
+]

@@ -23,9 +23,11 @@ from bocomagent.app.main import create_app  # noqa: E402
 from bocomagent.providers import EllmChatModel  # noqa: E402
 
 from bocomadp.routers.agent import router as platform_agent_router  # noqa: E402
+from bocomadp.routers.scenarios import router as platform_scenarios_router  # noqa: E402
 
 app = create_app()
 app.include_router(platform_agent_router)
+app.include_router(platform_scenarios_router)
 
 _models_dir = Path("./models")
 if _models_dir.is_dir():
