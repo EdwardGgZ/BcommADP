@@ -1,0 +1,129 @@
+{
+  "_description": "意图-SKILL映射配置：定义用户意图与SKILL的对应关系，以及策略优先级",
+  "_version": "2.0.0",
+  "mappings": [
+    {
+      "intent_type": "DIAGNOSIS.VALUATION",
+      "intent_name": "问估值高低",
+      "description": "用户关心贵不贵、合理与否，属于价值判断核心维度",
+      "skills": ["valuation-analysis"],
+      "strategy_priority": {
+        "core": ["valuation-analysis"],
+        "secondary": [],
+        "supplementary": []
+      },
+      "typical_questions": [
+        "XXXX高估值了吗",
+        "XXXX估值合理吗",
+        "XXXX贵不贵"
+      ]
+    },
+    {
+      "intent_type": "MARKET.INDEX",
+      "intent_name": "问大盘涨跌及解读",
+      "description": "用户询问大盘指数实时行情、涨跌情况及其解读",
+      "skills": ["market_quote"],
+      "agent": "chat_assistant",
+      "strategy_priority": {
+        "core": ["market_quote"],
+        "secondary": [],
+        "supplementary": []
+      },
+      "typical_questions": [
+        "大盘怎么样",
+        "今天大盘如何",
+        "上证指数走势"
+      ]
+    },
+    {
+      "intent_type": "CHAT",
+      "intent_name": "闲聊",
+      "category": "闲聊",
+      "description": "日常闲聊、问候等非业务对话",
+      "agent": "chat_assistant",
+      "skills": [],
+      "strategy_priority": {
+        "core": [],
+        "secondary": [],
+        "supplementary": []
+      },
+      "typical_questions": [
+        "你好",
+        "今天天气怎么样",
+        "谢谢"
+      ],
+      "children": []
+    },
+    {
+      "intent_type": "LEAVE_REQUEST",
+      "intent_name": "请假申请",
+      "description": "用户发起请假、休假、请假条等办公流程申请场景",
+      "skills": ["leave-management"],
+      "agent": "leave-assistant",
+      "strategy_priority": {
+        "core": ["leave_management"],
+        "secondary": [],
+        "supplementary": []
+      },
+      "typical_questions": [
+        "我想请年假",
+        "帮我写个请假条",
+        "我要请病假",
+        "申请 10 月 20 日到 22 日休假"
+      ]
+    },
+    {
+      "intent_type": "TASK.DECOMPOSE",
+      "intent_name": "多步骤任务拆解",
+      "description": "用户请求需要拆成多个子任务并由不同智能体协作完成",
+      "skills": [],
+      "agent": "chat_assistant",
+      "strategy_priority": {
+        "core": [],
+        "secondary": [],
+        "supplementary": []
+      },
+      "typical_questions": [
+        "帮我分步骤研究一下这只股票",
+        "拆成几个任务一起做"
+      ]
+    },
+    {
+      "intent_type": "CONSULT.PARALLEL",
+      "intent_name": "多视角并行分析",
+      "description": "需要多个专家从不同视角并行分析并汇总结论",
+      "skills": [],
+      "agent": "chat_assistant",
+      "strategy_priority": {
+        "core": [],
+        "secondary": [],
+        "supplementary": []
+      },
+      "typical_questions": [
+        "让多位专家一起分析这只股票",
+        "多角度对比一下"
+      ]
+    }
+  ],
+  "skill_definitions": {
+    "valuation-analysis": {
+      "name": "估值分析",
+      "description": "PE/PB/PS/EV-EBITDA/PEG估值分析，以及股票实时行情、历史走势和相对强弱对比",
+      "dimensions": ["估值水平", "财务健康度", "经营护城河", "成长性与潜力", "实时行情查询", "历史区间走势分析"]
+    },
+    "leave-management": {
+      "name": "请假管理",
+      "description": "处理员工请假申请，提交请假时间并返回审批状态与假期余额",
+      "dimensions": ["请假申请", "审批状态", "假期余额"]
+    },
+    "knowledge-search-connector": {
+      "name": "knowledge-search-connector",
+      "description": "用于查询全行内部政策、制度、产品信息、业务流程、FAQ、检索规章制度、操作手册、知识文档等。当用户询问行内政策、规章制度、业务流程、操作手册、产品服务说明、常见问题解答及专业知识解析时使用。不要在非行内知识搜索场景下使用。触发关键词：交通银行制度、交银办、交银函、交银财、交银税、信贷、授信、投资、对私业务、对公业务、绩效考核、考勤休假、分行规定、客户经理。",
+      "dimensions": ["行内政策", "制度", "产品"]
+    }
+  }
+}
+
+
+
+

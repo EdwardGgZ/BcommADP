@@ -1,0 +1,24 @@
+agentscope:
+  config:
+    skills:
+    - name: valuation-analysis
+      description: '股票估值分析技能，提供全面的估值水平评估、财务健康度分析、经营护城河评估和成长性分析。 当用户询问股票估值、基本面、财务分析、是否值得投资等 问题时触发。
+    
+        '
+      skill_dir: valuation-analysis
+      source: skill-dir
+      mcp_tools: []
+    - name: leave-management
+      description: '智能请假管理技能，用于处理员工请假申请场景。 当用户提出请假、休假、请假条、病假、事假、年假等申请或咨询时触发。 通过技能脚本 submit_leave_request.py 提交请假申请并返回审批结果与假期余额。
+
+        '
+      skill_dir: leave-management
+      source: skill-dir
+      mcp_tools: []
+
+    - name: knowledge-search-connector
+      description: 用于查询全行内部政策、制度、产品信息、业务流程、FAQ、检索规章制度、操作手册、知识文档等。当用户询问行内政策、规章制度、业务流程、操作手册、产品服务说明、常见问题解答及专业知识解析时使用。不要在非行内知识搜索场景下使用。触发关键词：交通银行制度、交银办、交银函、交银财、交银税、信贷、授信、投资、对私业务、对公业务、绩效考核、考勤休假、分行规定、客户经理。
+      
+      skill_dir: knowledge-search-connector
+      source: skillhub
+      mcp_tools: []

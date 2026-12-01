@@ -1,0 +1,63 @@
+# HITL 运行态确认卡策略（随 agent_configs 单一真源分发；沿用于改造点 T-04 demo 策略）
+#
+# 【单一真源】原 SDK 内置 default-policy.yaml 已移除，本文件即工具级策略的
+# 唯一来源：通用底座规则（只读放行/写入确认/高危免疫）与业务规则合并维护，
+# 不再存在"内置 + 覆盖"双层合并。删除或留空本文件时规则集为空，
+# default 模式下所有工具都会落到 unknown_tools 兜底（ask）——请勿误删。
+#
+# 结构必须用 rules: [{match, action, risk, timeout_secs, bypass_immune, reason}]；
+# 旧稿的 tools: {name: {action, risk_level}} 是 map 形态，无法表达通配与顺序，已废弃。
+# match 支持 fnmatch 通配，加载时展开为运行期精确工具名；
+# MCP 工具名常含 `__`（mcp__fs__read），因此高危模式额外补充 `*__xxx_*`。
+version: 1
+
+# 未命中任何规则时的兜底（bypass 模式下需显式补 ask 才会弹）
+unknown_tools: ask
+
+rules:
+  # ===== 通用底座（自 SDK default-policy.yaml 迁入）=====
+  # —— 只读：直接放行 ——
+  - { match: "Read",          action: allow }
+  - { match: "Grep",          action: allow }
+  - { match: "Glob",          action: allow }
+  - { match: "get_*",         action: allow }
+  - { match: "list_*",        action: allow }
+  - { match: "query_*",       action: allow }
+  - { match: "*__get_*",      action: allow }
+  - { match: "*__list_*",     action: allow }
+  - { match: "*__query_*",    action: allow }
+  - { match: "*__search*",    action: allow }
+
+  # —— 写入：需确认 ——
+  - { match: "Write",         action: ask, risk: medium }
+  - { match: "Edit",          action: ask, risk: medium }
+  - { match: "Bash",          action: ask, risk: high }
+  - { match: "*_create",      action: ask }
+  - { match: "*_update",      action: ask }
+  - { match: "*__create_*",   action: ask }
+  - { match: "*__update_*",   action: ask }
+
+  # —— 高危：不可被 allow 覆盖（bypass_immune）——
+  # 原生 PermissionRule 没有该字段，靠"生成 ask + 丢弃同名 allow"实现：
+  # _check_default 的 ask 判定早于 allow。
+  - { match: "delete_*",       action: ask, risk: high, bypass_immune: true }
+  - { match: "*_delete",       action: ask, risk: high, bypass_immune: true }
+  - { match: "*__delete_*",    action: ask, risk: high, bypass_immune: true }
+  - { match: "*__delete",      action: ask, risk: high, bypass_immune: true }
+  - { match: "transfer_*",     action: ask, risk: high, bypass_immune: true }
+  - { match: "*__transfer_*",  action: ask, risk: high, bypass_immune: true }
+  - { match: "payment_*",      action: ask, risk: high, bypass_immune: true }
+  - { match: "*__payment_*",   action: ask, risk: high, bypass_immune: true }
+
+  # ===== 业务自定义 =====
+  # 只读查询：直接放行
+  - { match: "safe_query", action: allow }
+
+  # 转账：必须确认，风险高，10 分钟内有效
+  - { match: "transfer_funds", action: ask, risk: high, timeout_secs: 600, reason: "资金操作必须人工确认" }
+
+  # 删表：直接拒绝（模型会收到拒绝结果，不再重试同一调用）
+  - { match: "drop_table", action: deny, risk: high, reason: "禁止删除生产表" }
+
+  # 高危命令：即使有人把它改成 allow，bypass_immune 也会强制 ASK
+  - { match: "dangerous_bash", action: ask, risk: high, bypass_immune: true, reason: "高危命令必须人工确认" }

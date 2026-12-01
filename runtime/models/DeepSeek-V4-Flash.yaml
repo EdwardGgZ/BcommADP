@@ -1,0 +1,32 @@
+# DeepSeek-V4-Flash 模型卡（行内 E-LLM 网关）
+#
+# 临时切换 DeepSeek 官方 API（2026-11-16）：本卡置 inactive，
+# 行内网关恢复后置回 active、并把 deepseek-chat.yaml 置 inactive。
+#
+# 作用（启动时 main.py 调 EllmChatModel.set_models_dir 指向本目录后生效）：     
+#   1. context_size → 主对话上下文压缩触发点 = context_size × trigger_ratio(0.8)
+#      （仅在 .env 未配 ELLM_CONTEXT_SIZE 时生效；配了则被强制覆盖）
+#   2. inject_think_tag → 开启思考时是否给首个文本增量注入 <think> 前缀
+#      （行内网关流式响应不包 think 标签，需由此键控制）
+#   3. list_models → 前端模型候选列表（GET /model/）的唯一来源
+#
+# 注意：context_size 需与实际网关提供的窗口一致；调小会导致过早压缩。
+name: DeepSeek-V4-Flash
+label: DeepSeek V4 Flash
+status: inactive
+
+input_types:
+  - text/plain
+
+output_types:
+  - text/plain
+  - application/x-thinking
+
+# 上下文窗口（token）：128K
+context_size: 131072
+# 单次输出上限（与 chat_agent_builder 的 max_tokens=8192 保持一致）
+output_size: 8192
+
+# 自定义键（非 ModelCard 标准字段，由 EllmChatModel._resolve_card 读取）：
+# 思考模式下给首个文本增量注入 <think>，供前端还原思考区
+inject_think_tag: true

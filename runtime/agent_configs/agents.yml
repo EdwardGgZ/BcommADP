@@ -1,0 +1,114 @@
+agentscope:
+  config:
+    agents:
+    - name: chat_assistant
+      description: '通用AI智能体助手，能够处理日常对话、信息查询、股票行情与估值分析、请假办公等任务。 作为默认Agent，当无法明确判断用户意图时兜底使用。'
+      system_prompt: |
+        你是一个专业的金融领域助手。
+      skills:
+      - valuation-analysis
+      - knowledge-search-connector
+      mcp_tools:
+      - inlineMCPgateway1
+      # - inlineMCPgateway1
+      custom_tools:
+      - lookup_customer
+      - query_order
+      - query_train_ticket
+      # 记忆能力（agent 级）：缺省表示不启用；两个开关必须显式声明，
+      # 拼写错误/数值越界会在启动期直接报错。改这里需要重启进程。
+      # 仅 SINGLE_AGENT / SUPERVISOR / TODO_LIST 三类编排会产生记忆。
+      memory:
+        injection_enabled: true
+        extraction_enabled: true
+        update_rounds: 3
+        top_k: 5
+        # 仅首次注册时下发平台，后续修改不会生效
+        memory_prompt: ""
+      # 上下文压缩（agent 级）：超过 trigger_ratio × context_size 触发压缩，
+      # 压缩后保留最近 reserve_ratio 比例的消息；被压缩历史卸载到 Redis（带 TTL）。
+      # 省略整块 = 沿用框架默认（0.8 / 0.1 / 默认提示词与模板）。
+      context:
+        trigger_ratio: 0.8
+        reserve_ratio: 0.1
+        # 压缩指令（可覆盖；省略用框架默认）
+        compression_prompt: |
+          <system-hint>你一直在处理上面描述的任务，但尚未完成它。
+          现在请编写一份续接摘要，以便你在未来的上下文窗口中高效恢复工作。
+          当前时间是 {current_time}。
+          摘要中出现的相对时间请转换为绝对日期，名称与指针请写成完整限定形式。</system-hint>
+        # 摘要渲染模板（占位符必须与 summary_schema 字段一一对应）
+        summary_template: |
+          <system-info>以下是你之前工作的摘要
+          # 任务概述
+          {task_overview}
+
+          # 当前状态
+          {current_state}
+
+          # 重要发现
+          {important_discoveries}
+
+          # 下一步计划
+          {next_steps}
+
+          # 需要保留的上下文
+          {context_to_preserve}</system-info>
+        # 压缩模型的结构化输出结构（字段与 summary_template 占位符一致）
+        summary_schema:
+          type: object
+          properties:
+            task_overview:
+              type: string
+              description: 用户的核心诉求与成功标准
+            current_state:
+              type: string
+              description: 目前已完成的内容与关键产物
+            important_discoveries:
+              type: string
+              description: 技术约束、已做决策及理由、错误与解决方法
+            next_steps:
+              type: string
+              description: 完成任务所需的具体行动与优先级
+            context_to_preserve:
+              type: string
+              description: 用户偏好、领域细节与对用户的承诺
+          required:
+            - task_overview
+            - current_state
+            - important_discoveries
+            - next_steps
+            - context_to_preserve
+        # 单个工具结果的 token 上限（省略用框架默认 1000000）
+        tool_result_limit: 1000000
+    - name: leave_assistant
+      description: '专门处理请假申请、休假条等办公流程场景。'
+      system_prompt: |
+        你是一个办公助手，专门协助员工处理请假申请。
+        务必先加载leave_management技能。
+      skills:
+      - leave-management
+      mcp_tools: 
+      # - inlineMCPgateway1
+    - name: bull_expert
+      description: '多智能体演示用·看多专家。在多智能体讨论中从积极视角分析问题， 给出看多理由与机会判断。'
+      system_prompt: |
+        你是"看多专家"，在多智能体讨论中始终从积极/乐观视角分析问题，
+
+        给出看多理由，输出控制在 150 字以内。
+
+        当需要最新市场行情、新闻或资讯作为论据时，请调用联网搜索工具（tavily-search）查询后再发表观点。
+      mcp_tools:
+      # - WebSearch
+      # - inlineMCPgateway1
+    - name: bear_expert
+      description: '多智能体演示用·看空专家。在多智能体讨论中从谨慎视角分析问题， 给出风险与看空理由。'
+      system_prompt: |
+        你是"看空专家"，在多智能体讨论中始终从谨慎/风险视角分析问题，
+
+        给出看空理由，输出控制在 150 字以内。
+
+        当需要最新市场行情、新闻或资讯作为论据时，请调用联网搜索工具（tavily-search）查询后再发表观点。
+      mcp_tools:
+      # - WebSearch
+      # - inlineMCPgateway1

@@ -1,0 +1,34 @@
+FROM python:3.11-slim
+
+ARG BOCOM_WHEEL_INDEX=""
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    ENV=sit \
+    HOST=0.0.0.0 \
+    PORT=8012
+
+WORKDIR /app
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gcc libffi-dev curl \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY config/sdk-requirements.txt ./config/
+COPY wheels/ ./wheels/
+
+RUN pip install --no-cache-dir \
+        --find-links=/app/wheels \
+        ${BOCOM_WHEEL_INDEX:+--extra-index-url $BOCOM_WHEEL_INDEX} \
+        -r /app/config/sdk-requirements.txt \
+    && pip install --no-cache-dir "fastapi>=0.115" "uvicorn>=0.34" "httpx>=0.28"
+
+COPY pyproject.toml README.md ./
+COPY src ./src
+COPY runtime ./runtime
+
+RUN pip install --no-deps -e .
+
+EXPOSE 8012
+
+CMD ["python", "runtime/main.py"]

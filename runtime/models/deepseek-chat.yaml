@@ -1,0 +1,24 @@
+# deepseek-chat 模型卡（DeepSeek 官方 API）
+#
+# 临时切换（2026-11-16）：行内 E-LLM 网关不可达，改用 DeepSeek 官方
+# OpenAI 兼容端点（ELLM_BASE_URL=https://api.deepseek.com/v1）。
+# 行内恢复后把本卡置 inactive、把 DeepSeek-V4-Flash.yaml 置回 active。
+name: deepseek-chat
+label: DeepSeek Chat (官方)
+status: active
+
+input_types:
+  - text/plain
+
+output_types:
+  - text/plain
+  - application/x-thinking
+
+# 上下文窗口（token）：128K
+context_size: 131072
+# 单次输出上限（与 chat_agent_builder 的 max_tokens=8192 保持一致）
+output_size: 8192
+
+# 自定义键（非 ModelCard 标准字段，由 EllmChatModel._resolve_card 读取）：
+# 官方 API 流式响应不包 think 标签且 V3 无思考过程，注入会污染正文 → 关闭
+inject_think_tag: false

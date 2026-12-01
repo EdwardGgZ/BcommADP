@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "remoteAgents": {
+      "type": "streamableHttp",
+      "description": "跨实例智能体调用：远端实例 /mcp，工具=远端 remote_expose.yml 暴露白名单内的智能体（自动发现，无需本地维护工具清单）",
+      "isActive": false,
+      "name": "远端智能体",
+      "baseUrl": "http://127.0.0.1:8012/mcp/",
+      "headers": {
+        "X-HITL-Mode": "bypass"
+      },
+      "timeout": 300
+    }
+  }
+}

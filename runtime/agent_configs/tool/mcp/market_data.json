@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "inlineMCPgateway1": {
+      "type": "streamableHttp",
+      "description": "行内工具网关，根据guwp获取用户的专属工具 。",
+      "isActive": true,
+      "name": "行内工具网关",
+      "baseUrl": "http://12.244.103.74/EAGP.EAGP-AGENT.V-1.0/mcp?packageKey=8cc2ef8ac78d10225b4e1f9f395fffa6",
+      "headers": {
+        "agent-key": "b905e9a2-848c-4143-8585-af71ac31c6ac",
+        "guwp-token": "__GUWP_TOKEN_DYNAMIC__"
+      }
+    }
+  }
+}

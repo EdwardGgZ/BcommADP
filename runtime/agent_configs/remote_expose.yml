@@ -1,0 +1,29 @@
+# 跨实例智能体调用 —— 服务方暴露白名单（docs/A2A转MCP桥接改造方案.md §5 / §7）
+#
+# 只有列在此处的智能体才会出现在 GET {API前缀}/agents/discovery 清单里，
+# 也只有它们能被 POST {API前缀}/agents/invoke 调用（发现即授权）。
+#
+# 安全底线（fail-closed）：
+#   1. 白名单为空 = 对外完全不可见（默认安全）；
+#   2. 默认只暴露【只读类】智能体——跨实例调用无法完成人工确认，命中确认规则的
+#      写操作在远端会被拒绝（返回 requires_confirmation）；
+#   3. 如确需放行写操作，需显式开启 allow_hitl_bypass（调用方声明 + 服务方授权
+#      两者同时成立才生效），详见下方说明。
+#
+# 写法一（简写，缺省 SINGLE_AGENT）：
+# exposed_agents:
+#   - leave_assistant
+#   - chat_assistant
+#
+# 写法二（完整字段，可指定编排模式、展示名与 HITL 跳过授权）：
+exposed_agents:
+  - name: leave_assistant
+    display_name: 请假助手
+    pattern_type: SINGLE_AGENT
+    # 允许调用方按请求跳过本智能体的 HITL。
+    # 生效条件（缺一不可）：本字段为 true + 服务方 REMOTE_INVOKE_ALLOW_HITL_BYPASS=true
+    #                    + 调用方请求头 X-HITL-Mode: bypass（或 REST body skip_hitl=true）
+    # 生效后远端不再产生确认，写操作会直接执行，请只对可信调用方开启。
+    allow_hitl_bypass: true
+
+# exposed_agents: []

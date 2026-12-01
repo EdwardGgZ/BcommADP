@@ -1,0 +1,122 @@
+{
+  "_description": "意图定义配置：定义所有可识别的用户意图类型，供意图识别模块使用",
+  "_version": "2.1.0",
+  "intents": [
+    {
+      "intent_type": "DIAGNOSIS",
+      "intent_name": "诊股类",
+      "category": "诊股",
+      "description": "股票诊断分析类意图",
+      "children": [
+        {
+          "intent_type": "DIAGNOSIS.VALUATION",
+          "intent_name": "问估值高低",
+          "category": "诊股",
+          "description": "用户关心贵不贵、合理与否，属于价值判断核心维度，需要 PE/PB/PEG/历史分位等专门指标",
+          "pattern_type": null,
+          "typical_questions": [
+            "XXXX高估值了吗",
+            "XXXX估值合理吗",
+            "XXXX贵不贵",
+            "XXXX便宜吗",
+            "XXXX市盈率怎么样"
+          ],
+          "children": []
+        }
+      ]
+    },
+    {
+      "intent_type": "MARKET",
+      "intent_name": "行情类",
+      "category": "行情",
+      "description": "市场行情相关意图",
+      "children": [
+        {
+          "intent_type": "MARKET.INDEX",
+          "intent_name": "问大盘涨跌及解读",
+          "category": "行情",
+          "description": "用户询问大盘指数（上证指数、深证成指、创业板指、恒生指数等）实时行情、涨跌情况及其解读",
+          "pattern_type": null,
+          "typical_questions": [
+            "大盘怎么样",
+            "今天大盘如何",
+            "上证指数走势",
+            "今天大盘涨还是跌",
+            "大盘为什么跌"
+          ],
+          "children": []
+        }
+      ]
+    },
+    {
+      "intent_type": "LEAVE_REQUEST",
+      "intent_name": "请假申请",
+      "category": "办公",
+      "description": "用户发起请假、休假、请假条等办公流程申请场景",
+      "typical_questions": [
+        "我想请年假",
+        "帮我写个请假条",
+        "我要请病假",
+        "申请 10 月 20 日到 22 日休假"
+      ],
+      "children": []
+    },
+    {
+      "intent_type": "CHAT",
+      "intent_name": "闲聊",
+      "category": "闲聊",
+      "description": "日常闲聊、问候等非业务对话",
+      "typical_questions": [
+        "你好",
+        "今天天气怎么样",
+        "谢谢"
+      ],
+      "children": []
+    },
+    {
+      "intent_type": "GENERAL_ADVICE",
+      "intent_name": "兜底",
+      "category": "兜底",
+      "description": "无法识别为其他意图时的兜底处理，或金融不合规内容的处理",
+      "typical_questions": [
+        "其他问题",
+        "无法分类的输入"
+      ],
+      "children": []
+    },
+    {
+      "intent_type": "TASK.DECOMPOSE",
+      "intent_name": "多步骤任务拆解",
+      "category": "复杂任务",
+      "description": "用户请求需要拆成多个子任务并由不同智能体协作完成。",
+      "typical_questions": [
+        "帮我分步骤研究一下这只股票",
+        "拆成几个任务一起做"
+      ],
+      "pattern_type": "TODO_LIST",
+      "sub_agent_names": [
+        "chat_assistant",
+        "bull_expert",
+        "bear_expert"
+      ],
+      "max_rounds": 1,
+      "children": []
+    },
+    {
+      "intent_type": "CONSULT.PARALLEL",
+      "intent_name": "多视角并行分析",
+      "category": "复杂任务",
+      "description": "需要多个专家从不同视角并行分析并汇总结论。",
+      "typical_questions": [
+        "让多位专家一起分析这只股票",
+        "多角度对比一下"
+      ],
+      "pattern_type": "PIPELINE_PARALLEL",
+      "sub_agent_names": [
+        "bull_expert",
+        "bear_expert"
+      ],
+      "children": []
+    }
+  ]
+}

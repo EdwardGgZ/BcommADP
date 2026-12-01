@@ -1,0 +1,99 @@
+services:
+  mysql:
+    image: mysql:8.4.6
+    container_name: bocomadp-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
+      MYSQL_DATABASE: bocomagent
+      MYSQL_USER: bocomadp
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-bocomadp}
+      TZ: Asia/Shanghai
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./deploy/mysql/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: bocomadp-redis
+    command: redis-server --appendonly yes
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  platform:
+    build:
+      context: .
+      args:
+        BOCOM_WHEEL_INDEX: ${BOCOM_WHEEL_INDEX:-}
+    container_name: bocomadp-platform
+    environment:
+      ENV: sit
+      HOST: 0.0.0.0
+      PORT: 8012
+      TZ: Asia/Shanghai
+      BAGENT_CONFIG_DIR: /app/runtime/agent_configs
+      OB_MYSQL_HOST: mysql
+      OB_MYSQL_PORT: 3306
+      OB_MYSQL_DATABASE: bocomagent
+      OB_MYSQL_USER: bocomadp
+      OB_MYSQL_PASSWORD: ${MYSQL_PASSWORD:-bocomadp}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ""
+      CONFIG_SOURCE: database
+      CONFIG_SEED_FROM_FILES: "true"
+      BOCOMADP_SDK_BASE_URL: http://127.0.0.1:8012
+      BOCOMADP_ADMIN_TOKEN: ${BOCOMADP_ADMIN_TOKEN:-}
+    ports:
+      - "8012:8012"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./runtime/agent_configs:/app/runtime/agent_configs
+      - ./wheels:/app/wheels:ro
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8012/api/manage/health', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  console:
+    build:
+      context: ./web
+      args:
+        NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmmirror.com}
+        VITE_API_PREFIX: /api
+    container_name: bocomadp-console
+    depends_on:
+      - platform
+    ports:
+      - "3000:80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/ >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+volumes:
+  mysql_data:
+  redis_data:

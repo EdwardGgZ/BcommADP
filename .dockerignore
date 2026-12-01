@@ -1,0 +1,10 @@
+.git
+.codebuddy
+__pycache__
+*.pyc
+tests
+docs
+openspec
+记录
+.pytest_cache
+.mypy_cache

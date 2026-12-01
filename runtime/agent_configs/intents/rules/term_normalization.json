@@ -1,0 +1,40 @@
+{
+  "_comment": "术语标准化默认术语配置文件（内置兜底由代码维护，本文件为真相源）。按 category 分组；context_required=true 表示该术语需从 STM/LTM 上下文解析替换目标（standard_term 中的 <CONTEXT_PRODUCT>/<CONTEXT_REFERENCE>/<CONTEXT_IT> 占位符）。行内调整/切换领域时直接修改本文件即可，无需改代码发版；管理态热更新（configType=term_normalization）仍优先于本文件。文件缺失或解析失败时回退代码内置默认值。",
+  "trade": [
+    { "user_term": "割肉", "standard_term": "止损平仓" },
+    { "user_term": "抄底", "standard_term": "低位建仓" },
+    { "user_term": "追高", "standard_term": "高位买入" },
+    { "user_term": "清仓", "standard_term": "全部卖出" },
+    { "user_term": "满仓", "standard_term": "全仓持有" },
+    { "user_term": "空仓", "standard_term": "无持仓" },
+    { "user_term": "加码", "standard_term": "加仓" },
+    { "user_term": "减持", "standard_term": "减仓" },
+    { "user_term": "打新", "standard_term": "申购新股" }
+  ],
+  "market": [
+    { "user_term": "牛市", "standard_term": "上涨行情" },
+    { "user_term": "熊市", "standard_term": "下跌行情" },
+    { "user_term": "横盘", "standard_term": "震荡整理" },
+    { "user_term": "涨停", "standard_term": "达到涨幅上限" },
+    { "user_term": "跌停", "standard_term": "达到跌幅下限" },
+    { "user_term": "放量", "standard_term": "成交量放大" },
+    { "user_term": "缩量", "standard_term": "成交量萎缩" }
+  ],
+  "product": [
+    { "user_term": "宝宝类", "standard_term": "货币基金" },
+    { "user_term": "固收", "standard_term": "固定收益产品" },
+    { "user_term": "权益", "standard_term": "股票型基金" },
+    { "user_term": "混合", "standard_term": "混合型基金" }
+  ],
+  "indicator": [
+    { "user_term": "市盈率", "standard_term": "PE比率" },
+    { "user_term": "市净率", "standard_term": "PB比率" },
+    { "user_term": "净资产收益率", "standard_term": "ROE" },
+    { "user_term": "市销率", "standard_term": "PS比率" }
+  ],
+  "context": [
+    { "user_term": "那个产品", "standard_term": "<CONTEXT_PRODUCT>", "context_required": true },
+    { "user_term": "刚才说的", "standard_term": "<CONTEXT_REFERENCE>", "context_required": true },
+    { "user_term": "它", "standard_term": "<CONTEXT_IT>", "context_required": true }
+  ]
+}
