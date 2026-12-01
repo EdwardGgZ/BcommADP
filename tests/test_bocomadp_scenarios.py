@@ -1,0 +1,52 @@
+"""场景框架契约与注册测试（不依赖真实 SDK）。"""
+
+from tempfile import TemporaryDirectory
+from pathlib import Path
+from unittest import TestCase
+
+from bocomadp.scenarios.contracts import (
+    EventMapping,
+    IdentityMapping,
+    TaskStateSpec,
+)
+from bocomadp.scenarios.registry import SceneRegistry
+
+
+class ScenarioContractsTests(TestCase):
+    def test_event_mapping_is_data_driven(self):
+        a = EventMapping(mapping={"RUN_STARTED": "a"})
+        b = EventMapping(mapping={"RUN_STARTED": "b"})
+        self.assertEqual(a.translate("RUN_STARTED", {}), "a")
+        self.assertEqual(b.translate("RUN_STARTED", {}), "b")
+        self.assertIsNone(a.translate("UNKNOWN", {}))
+
+    def test_identity_mapping(self):
+        mapping = IdentityMapping()
+        result = mapping.map({"userId": "u1", "loginName": "alice"})
+        self.assertEqual(result["id"], "u1")
+        self.assertEqual(result["account"], "alice")
+        self.assertEqual(result["permissions"], [])
+
+    def test_task_state_spec(self):
+        spec = TaskStateSpec(
+            states=("draft", "done"), initial="draft", terminal=("done",)
+        )
+        self.assertTrue(spec.is_terminal("done"))
+        self.assertFalse(spec.is_terminal("draft"))
+
+
+class SceneRegistryTests(TestCase):
+    def test_bind_is_idempotent(self):
+        with TemporaryDirectory() as tmp:
+            registry = SceneRegistry(Path(tmp) / "registry.json")
+            first = registry.bind("s1", {"scene_code": "s1", "agent_id": "a1"})
+            second = registry.bind("s1", {"scene_code": "s1", "agent_id": "a2"})
+            self.assertEqual(first, second)
+            self.assertEqual(registry.get("s1")["agent_id"], "a1")
+
+    def test_multiple_scenes(self):
+        with TemporaryDirectory() as tmp:
+            registry = SceneRegistry(Path(tmp) / "registry.json")
+            registry.bind("s1", {"agent_id": "a1"})
+            registry.bind("s2", {"agent_id": "a2"})
+            self.assertEqual(len(registry.list()), 2)

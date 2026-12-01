@@ -22,12 +22,19 @@ import micro_config  # noqa: E402,F401
 from bocomagent.app.main import create_app  # noqa: E402
 from bocomagent.providers import EllmChatModel  # noqa: E402
 
+from bocomadp.bootstrap import assert_agent_factories, ensure_patch_ready  # noqa: E402
 from bocomadp.routers.agent import router as platform_agent_router  # noqa: E402
 from bocomadp.routers.scenarios import router as platform_scenarios_router  # noqa: E402
 
+ensure_patch_ready()
 app = create_app()
 app.include_router(platform_agent_router)
 app.include_router(platform_scenarios_router)
+
+
+@app.on_event("startup")
+def _assert_agent_factories_on_startup() -> None:
+    assert_agent_factories()
 
 _models_dir = Path("./models")
 if _models_dir.is_dir():

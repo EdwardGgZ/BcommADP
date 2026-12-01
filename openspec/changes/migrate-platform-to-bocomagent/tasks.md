@@ -42,8 +42,8 @@
 
 ## 能力覆盖补录（C 档保留项与漏项）
 
-- [ ] 33 A 实现 `patch_toolkit()` 共享启动自检：先 `patch_toolkit()`，再断言 `agent_factories > 0`，失败以非零退出；标准入口 `runtime/main.py` 与自定义入口复用同一函数。验收：自检在两种入口均可触发且失败路径可验证。
-- [ ] 34 A 增加 mock compose profile：复制 SDK mock 资产到 `deploy/mock/`，改造 GUWP/SkillHub 绑定为 `0.0.0.0`，新增 `faq`、`ellm`、`guwp` 三个 profile 服务与本地联调配置。验收：`docker compose --profile mock config` 通过，FAQ/ELLM 容器内可经 service 名访问。
+- [x] 33 A 实现 `patch_toolkit()` 共享启动自检：先 `patch_toolkit()`，再断言 `agent_factories > 0`，失败以非零退出；标准入口 `runtime/main.py` 与自定义入口复用同一函数。验收：自检在两种入口均可触发且失败路径可验证。
+- [x] 34 A 增加 mock compose profile：复制 SDK mock 资产到 `deploy/mock/`，改造 GUWP/SkillHub 绑定为 `0.0.0.0`，新增 `faq`、`ellm`、`guwp` 三个 profile 服务与本地联调配置。验收：`docker compose --profile mock config` 通过，FAQ/ELLM 容器内可经 service 名访问。
 - [ ] 35 B 跨实例调用契约落地：复用 SDK `/agents/invoke`、`/agents/discovery` 与 `remote_expose.yml` 白名单，明确暴露名单审批与 `allow_hitl_bypass` 授权口径。验收：白名单为空时不可见，命中 bypass 需服务方授权与调用方声明同时成立。
 - [ ] 36 B 平台级 token 预算与用量统计：按 `agent_id` 统计、`scenario_id` 作为标签维度，提供预算护栏与查询接口。验收：一次问答的 token 消耗可按两个维度查询并触发预算告警。
 - [ ] 37 B 统一管理端审计查询：汇总 manage 操作人列与 HITL 审计表，提供查询接口。验收：可按时间、操作人、Agent 检索审计记录。
@@ -61,7 +61,7 @@
 
 > 框架层 MUST NOT 含任何具体场景的路径、事件名、状态字段或业务枚举。深度研究仅作为第一个场景实现示例，其契约写在场景实现层。
 
-- [ ] 47 A 建立 `src/bocomadp/scenarios/` 通用框架：registry（按 `scene_code` 注册/发现/挂载）、contracts（场景适配器协议：固定 `agent_id`、事件映射、任务状态机、APIRouter）、identity（GUWP → 场景用户字段映射）。验收：框架不含 `research`/`plan`/`step` 等场景词，可注册两个以上假场景并按前缀挂载。
+- [x] 47 A 建立 `src/bocomadp/scenarios/` 通用框架：registry（按 `scene_code` 注册/发现/挂载）、contracts（场景适配器协议：固定 `agent_id`、事件映射、任务状态机、APIRouter）、identity（GUWP → 场景用户字段映射）。验收：框架不含 `research`/`plan`/`step` 等场景词，可注册两个以上假场景并按前缀挂载。
 - [ ] 48 A 实现通用事件映射机制 `event_map.py`：以配置化映射表把 SDK AG-UI 事件转换为场景声明的事件类型，保留 `id:` 与 `Last-Event-ID` 重放；映射规则由场景提供，框架不内置事件名。验收：换一份场景映射表即可产出另一套事件，无需改框架代码。
 - [ ] 49 A 实现通用任务状态机抽象 `task_state.py`：提供建任务/确认/执行/追问/取消/重试的状态接口与存储协议，具体状态字段由场景声明。验收：两个场景可用不同状态字段复用同一抽象，`routers/` 与 `services/` 不含场景业务。
 
@@ -69,9 +69,9 @@
 
 > 场景前后端同仓放在 `/home/zhenggong/Bocomm_DeepResearch`：前端在既有 `src/`（当前为纯演示工程，零 `fetch`/`EventSource`，枚举写死在 `src/data.js:3-100`），后端新建 `backend/`，通过 HTTP 调用平台框架与 SDK 会话接口。以下封装 MUST 全部落在场景仓库，不得写进平台框架层；按原平台能力证据分「看齐原平台」与「场景新增」两类。
 
-- [ ] 50 B 场景后端骨架：在 `/home/zhenggong/Bocomm_DeepResearch/backend/` 建立独立 FastAPI 服务，声明 `scene_code=deep_research`、从平台申请并持有固定 `agent_id`、实现事件映射表与任务状态字段；前端只传固定 `agent_id`，Agent 的 systemPrompt/skills/tools/memory 保持在 SDK 配置真源。验收：场景后端可独立启动与部署，平台框架层无深度研究专用代码。
-- [ ] 51 B 深度研究事件映射表：在场景后端声明 AG-UI → `plan`/`step`/`section`/`progress`/`done`/`error`/`ping` 的映射，复用任务 48 的通用机制；不开放场景自定义事件为平台协议。验收：两类事件可按序对应，重放可用，映射表在场景后端内。
-- [ ] 52 B 深度研究任务状态机：在场景后端实现「建任务 → 确认计划 → 执行 → 追问 → 取消/重试」，映射 `/api/v1/research/tasks/*`，复用任务 49 的抽象；完整状态机属场景新增。验收：P0 主链路可走通，状态与前端契约一致。
+- [x] 50 B 场景后端骨架：在 `/home/zhenggong/Bocomm_DeepResearch/backend/` 建立独立 FastAPI 服务，声明 `scene_code=deep_research`、从平台申请并持有固定 `agent_id`、实现事件映射表与任务状态字段；前端只传固定 `agent_id`，Agent 的 systemPrompt/skills/tools/memory 保持在 SDK 配置真源。验收：场景后端可独立启动与部署，平台框架层无深度研究专用代码。
+- [x] 51 B 深度研究事件映射表：在场景后端声明 AG-UI → `plan`/`step`/`section`/`progress`/`done`/`error`/`ping` 的映射，复用任务 48 的通用机制；不开放场景自定义事件为平台协议。验收：两类事件可按序对应，重放可用，映射表在场景后端内。
+- [x] 52 B 深度研究任务状态机：在场景后端实现「建任务 → 确认计划 → 执行 → 追问 → 取消/重试」，映射 `/api/v1/research/tasks/*`，复用任务 49 的抽象；完整状态机属场景新增。验收：P0 主链路可走通，状态与前端契约一致。
 - [ ] 53 B 运营报表看板（看齐原平台）：迁移 `bocomadp/routers/agent_report.py` 的 `/overview`、`/daily` 与 `agent_report_service.py` 的 KPI/趋势/用户统计口径，对外提供 `/api/v1/monitor/*`。验收：KPI 字段与趋势口径对齐原平台 `agent_report_service.py:279-290,394-401`。
 - [ ] 54 B 用量与会话统计（看齐原平台）：迁移 `bocomadp/routers/session_usage.py` 的 token 用量、会话分页、用户使用过的智能体清单；与任务 36 的 `agent_id + scenario_id` 预算维度合并。验收：可按用户/Agent 查询用量并关联预算告警。
 - [ ] 55 B 知识库与文档引用（看齐原平台）：在任务 39 基础上对齐原平台 `/knowledge_bases` 管理、`agent_cross_search_config`、`agent_cross_search_refs` 与前端 `/api/v1/library/*`。验收：知识库列表、文档上传、跨知识搜索配置与引用可演示。
@@ -94,8 +94,8 @@
 
 ## 场景智能体 ID 申请（平台新增，非看齐原平台）
 
-- [ ] 67 B 按业务场景申请并绑定智能体 ID：场景注册时声明业务 `scene_code`，平台调用 SDK `POST /api/manage/agents` 创建专用智能体（后端生成 `agent_id`），持久化「场景 → 固定 `agent_id`」绑定；重复申请幂等。依据 D24：原平台无此机制，属平台新增。验收：场景注册可申请并固定 `agent_id`，重复申请不产生重复智能体，Agent 配置真源仍在 SDK。
-- [ ] 68 B 两类 scene_code 语义隔离：业务场景码（场景标识与绑定）与 ELLM 场景码（申请 API key）分开配置，场景注册使用业务场景码并映射独立 ELLM 场景码。验收：配置与文档明确区分；可支持多场景共用同一 ELLM 场景码，不误建绑定关系。
+- [x] 67 B 按业务场景申请并绑定智能体 ID：场景注册时声明业务 `scene_code`，平台调用 SDK `POST /api/manage/agents` 创建专用智能体（后端生成 `agent_id`），持久化「场景 → 固定 `agent_id`」绑定；重复申请幂等。依据 D24：原平台无此机制，属平台新增。验收：场景注册可申请并固定 `agent_id`，重复申请不产生重复智能体，Agent 配置真源仍在 SDK。
+- [x] 68 B 两类 scene_code 语义隔离：业务场景码（场景标识与绑定）与 ELLM 场景码（申请 API key）分开配置，场景注册使用业务场景码并映射独立 ELLM 场景码。验收：配置与文档明确区分；可支持多场景共用同一 ELLM 场景码，不误建绑定关系。
 
 ## 关键阻塞
 
