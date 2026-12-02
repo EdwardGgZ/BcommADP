@@ -9,13 +9,13 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import MagicMock
 
-from bocomadp.scenarios import SceneRegistry
 from bocomadp.versions import (
     AgentVersionService,
     VersionError,
     VersionStore,
     next_version,
 )
+from bocomadp.storage import InMemoryRepository
 
 
 class VersionNumberTests(TestCase):
@@ -41,6 +41,8 @@ class VersionNumberTests(TestCase):
 
 
 class VersionStoreTests(TestCase):
+    """旧 JSON 存储兼容测试（本地过渡路径）。"""
+
     def test_add_and_list(self) -> None:
         with TemporaryDirectory() as tmp:
             store = VersionStore(Path(tmp) / "versions.json")
@@ -69,7 +71,10 @@ class VersionStoreTests(TestCase):
 
 
 class VersionServiceTests(TestCase):
-    def _service(self, tmp: str) -> AgentVersionService:
+    SDK_ID = "20261202120000" + "a" * 18
+    NOW = datetime(2026, 12, 2, 12, 0)
+
+    def _service(self) -> AgentVersionService:
         client = MagicMock()
         client.export_agents = MagicMock(
             side_effect=lambda ids: asyncio.sleep(0, result={"agents": list(ids)})
@@ -77,35 +82,67 @@ class VersionServiceTests(TestCase):
         client.import_agents = MagicMock(
             side_effect=lambda pkg: asyncio.sleep(0, result={"results": []})
         )
-        return AgentVersionService(
-            client,
-            VersionStore(Path(tmp) / "versions.json"),
-            SceneRegistry(Path(tmp) / "scenes.json"),
-        )
+        return AgentVersionService(client, InMemoryRepository())
+
+    def test_register_binds_identity_and_version(self) -> None:
+        async def scenario() -> tuple[dict, dict | None, dict | None]:
+            service = self._service()
+            binding = await service.register(
+                "research_qa", self.SDK_ID, "问答", scene_code="s1", now=self.NOW
+            )
+            identity = await service.repository.get_identity("research_qa")
+            version = await service.repository.get_version(
+                "research_qa", binding["version_no"]
+            )
+            return binding, identity, version
+
+        binding, identity, version = asyncio.run(scenario())
+        self.assertEqual(binding["version_no"], "v20261202.1")
+        self.assertEqual(identity["sdk_agent_id"], self.SDK_ID)
+        self.assertEqual(version["scene_code"], "s1")
 
     def test_record_binds_scene_version(self) -> None:
-        with TemporaryDirectory() as tmp:
-            service = self._service(tmp)
-            record = asyncio.run(
-                service.record("agent-1", {"name": "a"}, scene_code="s1")
+        async def scenario() -> tuple[dict, dict]:
+            service = self._service()
+            await service.register(
+                "research_qa", self.SDK_ID, "问答", scene_code="s1", now=self.NOW
             )
-            binding = service.current("s1")
-            self.assertIsNotNone(binding)
-            self.assertEqual(binding["version_no"], record["version_no"])
-            self.assertEqual(binding["agent_id"], "agent-1")
+            record = await service.record(
+                "research_qa", {"name": "a"}, scene_code="s1", now=self.NOW
+            )
+            return record, await service.current("s1")
+
+        record, binding = asyncio.run(scenario())
+        self.assertEqual(binding["version_no"], record["version_no"])
+        self.assertEqual(binding["agent_code"], "research_qa")
 
     def test_switch_updates_only_target_scene(self) -> None:
-        with TemporaryDirectory() as tmp:
-            service = self._service(tmp)
-            first = asyncio.run(
-                service.record("agent-1", {"name": "a"}, scene_code="s1")
+        async def scenario() -> tuple[dict, dict]:
+            service = self._service()
+            await service.register(
+                "agent-1", self.SDK_ID, "a", scene_code="s1", now=self.NOW
             )
-            asyncio.run(service.record("agent-1", {"name": "b"}, scene_code="s1"))
-            asyncio.run(
-                service.record("agent-2", {"name": "other"}, scene_code="s2")
+            snapshot = await service.record(
+                "agent-1", {"name": "a"}, scene_code="s1", now=self.NOW
             )
-            updated = asyncio.run(
-                service.switch("s1", "agent-1", first["version_no"])
+            await service.record("agent-1", {"name": "b"}, scene_code="s1", now=self.NOW)
+            await service.register(
+                "agent-2",
+                "20261202120000" + "b" * 18,
+                "b",
+                scene_code="s2",
+                now=self.NOW,
             )
-            self.assertEqual(updated["version_no"], first["version_no"])
-            self.assertEqual(service.current("s2")["agent_id"], "agent-2")
+            updated = await service.switch("s1", "agent-1", snapshot["version_no"])
+            return updated, await service.current("s2")
+
+        updated, other = asyncio.run(scenario())
+        self.assertEqual(updated["version_no"], "v20261202.2")
+        self.assertEqual(other["agent_code"], "agent-2")
+
+    def test_switch_missing_version_raises(self) -> None:
+        async def scenario() -> None:
+            await self._service().switch("s1", "agent-1", "v20261202.9")
+
+        with self.assertRaises(VersionError):
+            asyncio.run(scenario())

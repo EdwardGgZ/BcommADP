@@ -170,3 +170,5 @@
 - **THEN** 每次创建/更新 MUST 生成 `vYYYYMMDD.N` 版本与完整快照
 - **AND** 历史版本 MUST 可切回且只影响目标场景
 - **AND** 多场景 MUST 在单套配置中无同名冲突，无版本后缀冗余 Agent
+- **AND** 平台对外身份 MUST 为 `agent_code`，SDK 32 位 `agent_id` MUST 仅落身份表且不暴露为业务键
+- **AND** 身份/绑定/版本三表 MUST 在同一 MySQL 事务提交，生产后端为 `BOCOMADP_STORAGE_BACKEND=mysql`

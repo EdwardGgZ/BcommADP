@@ -115,6 +115,12 @@
 - [x] 75 B 场景版本绑定与切换：在场景注册表增加 `version_no`，按 `scene_code → agent_id → version_no` 找到目标快照，通过 `PUT /api/manage/agents/{agent_code}` 或导入归档包写回；database 模式依赖 Redis 广播热更，不重启进程。验收：切换到历史版本后场景使用旧配置，其他场景不受影响，无需重启。
 - [x] 76 B 单套配置组织与命名约定：所有场景 Agent 共用 `BAGENT_CONFIG_DIR/agents.yml`，按 `<scene>_<name>` 前缀规避同名覆盖；明确禁止用 `agent_code` 后缀承载版本。验收：两个场景的 Agent 在同一 `agents.yml` 中共存不冲突，`remote_expose` 白名单不含版本后缀产生的冗余 Agent。
 
+## 身份模型与生产存储（D27）
+
+- [x] 77 A 平台统一 agent_code 身份：对外主键改为 `agent_code`，与 SDK 同名同义；SDK 32 位 `agent_id` 单独持久化到 `platform_agent_identity.sdk_agent_id`，历史 `agent_id` API 名保留兼容别名。验收：32 位内部 id 不再被误当 agent_code，身份校验覆盖两类 id 格式。
+- [x] 78 A 生产事务存储：新增 `platform_agent_identity` / `platform_scene_binding` / `platform_agent_version` 三表，身份/绑定/版本同事务提交；生产默认 MySQL（`OB_MYSQL_*`），测试用内存实现，接口统一为 `PlatformRepository`。验收：三表 DDL 幂等，场景创建与版本切换在同一事务内完成，本地无 MySQL 时单测可全绿。
+- [x] 79 A 幂等创建与身份回读：场景智能体缺省 `agent_code` 按 `<scene>_<name>` 生成，SDK 409 时回读 SDK 真实身份而非臆造。验收：并发创建复用同一 agent_code，SDK 32 位 agent_id 正确落库。
+
 ## 关键阻塞
 
 - 12：控制台旧 API 适配完成前，前端只能展示静态页面，不能完整操作平台。

@@ -1,8 +1,16 @@
-"""平台本地持久化基础设施。
+"""平台持久化基础设施。
 
-当前使用 JSON 文件实现，生产可替换为业务库；各域只依赖 Store 接口。
+域层只依赖 :class:`PlatformRepository` 契约，生产默认 MySQL，
+测试与本地过渡使用内存实现。JSON 实现保留兼容旧调用。
 """
 
+from .contracts import PlatformRepository
 from .json_store import JsonFileStore
+from .memory import InMemoryRepository, new_repository
 
-__all__ = ["JsonFileStore"]
+__all__ = [
+    "InMemoryRepository",
+    "JsonFileStore",
+    "PlatformRepository",
+    "new_repository",
+]

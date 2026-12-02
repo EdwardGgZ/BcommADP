@@ -135,3 +135,11 @@
 - **THEN** 所有场景 Agent MUST 共用单一 `agents.yml`，以 `<scene>_<name>` 前缀规避同名覆盖
 - **AND** 智能体版本号 MUST 采用 `vYYYYMMDD.N` 格式，由平台生成，同日递增、跨日重置
 - **AND** MUST NOT 用 `agent_code` 后缀承载版本语义
+
+#### Scenario: 平台 agent_code 与 SDK 身份隔离
+
+- **GIVEN** 平台对外身份与 SDK 生成标识同时存在
+- **WHEN** 创建场景智能体或调用 SDK manage API
+- **THEN** 平台对外身份 MUST 使用与 SDK 同名的 `agent_code`，由平台生成且创建后不可变
+- **AND** SDK 后端生成的 32 位 `agent_id` MUST 仅持久化用于导入导出身份判定，MUST NOT 暴露为平台对外身份
+- **AND** SDK 返回 409 时 MUST 回读 SDK 真实 `agent_code` 与 `agent_id`，MUST NOT 臆造内部 id 作为业务键

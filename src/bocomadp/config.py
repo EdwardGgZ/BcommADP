@@ -11,6 +11,19 @@ DEFAULT_MANAGE_PREFIX = "/api/manage"
 
 
 @dataclass(frozen=True)
+class PlatformSettings:
+    """平台自身运行配置。"""
+
+    storage_backend: str = "mysql"
+
+    @classmethod
+    def from_env(cls) -> "PlatformSettings":
+        return cls(
+            storage_backend=os.getenv("BOCOMADP_STORAGE_BACKEND", "mysql").lower()
+        )
+
+
+@dataclass(frozen=True)
 class SdkAdapterSettings:
     """连接目标 SDK 服务所需的最小配置。"""
 

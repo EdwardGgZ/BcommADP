@@ -209,6 +209,14 @@
 - **Rationale**：用户要求「智能体的创建版本需要记录，支持灵活切换场景使用的智能体版本号」；SDK 与原平台均无完整版本能力（原平台 publish 是市场上架审批，`routers/agent.py:1016-1018`），必须由平台新增。版本号用日期+序号兼顾可读、可排序、唯一，且与 SDK 无版本语义的 `agent_code` 解耦。
 - **Alternatives**：把多场景拆成多套 `BAGENT_CONFIG_DIR`——需多进程且失去统一管理，否决；用 SDK `agent_config.version` 作真源——不自动维护且原地覆盖会丢历史，否决；用 `agent_code` 后缀承载版本——扩大暴露面，否决。
 
+### D27：生产化身份模型与事务存储
+
+- **Decision**：平台对外统一使用 `agent_code` 作为智能体身份，与 SDK `agent_code` 同名同义、创建后不可变；历史 API 名 `agent_id` 保留为兼容别名，语义已收敛为 `agent_code`，不再指代 SDK 的 32 位标识（`manage/router.py:797-823`）。SDK 后端生成的 32 位 `agent_id`（14 位日期时间 + 18 位随机 hex，`manage/parsers.py:46-52`）由平台单独持久化到 `platform_agent_identity.sdk_agent_id`，仅为跨平台导入导出身份判定服务，MUST NOT 暴露为平台对外身份。
+- **三表事务**：平台元数据落在独立 `platform_*` 表（`platform_agent_identity`、`platform_scene_binding`、`platform_agent_version`），身份映射、场景绑定与版本记录在同一数据库事务内提交；SDK HTTP 调用在事务外完成，失败由 `agent_code` 唯一约束与幂等重试兜底。生产默认 `BOCOMADP_STORAGE_BACKEND=mysql`，复用 `OB_MYSQL_*` 连接运行态同一 MySQL 实例；测试与本地过渡用内存实现，接口同为 `PlatformRepository`。JSON 文件存储仅保留兼容，不再作为生产真源。
+- **创建幂等**：场景智能体申请按 `scene_code` 加进程锁；`agent_code` 缺省由平台按 `<scene>_<name>` 生成；SDK 409 时回读 SDK 真实身份而非臆造 32 位 id，杜绝把 SDK 内部 `agent_id` 误当平台 `agent_code`（`routers/scenarios.py`）。
+- **Rationale**：SDK 不生成 `agent_code`，只校验调用方传入值并查重（`manage/router.py:799-821`）；`agent_code` 是 PUT 路径主键，天然不可变。原平台 `AgentData.id` 为服务端生成且表单不可编辑（`_agent.py:68-74`），平台 `agent_code` 由平台生成满足同一稳定性诉求。取消独立 `platform_agent_id` 可减少一层无意义映射。
+- **Alternatives**：引入独立 `platform_agent_id` 与 SDK `agent_code` 三向解耦——增加映射层且不改变不可变语义，否决；平台对外沿用 `agent_id` 命名——与 SDK 32 位 `agent_id` 撞名导致调用方混淆，否决；继续用进程内 JSON 存储——无法跨副本共享与事务提交，否决。
+
 ## 任务推进
 
 任务逐条列在 `tasks.md`，不按周次或阶段划分。进度以勾选状态为准；未勾选项 MUST NOT 视为完成。
@@ -231,6 +239,8 @@
 | 前端直连平台丢失场景语义 | 状态机/报告版本退化为浏览器内存 | D25 先补 B 档再插件化 C 档，不直接删后端 |
 | 智能体配置原地覆盖丢历史 | 无法回滚到旧版本 | D26 平台侧版本表 + 导出包归档，不依赖 SDK 历史 |
 | 多场景配置同名冲突 | 后者静默覆盖前者 | D26 共用单套配置 + 名字前缀，场景归属走平台注册表 |
+| 平台 agent_id 与 SDK agent_code 混用 | 32 位内部 id 被误当业务键 | D27 平台统一 agent_code，SDK agent_id 单独持久化 |
+| 多副本 JSON 存储不一致 | 绑定与版本跨进程丢失 | D27 三表 MySQL 事务 + OB_MYSQL_* 单库 |
 | 行内基础设施未确认 | 生产切换受阻 | 切换清单经平台方确认，代码零改动 |
 
 ## 回滚

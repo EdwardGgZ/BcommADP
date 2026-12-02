@@ -21,7 +21,8 @@
 - 场景前端接入：深度研究前端（`/home/zhenggong/Bocomm_DeepResearch`）以固定 `agent_id` 接入，由场景实现封装 AG-UI → 场景事件映射与 `/api/v1/research/tasks/*` 状态机；运营报表、用量统计、知识库、文档解析、产物打包、审批人角色按原平台后端证据看齐；报告管理、成果模板、数据源、通知、用户偏好、通用管理员权限无原平台后端依据，标为场景新增并逐项决策。
 - deer-flow 研究引擎（`/home/zhenggong/deer-flow`）定位为算法参考或独立外部服务：其 LangGraph 多角色编排、计划中断恢复、Bocom 搜索工具链、报告与看板统计可供任务 47–58 参考；不作为平台底座，不并入默认 compose，不共享存储，不覆盖 AG-UI 与 GUWP 口径。
 - 场景演进目标：按 A/B/C 三档收敛为「平台统一网关 + 场景插件」——A 档（会话/消息/SSE/身份/上传下载）去掉场景透传走平台，B 档（附件绑定/执行轨迹/导出/通知/监控/权限）平台统一补，C 档（任务状态机/计划确认/配置模板数据源/报告版本引用/事件映射）做可注册插件；轻量场景后端仅作过渡兼容层。
-- 智能体版本与配置组织：多场景 Agent 共用单一 `BAGENT_CONFIG_DIR/agents.yml`，按 `<scene>_<name>` 前缀隔离；平台侧自建 `agent_version` 表与导出包归档，版本号用 `vYYYYMMDD.N`（同日递增、跨日重置），支持按场景切回历史版本且只影响该场景，不改 whl、不重启进程。
+- 智能体版本与配置组织：多场景 Agent 共用单一 `BAGENT_CONFIG_DIR/agents.yml`，按 `<scene>_<name>` 前缀隔离；平台侧自建 `platform_agent_version` 表与导出包归档，版本号用 `vYYYYMMDD.N`（同日递增、跨日重置），支持按场景切回历史版本且只影响该场景，不改 whl、不重启进程。
+- 生产身份与事务存储：平台统一对外 `agent_code`（与 SDK 同名同义），SDK 32 位 `agent_id` 单独持久化用于导入导出；身份/绑定/版本三表落在 MySQL 同事务（`OB_MYSQL_*`），取代原进程内 JSON 存储。
 - 质量门禁：建立 21 个核心单测、CI 冒烟、真实 whl 容器启动验收、同输入回放、影子双跑、灰度与回滚演练，最后归档 OpenSpec 变更。
 
 ## Capabilities

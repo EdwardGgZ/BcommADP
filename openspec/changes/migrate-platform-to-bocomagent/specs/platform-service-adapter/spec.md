@@ -24,20 +24,27 @@
 
 ### Requirement: 智能体标识映射
 
-平台对外 MUST 统一使用 `agent_id`，其值等于 SDK 的 `agent_code`；SDK 自生成的字符串 `agent_id` 平台 MUST NOT 使用。
+平台对外 MUST 统一使用 `agent_code`，与 SDK `agent_code` 同名同义且创建后不可变；SDK 自生成的 32 位 `agent_id` 平台 MUST 单独持久化，仅用于导入导出身份判定，MUST NOT 作为平台对外身份。历史 API 名 `agent_id` 作为兼容别名，语义等同 `agent_code`。
 
 #### Scenario: 标识转换
 
-- **GIVEN** 管理端或场景前端传入平台 `agent_id`
+- **GIVEN** 管理端或场景前端传入平台 `agent_code`
 - **WHEN** 调用 SDK manage API 或会话接口
-- **THEN** 适配层 MUST 将其映射为 `agent_code`
-- **AND** 返回给调用方的字段 MUST 还原为 `agent_id`
+- **THEN** 适配层 MUST 原样透传为 SDK `agent_code`
+- **AND** 返回给调用方的字段 MUST 使用 `agent_code`
+
+#### Scenario: SDK 内部标识隔离
+
+- **GIVEN** SDK 创建响应含 32 位 `agent_id`
+- **WHEN** 平台登记场景智能体
+- **THEN** 该值 MUST 写入 `platform_agent_identity.sdk_agent_id`
+- **AND** 平台 MUST NOT 将其作为 `agent_code` 或返回给调用方作为业务主键
 
 #### Scenario: 旧标识不保留
 
 - **GIVEN** 存量平台使用服务端 UUID 作为 Agent 主键
 - **WHEN** 执行迁移
-- **THEN** 旧 UUID MUST NOT 保留，MUST 按平台 `agent_id`（即 SDK `agent_code`）重建关联
+- **THEN** 旧 UUID MUST NOT 保留，MUST 按平台 `agent_code` 重建关联
 
 ### Requirement: 身份与鉴权分层
 
@@ -294,13 +301,14 @@
 
 - **GIVEN** 一次智能体创建或配置更新
 - **WHEN** 操作完成
-- **THEN** 平台 MUST 生成 `vYYYYMMDD.N` 版本号并存入 `agent_version` 表
+- **THEN** 平台 MUST 生成 `vYYYYMMDD.N` 版本号并存入 `platform_agent_version` 表
 - **AND** MUST 用 SDK export 归档含 skills/tools 绑定的完整快照包
 - **AND** 版本号 MUST 由平台生成，MUST NOT 接受调用方传入
+- **AND** 身份映射、版本记录与场景绑定 MUST 在同一数据库事务内提交
 
 #### Scenario: 场景版本切换
 
-- **GIVEN** 场景绑定到 `agent_id` 与 `version_no`
+- **GIVEN** 场景绑定到 `agent_code` 与 `version_no`
 - **WHEN** 切换到历史版本
 - **THEN** 平台 MUST 按版本号取回快照并通过 manage API 写回同一 `agent_code`
 - **AND** 切换 MUST 只影响该场景，其他场景不受影响
