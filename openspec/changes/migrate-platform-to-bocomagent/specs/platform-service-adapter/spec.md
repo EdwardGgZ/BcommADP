@@ -286,6 +286,33 @@
 - **THEN** 平台 MUST 统一 fileId 生命周期、解析状态回调、MIME 路由、会话绑定与产物清单
 - **AND** 场景插件 MUST 只声明解析策略与产物组织，MUST NOT 重复实现传输存储
 
+### Requirement: 智能体版本管理
+
+平台 MUST 为智能体创建与更新生成版本记录，并支持按场景切换回历史版本；SDK 原地覆盖且无历史表，版本真源 MUST 在平台侧。
+
+#### Scenario: 版本生成与存储
+
+- **GIVEN** 一次智能体创建或配置更新
+- **WHEN** 操作完成
+- **THEN** 平台 MUST 生成 `vYYYYMMDD.N` 版本号并存入 `agent_version` 表
+- **AND** MUST 用 SDK export 归档含 skills/tools 绑定的完整快照包
+- **AND** 版本号 MUST 由平台生成，MUST NOT 接受调用方传入
+
+#### Scenario: 场景版本切换
+
+- **GIVEN** 场景绑定到 `agent_id` 与 `version_no`
+- **WHEN** 切换到历史版本
+- **THEN** 平台 MUST 按版本号取回快照并通过 manage API 写回同一 `agent_code`
+- **AND** 切换 MUST 只影响该场景，其他场景不受影响
+- **AND** database 模式下 MUST 依赖 Redis 广播热更，MUST NOT 重启进程
+
+#### Scenario: 会话版本边界
+
+- **GIVEN** 一个进行中的会话与一次版本切换
+- **WHEN** 会话继续交互
+- **THEN** 会话 MUST 按 `agent_code` 读取当前生效配置
+- **AND** 若需会话级锁定版本，MUST 由平台另行提供绑定，本期默认不锁定
+
 ### Requirement: 原平台能力看齐
 
 平台 MUST 按原平台后端证据迁移可看齐的能力；原平台无后端依据的能力 MUST 标注为场景新增并单独决策，不得冒充看齐原平台。

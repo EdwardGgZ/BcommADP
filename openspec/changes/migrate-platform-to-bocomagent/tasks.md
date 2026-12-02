@@ -108,6 +108,13 @@
 - [ ] 71 B C 档插件化：把研究任务状态机、计划确认、研究配置 schema、模板章节结构、数据源启停策略、报告领域模型与版本/引用、AG-UI → 研究事件映射抽成可注册场景插件，平台网关按 `sceneCode` 加载；轻量场景后端仅保留过渡兼容。验收：新增场景只提供插件与配置，不改平台框架；深度研究 C 档语义完整保留。
 - [ ] 72 C 前端收敛到单一网关：前端只对接平台 `/api/v1`，不再配置 `DR_PLATFORM_BASE_URL` 或维护 `PlatformClient` 逻辑；逐步下线场景后端。验收：前端 API 客户端无平台直连地址配置，两个场景共用同一网关入口，场景后端可作为过渡层保留但最终下线。
 
+## 智能体版本与配置组织（D26）
+
+- [ ] 73 A 建立平台侧 `agent_version` 版本表：字段 `agent_id / version_no / payload_json / published / created_at / scene_code`，版本号按 `vYYYYMMDD.N` 由平台生成（同日同 agent 递增、跨日重置），禁止调用方传入。验收：创建/更新自动生成版本，同日多次更新序号递增，跨日从 1 起，唯一约束生效。
+- [ ] 74 A 版本快照归档：每次创建/更新用 SDK `POST /api/manage/agents/export` 导出含 skills/tools 绑定的完整包，按版本号归档；SDK `agent_config.version` 顺带写入版本号但不作真源。验收：任一历史版本可还原完整配置，导出包与版本表记录一一对应。
+- [ ] 75 B 场景版本绑定与切换：在场景注册表增加 `version_no`，按 `scene_code → agent_id → version_no` 找到目标快照，通过 `PUT /api/manage/agents/{agent_code}` 或导入归档包写回；database 模式依赖 Redis 广播热更，不重启进程。验收：切换到历史版本后场景使用旧配置，其他场景不受影响，无需重启。
+- [ ] 76 B 单套配置组织与命名约定：所有场景 Agent 共用 `BAGENT_CONFIG_DIR/agents.yml`，按 `<scene>_<name>` 前缀规避同名覆盖；明确禁止用 `agent_code` 后缀承载版本。验收：两个场景的 Agent 在同一 `agents.yml` 中共存不冲突，`remote_expose` 白名单不含版本后缀产生的冗余 Agent。
+
 ## 关键阻塞
 
 - 12：控制台旧 API 适配完成前，前端只能展示静态页面，不能完整操作平台。

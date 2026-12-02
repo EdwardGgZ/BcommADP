@@ -198,6 +198,17 @@
 - **演进顺序**：①删 A 档透传 → ②平台补 B 档缺口 → ③C 档插件化并按 `sceneCode` 加载 → ④前端只对接一个 `/api/v1` 网关、不再感知 `DR_PLATFORM_BASE_URL` → ⑤轻量场景后端仅作过渡兼容层逐步下线。
 - **Alternatives**：前端直连平台且不补能力——丢失任务快照、计划确认、事件语义、报告版本/引用、模板/数据源共享，否决；场景保留完整后端——A/B 档重复建设，否决。
 
+### D26：智能体版本与配置组织
+
+- **Decision**：SDK 层面的多场景智能体配置 MUST 共用单一配置根：file 模式为 `BAGENT_CONFIG_DIR` 下固定 `agents.yml` 单文件，database 模式为同一数据库（`bootstrap.py:71-73`、`config_loader.py:93-94,135-141`）。SDK MUST NOT 视为按场景分目录/分文件；`scene_code` 只是 agent 自身的单值凭证字段（`agent_spec.py:82-86`），`app_id` 运行态锁死 `default`（`common/config.py:418-419`），二者都不是配置分区键。场景归属与版本 MUST 由平台侧注册表管理，不侵入 SDK 配置结构。
+- **版本号规则**：智能体版本号 MUST 采用「日期 + 当日第几版」格式：`vYYYYMMDD.N`，例如 `v20261202.1`、`v20261202.2`。`N` 从 1 起，同一 `agent_id` 同一日期内递增；跨日期重新从 1 起。版本号由平台生成，MUST NOT 由调用方传入。
+- **版本存储**：SDK 原地覆盖配置且无历史表（`store.py:573-597,819-824`、`config_models.py:413-434`），历史版本 MUST 存平台侧业务库 `agent_version(agent_id, version_no, payload_json, published, created_at, scene_code)`，并用 SDK `POST /api/manage/agents/export` 导出包含 skills/tools 绑定的完整包按版本号归档（`manage/router.py:401-437`、`transfer.py:43-44`）。SDK `agent_config.version` 字段可顺带写入版本号便于排查，但 MUST NOT 作为真源。
+- **版本切换**：每个场景由 D24 持有独立 `agent_code`，切换 MUST 只影响该场景：按 `scene_code → agent_id → version_no` 找到目标快照 → `PUT /api/manage/agents/{agent_code}` 写回 payload 或导入归档包 → 更新平台绑定 `version_no`。database 模式下 manage 写入触发 `reload_scope` + Redis 广播，各实例自动刷新，MUST NOT 重启进程（`config_version.py:29-38,119-125`）。
+- **会话版本边界**：会话表只有 `agent_code` 无版本列（`session.py:5-9`、`ddl.sql:6-15`），切版本后进行中的会话下次刷新会读到新配置。会话级版本锁定 MUST 由平台另行提供，本期默认不锁定。
+- **命名约束**：MUST NOT 用 `agent__v1`/`agent__v2` 这类 `agent_code` 后缀承载版本——SDK 不解析版本语义（`ids.py:24-31`），每个后缀都会成为独立 Agent 并出现在 discovery 与 `remote_expose` 白名单（`agent_invoke.py:63-69`、`config_models.py:398-410`），扩大暴露面。
+- **Rationale**：用户要求「智能体的创建版本需要记录，支持灵活切换场景使用的智能体版本号」；SDK 与原平台均无完整版本能力（原平台 publish 是市场上架审批，`routers/agent.py:1016-1018`），必须由平台新增。版本号用日期+序号兼顾可读、可排序、唯一，且与 SDK 无版本语义的 `agent_code` 解耦。
+- **Alternatives**：把多场景拆成多套 `BAGENT_CONFIG_DIR`——需多进程且失去统一管理，否决；用 SDK `agent_config.version` 作真源——不自动维护且原地覆盖会丢历史，否决；用 `agent_code` 后缀承载版本——扩大暴露面，否决。
+
 ## 任务推进
 
 任务逐条列在 `tasks.md`，不按周次或阶段划分。进度以勾选状态为准；未勾选项 MUST NOT 视为完成。
@@ -218,6 +229,8 @@
 | deer-flow 协议与平台不兼容 | 误当底座会破坏 AG-UI 与身份口径 | D21 限定为算法参考/外部服务，任务 59–63 评估后再接 |
 | 场景后端重复建设平台能力 | A/B 档能力残缺、多场景不一致 | D25 按 A/B/C 分档演进，A 档删透传、B 档平台补、C 档做插件 |
 | 前端直连平台丢失场景语义 | 状态机/报告版本退化为浏览器内存 | D25 先补 B 档再插件化 C 档，不直接删后端 |
+| 智能体配置原地覆盖丢历史 | 无法回滚到旧版本 | D26 平台侧版本表 + 导出包归档，不依赖 SDK 历史 |
+| 多场景配置同名冲突 | 后者静默覆盖前者 | D26 共用单套配置 + 名字前缀，场景归属走平台注册表 |
 | 行内基础设施未确认 | 生产切换受阻 | 切换清单经平台方确认，代码零改动 |
 
 ## 回滚

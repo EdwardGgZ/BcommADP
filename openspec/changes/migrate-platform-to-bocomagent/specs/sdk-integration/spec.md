@@ -127,3 +127,11 @@
 - **THEN** 业务场景码 MUST 用于场景标识与智能体绑定
 - **AND** ELLM 场景码 MUST 仅用于向 `createSceneApiKey.do` 申请 API key
 - **AND** 多场景 MAY 映射同一 ELLM 场景码，MUST NOT 因此建立错误的场景绑定
+
+#### Scenario: 单套配置与版本命名
+
+- **GIVEN** 多个场景的智能体配置与单一 `BAGENT_CONFIG_DIR`
+- **WHEN** 组织配置或生成版本号
+- **THEN** 所有场景 Agent MUST 共用单一 `agents.yml`，以 `<scene>_<name>` 前缀规避同名覆盖
+- **AND** 智能体版本号 MUST 采用 `vYYYYMMDD.N` 格式，由平台生成，同日递增、跨日重置
+- **AND** MUST NOT 用 `agent_code` 后缀承载版本语义
