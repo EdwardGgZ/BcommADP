@@ -240,6 +240,22 @@ class ManageClient:
             "DELETE", f"{self.settings.manage_prefix}/agents/{agent_code}"
         )
 
+    async def export_agents(self, agent_ids: list[str]) -> Any:
+        """导出包含 skills/tools 绑定的完整配置包。"""
+        return await self._request(
+            "POST",
+            f"{self.settings.manage_prefix}/agents/export",
+            payload={"agentCodes": [to_agent_code(i) for i in agent_ids]},
+        )
+
+    async def import_agents(self, package: dict[str, Any]) -> Any:
+        """导入配置包并触发热更。"""
+        return await self._request(
+            "POST",
+            f"{self.settings.manage_prefix}/agents/import",
+            payload=package,
+        )
+
     async def list_skills(self) -> Any:
         """列出技能资源。"""
         return await self._request(

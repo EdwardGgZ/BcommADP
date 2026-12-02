@@ -10,10 +10,16 @@ from .contracts import (
     SceneContract,
     TaskStateSpec,
 )
+from .naming import NamingError, assert_no_version_suffix, scene_agent_code
+from .registry import SceneRegistry
 
 __all__ = [
     "EventMapping",
     "IdentityMapping",
+    "NamingError",
     "SceneContract",
+    "SceneRegistry",
     "TaskStateSpec",
+    "assert_no_version_suffix",
+    "scene_agent_code",
 ]

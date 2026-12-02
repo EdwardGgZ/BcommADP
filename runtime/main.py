@@ -24,12 +24,16 @@ from bocomagent.providers import EllmChatModel  # noqa: E402
 
 from bocomadp.bootstrap import assert_agent_factories, ensure_patch_ready  # noqa: E402
 from bocomadp.routers.agent import router as platform_agent_router  # noqa: E402
+from bocomadp.routers.monitor import router as platform_monitor_router  # noqa: E402
 from bocomadp.routers.scenarios import router as platform_scenarios_router  # noqa: E402
+from bocomadp.routers.versions import router as platform_versions_router  # noqa: E402
 
 ensure_patch_ready()
 app = create_app()
 app.include_router(platform_agent_router)
 app.include_router(platform_scenarios_router)
+app.include_router(platform_versions_router)
+app.include_router(platform_monitor_router)
 
 
 @app.on_event("startup")

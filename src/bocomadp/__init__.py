@@ -24,10 +24,19 @@ from .services.orchestration_service import (
 )
 from .services.skill_service import SkillService
 from .services.tool_service import ToolService
+from .versions import (
+    AgentVersionService,
+    AgentVersionServiceError,
+    VersionError,
+    VersionStore,
+    next_version,
+)
 
 __all__ = [
     "AgentService",
     "AgentServiceError",
+    "AgentVersionService",
+    "AgentVersionServiceError",
     "ConfigMountPlan",
     "build_manage_payloads",
     "InvalidAgentIdError",
@@ -38,7 +47,10 @@ __all__ = [
     "SdkAdapterSettings",
     "SkillService",
     "ToolService",
+    "VersionError",
+    "VersionStore",
     "from_agent_code",
+    "next_version",
     "install_config",
     "map_orchestration",
     "migrate_agents",

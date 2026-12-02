@@ -1,7 +1,6 @@
 """平台场景接入路由（通用，不含场景业务）。
 
-场景后端通过 HTTP 调用本路由申请并获取「业务场景码 → 固定 agent_id」绑定。
-Agent 本身通过 SDK manage API 创建，配置真源仍在 SDK 侧。
+场景后端通过本路由申请「业务场景码 → 固定 agent_id」绑定并记录首个版本。
 """
 
 from __future__ import annotations
@@ -12,12 +11,23 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from ..config import SdkAdapterSettings
+from ..scenarios import NamingError, assert_no_version_suffix
 from ..scenarios.registry import SceneRegistry
 from ..sdk.manage_client import ManageClient, ManageClientError
+from ..versions import AgentVersionService, AgentVersionServiceError, VersionStore
 
 router = APIRouter(prefix="/platform/scenes", tags=["platform-scenes"])
 
 DEFAULT_REGISTRY = SceneRegistry()
+DEFAULT_VERSION_STORE = VersionStore()
+
+
+def _version_service() -> AgentVersionService:
+    return AgentVersionService(
+        ManageClient(SdkAdapterSettings.from_env()),
+        DEFAULT_VERSION_STORE,
+        DEFAULT_REGISTRY,
+    )
 
 
 class SceneAgentRequest(BaseModel):
@@ -29,6 +39,7 @@ class SceneAgentRequest(BaseModel):
 class SceneAgentResponse(BaseModel):
     scene_code: str
     agent_id: str
+    version_no: str | None = None
     created: bool
 
 
@@ -40,28 +51,30 @@ def _as_http_error(exc: Exception) -> HTTPException:
 
 @router.get("/{scene_code}")
 async def get_scene(scene_code: str) -> dict[str, Any]:
-    record = DEFAULT_REGISTRY.get(scene_code)
-    if record is None:
+    binding = DEFAULT_REGISTRY.get(scene_code)
+    if binding is None:
         raise HTTPException(status_code=404, detail="scene not registered")
-    return record
+    return binding
 
 
 @router.post("/{scene_code}/agent", response_model=SceneAgentResponse)
 async def ensure_scene_agent(
     scene_code: str, payload: SceneAgentRequest
 ) -> SceneAgentResponse:
-    """幂等申请场景专用智能体。
-
-    - 已绑定：直接返回，不重复创建；
-    - 未绑定：通过 SDK manage API 创建，写入平台绑定。
-    """
+    """幂等申请场景专用智能体并记录首个版本。"""
     existing = DEFAULT_REGISTRY.get(scene_code)
     if existing is not None:
         return SceneAgentResponse(
             scene_code=scene_code,
             agent_id=existing["agent_id"],
+            version_no=existing.get("version_no"),
             created=False,
         )
+
+    try:
+        assert_no_version_suffix(payload.agent_code)
+    except NamingError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     agent_payload: dict[str, Any] = {
         "agent_code": payload.agent_code,
@@ -79,6 +92,18 @@ async def ensure_scene_agent(
     agent_id = str(
         created.get("agent_code") or created.get("agent_id") or payload.agent_code
     )
-    record = {"scene_code": scene_code, "agent_id": agent_id}
-    DEFAULT_REGISTRY.bind(scene_code, record)
-    return SceneAgentResponse(scene_code=scene_code, agent_id=agent_id, created=True)
+    try:
+        version = await _version_service().record(
+            agent_id,
+            {"agent_code": agent_id, "name": payload.name},
+            scene_code=scene_code,
+        )
+    except AgentVersionServiceError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    return SceneAgentResponse(
+        scene_code=scene_code,
+        agent_id=agent_id,
+        version_no=version["version_no"],
+        created=True,
+    )

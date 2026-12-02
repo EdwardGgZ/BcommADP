@@ -9,6 +9,11 @@ from bocomadp.scenarios.contracts import (
     IdentityMapping,
     TaskStateSpec,
 )
+from bocomadp.scenarios.naming import (
+    NamingError,
+    assert_no_version_suffix,
+    scene_agent_code,
+)
 from bocomadp.scenarios.registry import SceneRegistry
 
 
@@ -33,6 +38,18 @@ class ScenarioContractsTests(TestCase):
         )
         self.assertTrue(spec.is_terminal("done"))
         self.assertFalse(spec.is_terminal("draft"))
+
+
+class ScenarioNamingTests(TestCase):
+    def test_scene_agent_code(self):
+        self.assertEqual(scene_agent_code("deep_research", "writer"), "deep_research_writer")
+        with self.assertRaises(NamingError):
+            scene_agent_code("Deep-Research", "writer")
+
+    def test_version_suffix_forbidden(self):
+        assert_no_version_suffix("deep_research_writer")
+        with self.assertRaises(NamingError):
+            assert_no_version_suffix("deep_research_writer__v1")
 
 
 class SceneRegistryTests(TestCase):
