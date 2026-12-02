@@ -53,6 +53,10 @@ class VersionStore(JsonFileStore):
             self._save()
             return record
 
+    def has_versions(self, agent_id: str) -> bool:
+        with self._lock:
+            return bool(self._versions.get(agent_id))
+
     def get_version(self, agent_id: str, version_no: str) -> dict[str, Any]:
         with self._lock:
             for item in self._versions.get(agent_id, []):

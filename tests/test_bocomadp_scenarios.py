@@ -9,6 +9,7 @@ from bocomadp.scenarios.contracts import (
     IdentityMapping,
     TaskStateSpec,
 )
+from bocomadp.scenarios.locks import scene_lock
 from bocomadp.scenarios.naming import (
     NamingError,
     assert_no_version_suffix,
@@ -50,6 +51,36 @@ class ScenarioNamingTests(TestCase):
         assert_no_version_suffix("deep_research_writer")
         with self.assertRaises(NamingError):
             assert_no_version_suffix("deep_research_writer__v1")
+
+
+class SceneLockTests(TestCase):
+    def test_same_scene_lock_is_reentrant_blocking(self):
+        import threading
+
+        entered = threading.Event()
+        released = threading.Event()
+        acquired = []
+
+        def holder():
+            with scene_lock("s1"):
+                entered.set()
+                released.wait(timeout=2)
+
+        def contender():
+            entered.wait(timeout=2)
+            with scene_lock("s1"):
+                acquired.append(True)
+
+        t1 = threading.Thread(target=holder)
+        t2 = threading.Thread(target=contender)
+        t1.start()
+        t2.start()
+        entered.wait(timeout=2)
+        self.assertEqual(acquired, [])
+        released.set()
+        t1.join(timeout=2)
+        t2.join(timeout=2)
+        self.assertEqual(acquired, [True])
 
 
 class SceneRegistryTests(TestCase):

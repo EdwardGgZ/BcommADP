@@ -10,6 +10,7 @@ from .contracts import (
     SceneContract,
     TaskStateSpec,
 )
+from .locks import scene_lock
 from .naming import NamingError, assert_no_version_suffix, scene_agent_code
 from .registry import SceneRegistry
 
@@ -22,4 +23,5 @@ __all__ = [
     "TaskStateSpec",
     "assert_no_version_suffix",
     "scene_agent_code",
+    "scene_lock",
 ]
