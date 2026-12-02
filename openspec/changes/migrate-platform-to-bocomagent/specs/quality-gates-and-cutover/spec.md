@@ -154,3 +154,11 @@
 - **WHEN** 执行归档前检查
 - **THEN** 默认 compose MUST NOT 包含该引擎或其 PostgreSQL/MinIO/Nginx 依赖
 - **AND** AG-UI 与 GUWP 身份口径 MUST NOT 被外部引擎协议覆盖
+
+#### Scenario: 网关插件演进核验
+
+- **GIVEN** 任务 69–72 的 A/B/C 分档演进
+- **WHEN** 执行归档前检查
+- **THEN** A 档能力 MUST NOT 仍由场景后端透传
+- **AND** B 档缺口 MUST 由平台统一提供且可复用
+- **AND** C 档场景语义 MUST 以插件形式保留，前端场景语义 MUST NOT 退化为浏览器内存状态

@@ -254,6 +254,38 @@
 - **THEN** 平台 MUST 以 GUWP 为唯一身份源并把 `/auth/me` 字段映射为前端所需结构
 - **AND** 无凭证请求 MUST 返回 401，MUST NOT 回退旧身份头
 
+### Requirement: 网关与场景插件演进
+
+平台能力 MUST 按 A/B/C 三档归属：平台已有的通用能力由统一网关暴露，通用缺口由平台统一建设，场景特有语义由可注册插件保留；场景后端 MUST NOT 长期代理平台已有能力。
+
+#### Scenario: A 档能力归平台
+
+- **GIVEN** 会话创建/查询、消息、SSE 与重放、取消、HITL、身份、上传/查看、产物下载
+- **WHEN** 场景需要这些能力
+- **THEN** 场景 MUST 直接调用平台统一网关，MUST NOT 在场景后端重复透传
+- **AND** 平台网关 MUST 保持 SDK 原生 `Last-Event-ID` 与 HITL 语义
+
+#### Scenario: B 档缺口平台建设
+
+- **GIVEN** 会话-附件绑定、执行轨迹、导出任务、通知、偏好、监控 KPI、用户权限、统一错误码与分页
+- **WHEN** 多个场景需要这些通用能力
+- **THEN** 平台 MUST 提供统一接口，MUST NOT 由每个场景各写残缺实现
+- **AND** 监控 KPI MUST 覆盖场景约定的完整指标集
+
+#### Scenario: C 档场景插件
+
+- **GIVEN** 研究任务状态机、计划确认、配置 schema、模板/数据源策略、报告版本/引用、事件映射
+- **WHEN** 场景接入平台
+- **THEN** 这些语义 MUST 以按 `sceneCode` 加载的插件形式保留
+- **AND** 轻量场景后端 MUST 仅作过渡兼容层，MUST NOT 成为长期架构
+
+#### Scenario: 上传下载边界
+
+- **GIVEN** 不同场景产物为 DOCX / XLSX / PPT / 图片等
+- **WHEN** 上传、解析、下载产物
+- **THEN** 平台 MUST 统一 fileId 生命周期、解析状态回调、MIME 路由、会话绑定与产物清单
+- **AND** 场景插件 MUST 只声明解析策略与产物组织，MUST NOT 重复实现传输存储
+
 ### Requirement: 原平台能力看齐
 
 平台 MUST 按原平台后端证据迁移可看齐的能力；原平台无后端依据的能力 MUST 标注为场景新增并单独决策，不得冒充看齐原平台。
