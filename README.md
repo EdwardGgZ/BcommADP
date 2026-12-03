@@ -118,17 +118,39 @@ PYTHONPATH=src python -m unittest discover -s tests -p 'test_bocomadp_*.py' -v
 - `runtime/micro_config/.env.sit`：compose 使用的环境配置，已指向 `mysql` / `redis` 容器。
 - `runtime/main.py`：SDK app + 平台管理路由的启动入口。
 
-一键启动：
+前后端分离部署（推荐）：
 
 ```bash
-# 1. 将 bocomagent-1.1.4*.whl 放入 wheels/
-#    或使用 BOCOM_WHEEL_INDEX 指定私有源
+# 1. 最新 bocomagent-*.whl 放入 wheels/，或用 BOCOM_WHEEL_INDEX 指定私有源
 
-# 2. 启动 MySQL 8.4.6 + Redis + 平台
-docker compose up -d --build
+# 2. 创建前后端共享网络（只需一次）
+docker network create bocomadp-net
 
-# 3. 查看日志
-docker compose logs -f platform
+# 3. 启动后端：MySQL 8.4.6 + Redis + platform（8012）
+cd /home/zhenggong/BocomADP
+docker compose up -d --build platform
+
+# 4. 构建前端（agent_platform 独立工程）
+cd /home/zhenggong/agent_platform
+npm ci --registry=https://registry.npmmirror.com && npm run build
+
+# 5. 启动前端（4001），nginx 反代 /bocom_adp_frontend/api 与 /platform 到本地后端
+cd deploy/4001
+docker compose -f docker-compose.local.yml up -d --build
+
+# 6. 访问
+#    前端 http://<host>:4001/bocom_adp_frontend/
+#    后端 http://<host>:8012/api/manage/agents
+```
+
+开发态后端 `src/bocomadp` 与 `runtime/` 挂载进容器，改代码后 `docker compose restart platform` 即生效，无需重建镜像。前端 nginx 配置 `deploy/4001/nginx.local.conf` 通过 `nginx -s reload` 生效。
+
+查看日志：
+
+```bash
+cd /home/zhenggong/BocomADP && docker compose logs -f platform
+cd /home/zhenggong/agent_platform/deploy/4001 && docker compose -f docker-compose.local.yml logs -f
+```
 ```
 
 服务地址：

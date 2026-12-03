@@ -115,8 +115,9 @@ class MySqlRepository:
         from sqlalchemy import text
 
         async with self._engine.begin() as conn:
-            for statement in filter(None, _TABLES.split(";")):
-                await conn.execute(text(statement))
+            for statement in _TABLES.split(";"):
+                if statement.strip():
+                    await conn.execute(text(statement))
 
     def _sql(self) -> Any:
         from sqlalchemy import text
