@@ -155,5 +155,35 @@ async def delete_document(kb_id: str, document_id: str) -> None:
 
 @router.post("/{kb_id}/search")
 async def search_kb(kb_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-    """向量搜索依赖外部服务，当前返回空；保留契约供前端轮询。"""
-    return {"results": [], "total": 0}
+    """走 SDK 配置的 FAQ 知识服务（mock/真实由 FAQ_API_BASE_URL 决定）。"""
+    import httpx
+
+    from bocomagent.common.config import settings as sdk_settings
+
+    faq_url = sdk_settings.FAQ_API_BASE_URL
+    if not faq_url:
+        return {"results": [], "total": 0}
+    query = str(payload.get("query") or payload.get("question") or "")
+    try:
+        async with httpx.AsyncClient(timeout=30) as client:
+            response = await client.post(
+                faq_url,
+                data={"keyword": query},
+            )
+            if response.is_error:
+                return {"results": [], "total": 0}
+            data = response.json()
+    except Exception:
+        return {"results": [], "total": 0}
+    result = data.get("result") or data
+    groups = (result.get("rerankResultList") or []) or (result.get("textGroupList") or [])
+    items = [
+        {
+            "content": item.get("content") or item.get("text") or "",
+            "score": item.get("score", 0),
+            "source": item.get("source") or kb_id,
+        }
+        for item in groups
+        if isinstance(item, dict)
+    ]
+    return {"results": items, "total": len(items)}

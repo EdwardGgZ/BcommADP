@@ -50,7 +50,21 @@ check 'TTS 模型'            '/api/tts-model/'
 check 'Agent 知识库配置'    '/api/agents/chat_assistant/cross-search-config'
 check 'Agent 记忆配置'      '/api/memory/config/chat_assistant'
 
-echo '=== 3. Mock 服务健康检查 ==='
+echo '=== 3. 管理平台能力 ==='
+check '用户查询'            '/api/users/query?userCode=admin'
+check '我的角色'            '/api/agent/market/my-role'
+check '市场列表'            '/api/agent/market'
+check '市场审核列表'        '/api/agent/market/reviews'
+check '智能体模板'          '/api/agent/template'
+check '团队配置'            '/api/agents/chat_assistant/team/config'
+check '团队成员'            '/api/agents/chat_assistant/team/members'
+check '并发限额'            '/api/agents/limits'
+check '用量统计'            '/api/sessions/usage/agents'
+check 'SkillHub 标签'       '/api/workspace/skills/labels'
+check 'SkillHub 收藏'       '/api/workspace/skills/starred'
+check '上传文件列表'        '/api/files/uploads'
+
+echo '=== 4. Mock 服务健康检查 ==='
 for svc in 'faq:9400' 'ellm:9200' 'guwp:9300'; do
   name=${svc%%:*}
   port=${svc##*:}

@@ -7,12 +7,17 @@ from fastapi import FastAPI
 from .capabilities import router as capabilities_router
 from .products.credentials import router as credentials_router
 from .products.knowledge import router as knowledge_router
+from .products.identity import router as identity_router
 from .products.knowledge_compat import router as knowledge_compat_router
+from .products.market import router as market_router
 from .products.memory_config import router as memory_config_router
 from .products.operations import router as operations_router
 from .products.schedules import router as schedules_router
+from .products.skillhub import router as skillhub_router
+from .products.team import router as team_router
 from .products.tools import router as tools_router
 from .products.tts import router as tts_router
+from .products.usage import router as usage_router
 from .routers.agent import router as agent_router
 from .routers.monitor import router as monitor_router
 from .routers.scenarios import router as scenarios_router
@@ -29,10 +34,15 @@ def create_platform_app() -> FastAPI:
     app.include_router(capabilities_router)
     app.include_router(credentials_router)
     app.include_router(knowledge_router)
+    app.include_router(identity_router)
+    app.include_router(market_router)
     app.include_router(knowledge_compat_router)
     app.include_router(memory_config_router)
     app.include_router(tools_router)
     app.include_router(schedules_router)
     app.include_router(operations_router)
+    app.include_router(skillhub_router)
+    app.include_router(team_router)
+    app.include_router(usage_router)
     app.include_router(tts_router)
     return app

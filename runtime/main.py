@@ -28,12 +28,17 @@ import bocomadp.products.builtin_agents  # noqa: E402,F401 —— 注册内置�
 from bocomadp.capabilities import router as capabilities_router  # noqa: E402
 from bocomadp.products.credentials import router as credentials_router  # noqa: E402
 from bocomadp.products.knowledge import router as knowledge_router  # noqa: E402
+from bocomadp.products.identity import router as identity_router  # noqa: E402
 from bocomadp.products.knowledge_compat import router as knowledge_compat_router  # noqa: E402
+from bocomadp.products.market import router as market_router  # noqa: E402
 from bocomadp.products.memory_config import router as memory_config_router  # noqa: E402
 from bocomadp.products.operations import router as operations_router  # noqa: E402
 from bocomadp.products.schedules import router as schedules_router  # noqa: E402
+from bocomadp.products.skillhub import router as skillhub_router  # noqa: E402
+from bocomadp.products.team import router as team_router  # noqa: E402
 from bocomadp.products.tools import router as tools_router  # noqa: E402
 from bocomadp.products.tts import router as tts_router  # noqa: E402
+from bocomadp.products.usage import router as usage_router  # noqa: E402
 from bocomadp.routers.agent import router as platform_agent_router  # noqa: E402
 from bocomadp.routers.monitor import router as platform_monitor_router  # noqa: E402
 from bocomadp.routers.scenarios import router as platform_scenarios_router  # noqa: E402
@@ -50,11 +55,16 @@ app.include_router(platform_monitor_router)
 app.include_router(capabilities_router)
 app.include_router(credentials_router)
 app.include_router(knowledge_router)
+app.include_router(identity_router)
+app.include_router(market_router)
 app.include_router(knowledge_compat_router)
 app.include_router(memory_config_router)
 app.include_router(tools_router)
 app.include_router(schedules_router)
 app.include_router(operations_router)
+app.include_router(skillhub_router)
+app.include_router(team_router)
+app.include_router(usage_router)
 app.include_router(tts_router)
 
 

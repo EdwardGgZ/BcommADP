@@ -117,6 +117,25 @@ async def download_uploaded_file(
     return FileResponse(target, filename=filename)
 
 
+@router.get("/files/uploads")
+async def list_uploads(user_id: str = "admin") -> dict[str, Any]:
+    items = await get_product_repository().list("uploads", filters={"user_id": user_id})
+    return {"items": items, "total": len(items)}
+
+
+@router.delete("/files/upload/{upload_id}", status_code=204)
+async def delete_upload(upload_id: str) -> None:
+    from pathlib import Path
+
+    record = await get_product_repository().get("uploads", upload_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="upload not found")
+    path = Path((record.get("payload") or {}).get("path", ""))
+    if path.exists():
+        path.unlink()
+    await get_product_repository().delete("uploads", upload_id)
+
+
 @router.get("/files/limits")
 async def file_limits() -> dict[str, Any]:
     return {
