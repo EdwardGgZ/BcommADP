@@ -32,7 +32,8 @@ TABLES: dict[str, str] = {
     "schedules": "platform_schedules",
     "hub_cards": "platform_hub_cards",
     "operation_logs": "platform_operation_logs",
-    "agent_kb_bindings": "platform_agent_kb_bindings",
+    "agent_configs": "platform_agent_configs",
+    "agent_credentials": "platform_agent_credentials",
 }
 
 # 各表实际列（与 deploy/mysql/init/002-platform-products.sql 保持一致）。
@@ -49,8 +50,12 @@ _COLUMNS: dict[str, tuple[str, ...]] = {
     "schedules": ("id", "user_id", "agent_id", "created_at", "updated_at", "payload"),
     "hub_cards": ("id", "hub_id", "card_type", "created_at", "updated_at", "payload"),
     "operation_logs": ("id", "user_id", "agent_id", "action", "created_at", "payload"),
-    "agent_kb_bindings": (
-        "id", "user_id", "agent_id", "created_at", "updated_at", "payload",
+    "agent_configs": (
+        "id", "user_id", "agent_id", "config_type",
+        "created_at", "updated_at", "payload",
+    ),
+    "agent_credentials": (
+        "id", "user_id", "agent_id", "credential_id", "created_at", "payload",
     ),
 }
 
@@ -171,6 +176,8 @@ class MySqlProductRepository:
             "hub_id": record.get("hub_id", ""),
             "card_type": record.get("card_type", ""),
             "action": record.get("action", ""),
+            "config_type": record.get("config_type", ""),
+            "credential_id": record.get("credential_id", ""),
             "created_at": record.get("created_at", now_iso()),
             "updated_at": record.get("updated_at", now_iso()),
             "payload": _json(_payload(record)),
@@ -261,6 +268,7 @@ def _payload(record: dict[str, Any]) -> dict[str, Any]:
     lifted = {
         "id", "user_id", "name", "agent_id", "knowledge_base_id",
         "status", "hub_id", "card_type", "action", "created_at", "updated_at",
+        "config_type", "credential_id",
     }
     return {k: v for k, v in record.items() if k not in lifted}
 
@@ -330,10 +338,18 @@ CREATE TABLE IF NOT EXISTS platform_operation_logs (
     action VARCHAR(100) NOT NULL, created_at DATETIME(6) NOT NULL,
     payload JSON NOT NULL, PRIMARY KEY (id), KEY ix_pol_created (created_at)
 );
-CREATE TABLE IF NOT EXISTS platform_agent_kb_bindings (
-    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL, agent_id VARCHAR(255) NOT NULL,
+CREATE TABLE IF NOT EXISTS platform_agent_configs (
+    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
+    agent_id VARCHAR(255) NOT NULL, config_type VARCHAR(64) NOT NULL,
     created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id), UNIQUE KEY uq_pakb_agent (agent_id)
+    payload JSON NOT NULL,
+    PRIMARY KEY (id), UNIQUE KEY uq_pac_agent_type (agent_id, config_type)
+);
+CREATE TABLE IF NOT EXISTS platform_agent_credentials (
+    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
+    agent_id VARCHAR(255) NOT NULL, credential_id VARCHAR(255) NOT NULL,
+    created_at DATETIME(6) NOT NULL, payload JSON NOT NULL,
+    PRIMARY KEY (id), UNIQUE KEY uq_pac_agent_cred (agent_id, credential_id)
 );
 """
 

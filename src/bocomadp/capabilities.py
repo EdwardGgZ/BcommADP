@@ -77,7 +77,7 @@ def set_backend(name: str, backend: str) -> str:
         return backend
 
 
-router = APIRouter(prefix="/platform/capabilities", tags=["platform-capabilities"])
+router = APIRouter(prefix="/api/platform/capabilities", tags=["platform-capabilities"])
 
 
 @router.get("")

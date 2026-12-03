@@ -50,28 +50,6 @@ def record_log(action: str, *, agent_id: str = "", **fields: Any) -> None:
         pass
 
 
-@router.get("/agents/{agent_id}/tools")
-async def agent_tools(agent_id: str) -> dict[str, Any]:
-    """兼容原平台 agent 工具列表；绑定关系从 SDK profile 读取。"""
-    try:
-        profile = await _client().get_profile(agent_id)
-    except ManageClientError as exc:
-        raise HTTPException(status_code=502, detail=exc.detail) from exc
-    items: list[dict[str, Any]] = []
-    for tool in profile.get("tools") or []:
-        if isinstance(tool, str):
-            items.append({"tool_code": tool, "name": tool, "displayName": tool})
-        elif isinstance(tool, dict):
-            code = tool.get("toolCode") or tool.get("tool_code") or ""
-            items.append({
-                "tool_code": code,
-                "name": code,
-                "displayName": tool.get("toolName") or code,
-                "toolFilter": tool.get("toolFilter"),
-            })
-    return {"items": items, "total": len(items)}
-
-
 @router.get("/agent/operation-logs")
 async def list_operation_logs(
     limit: int = 20, offset: int = 0, agent_id: str | None = None

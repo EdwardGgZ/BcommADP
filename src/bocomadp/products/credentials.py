@@ -17,6 +17,7 @@ from .store import get_product_repository, new_id, now_iso
 router = APIRouter(prefix="/api", tags=["platform-credentials"])
 
 DOMAIN = "credentials"
+BINDING = "agent_credentials"
 
 # 凭证类型 schema：前端据此动态渲染表单
 CREDENTIAL_SCHEMAS: list[dict[str, Any]] = [
@@ -57,7 +58,7 @@ async def list_credential_schemas() -> dict[str, Any]:
 async def list_credentials() -> dict[str, Any]:
     records = await get_product_repository().list(DOMAIN)
     return {
-        "credentials": [_view(r) for r in records],
+        "items": [_view(r) for r in records],
         "total": len(records),
     }
 
@@ -117,19 +118,40 @@ async def list_ellm_models() -> dict[str, Any]:
 
 @router.get("/agent-credential/{agent_id}")
 async def get_agent_credential(agent_id: str) -> dict[str, Any]:
-    """查询 agent 绑定的凭证（绑定关系存于凭证 payload）。"""
-    records = await get_product_repository().list(DOMAIN)
+    """查询 agent 绑定的凭证；绑定关系独立存储，凭证本体可复用。"""
+    bindings = await get_product_repository().list(
+        BINDING, filters={"agent_id": agent_id}
+    )
     items = []
-    for record in records:
-        data = record.get("data") or {}
-        if agent_id in (data.get("agent_ids") or []):
-            items.append({
-                "credential_id": record["id"],
-                "agent_id": agent_id,
-                "type": data.get("type", ""),
-                "name": data.get("name", ""),
-            })
+    for binding in bindings:
+        credential = await get_product_repository().get(
+            DOMAIN, binding["credential_id"]
+        )
+        if credential is None:
+            continue
+        data = credential.get("data") or {}
+        items.append({
+            "credential_id": credential["id"],
+            "agent_id": agent_id,
+            "type": data.get("type", ""),
+            "name": data.get("name", ""),
+        })
     return {"items": items, "total": len(items)}
+
+
+async def _bind(agent_id: str, credential_id: str, user_id: str) -> None:
+    existing = await get_product_repository().list(
+        BINDING, filters={"agent_id": agent_id, "credential_id": credential_id}
+    )
+    if existing:
+        return
+    await get_product_repository().insert(BINDING, {
+        "id": new_id(),
+        "user_id": user_id,
+        "agent_id": agent_id,
+        "credential_id": credential_id,
+        "created_at": now_iso(),
+    })
 
 
 @router.post("/agent-credential")
@@ -138,15 +160,9 @@ async def bind_agent_credential(payload: dict[str, Any]) -> dict[str, Any]:
     credential_id = str(payload.get("credential_id") or "")
     if not agent_id or not credential_id:
         raise HTTPException(status_code=400, detail="missing agent_id or credential_id")
-    record = await get_product_repository().get(DOMAIN, credential_id)
-    if record is None:
+    if await get_product_repository().get(DOMAIN, credential_id) is None:
         raise HTTPException(status_code=404, detail="credential not found")
-    data = dict(record.get("data") or {})
-    bound = list(data.get("agent_ids") or [])
-    if agent_id not in bound:
-        bound.append(agent_id)
-    data["agent_ids"] = bound
-    await get_product_repository().update(DOMAIN, credential_id, {"data": data})
+    await _bind(agent_id, credential_id, str(payload.get("user_id") or "admin"))
     return {"success": True, "credential_id": credential_id, "agent_id": agent_id}
 
 
@@ -156,19 +172,15 @@ async def replace_agent_credential(
 ) -> dict[str, Any]:
     """全量替换 agent 的凭证绑定。"""
     credential_id = str(payload.get("credential_id") or "")
-    records = await get_product_repository().list(DOMAIN)
-    for record in records:
-        data = dict(record.get("data") or {})
-        bound = list(data.get("agent_ids") or [])
-        should_have = record["id"] == credential_id
-        if should_have and agent_id not in bound:
-            bound.append(agent_id)
-        elif not should_have and agent_id in bound:
-            bound.remove(agent_id)
-        else:
-            continue
-        data["agent_ids"] = bound
-        await get_product_repository().update(DOMAIN, record["id"], {"data": data})
+    if credential_id and await get_product_repository().get(DOMAIN, credential_id) is None:
+        raise HTTPException(status_code=404, detail="credential not found")
+    for binding in await get_product_repository().list(
+        BINDING, filters={"agent_id": agent_id}
+    ):
+        if binding["credential_id"] != credential_id:
+            await get_product_repository().delete(BINDING, binding["id"])
+    if credential_id:
+        await _bind(agent_id, credential_id, str(payload.get("user_id") or "admin"))
     return {"success": True, "agent_id": agent_id, "credential_id": credential_id}
 
 

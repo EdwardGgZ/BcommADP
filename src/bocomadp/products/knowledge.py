@@ -65,7 +65,7 @@ async def create_kb(payload: dict[str, Any]) -> dict[str, Any]:
 @router.get("/")
 async def list_kbs() -> dict[str, Any]:
     records = await get_product_repository().list(KB)
-    return {"knowledge_bases": records, "total": len(records)}
+    return {"items": records, "total": len(records)}
 
 
 @router.get("/{kb_id}")

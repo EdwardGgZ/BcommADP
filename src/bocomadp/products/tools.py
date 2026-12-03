@@ -222,15 +222,15 @@ async def list_skill_cards(
             result = await _client().list_skill_hub({"keyword": q, "limit": limit})
         except ManageClientError as exc:
             logger.warning("SkillHub 不可用，降级为空列表: %s", str(exc.detail)[:200])
-            return {"cards": [], "total": 0}
+            return {"items": [], "total": 0}
         cards = result.get("items") or result.get("skills") or result.get("cards") or []
-        return {"cards": cards[:limit], "total": result.get("total", len(cards))}
+        return {"items": cards[:limit], "total": result.get("total", len(cards))}
     cards = await get_product_repository().list(
         "hub_cards", filters={"hub_id": hub_id, "card_type": "skill"}
     )
     if q:
         cards = [c for c in cards if q.lower() in str(c.get("name", "")).lower()]
-    return {"cards": cards[:limit], "total": len(cards)}
+    return {"items": cards[:limit], "total": len(cards)}
 
 
 @router.get("/hub/skill/{hub_id}/cards/{card_id}")
@@ -285,7 +285,7 @@ async def list_mcp_cards(hub_id: str, q: str = "", limit: int = 20) -> dict[str,
     )
     if q:
         cards = [c for c in cards if q.lower() in str(c.get("name", "")).lower()]
-    return {"cards": cards[:limit], "total": len(cards)}
+    return {"items": cards[:limit], "total": len(cards)}
 
 
 @router.post("/hub/mcp/{hub_id}/cards/{card_id}/install", status_code=201)

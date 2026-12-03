@@ -128,7 +128,7 @@ async def start_scheduler() -> None:
 @router.get("/")
 async def list_schedules() -> dict[str, Any]:
     items = await get_product_repository().list(DOMAIN)
-    return {"schedules": items, "total": len(items)}
+    return {"items": items, "total": len(items)}
 
 
 @router.post("/", status_code=201)

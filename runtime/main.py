@@ -23,6 +23,7 @@ from bocomagent.app.main import create_app  # noqa: E402
 from bocomagent.providers import EllmChatModel  # noqa: E402
 
 from bocomadp.bootstrap import assert_agent_factories, ensure_patch_ready  # noqa: E402
+import bocomadp.products.agent_tools  # noqa: E402,F401 —— import 即注册 StartupStep
 from bocomadp.capabilities import router as capabilities_router  # noqa: E402
 from bocomadp.products.credentials import router as credentials_router  # noqa: E402
 from bocomadp.products.knowledge import router as knowledge_router  # noqa: E402
