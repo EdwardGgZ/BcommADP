@@ -9,7 +9,11 @@ from ..sdk.manage_client import ManageClient
 
 
 class SkillService:
-    """通过 manage 资源操作技能与 Agent 绑定。"""
+    """通过 manage 资源操作技能与 Agent 绑定。
+
+    绑定写必须走 agents/{code}/profile：SDK 的 _SCOPE_BY_RESOURCE 未登记
+    agent-skills，单独写该资源不触发运行态热更新。
+    """
 
     def __init__(self, client: ManageClient) -> None:
         self.client = client
@@ -23,12 +27,12 @@ class SkillService:
         skill_code: str,
         skill_name: str | None = None,
     ) -> Any:
-        return await self.client.bind_skill(
+        return await self.client.bind_skill_via_profile(
             normalize_agent_id(agent_id), skill_code, skill_name
         )
 
     async def unbind(self, agent_id: str, skill_code: str) -> Any:
-        return await self.client.unbind_skill(
+        return await self.client.unbind_skill_via_profile(
             normalize_agent_id(agent_id), skill_code
         )
 

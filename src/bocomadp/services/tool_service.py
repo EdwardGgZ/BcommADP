@@ -9,7 +9,11 @@ from ..sdk.manage_client import ManageClient
 
 
 class ToolService:
-    """通过 manage 资源操作 MCP 工具与 Agent 绑定。"""
+    """通过 manage 资源操作 MCP 工具与 Agent 绑定。
+
+    绑定写必须走 agents/{code}/profile：SDK 的 _SCOPE_BY_RESOURCE 未登记
+    agent-tools，单独写该资源不触发运行态热更新。
+    """
 
     def __init__(self, client: ManageClient) -> None:
         self.client = client
@@ -29,15 +33,14 @@ class ToolService:
         tool_name: str | None = None,
         tool_filter: dict[str, Any] | None = None,
     ) -> Any:
-        return await self.client.bind_tool(
+        return await self.client.bind_tool_via_profile(
             normalize_agent_id(agent_id),
             tool_code,
-            tool_name,
             tool_filter,
         )
 
     async def unbind(self, agent_id: str, tool_code: str) -> Any:
-        return await self.client.unbind_tool(
+        return await self.client.unbind_tool_via_profile(
             normalize_agent_id(agent_id), tool_code
         )
 

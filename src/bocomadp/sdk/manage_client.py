@@ -273,3 +273,135 @@ class ManageClient:
         return await self._request(
             "GET", f"{self.settings.manage_prefix}/local-tools"
         )
+
+    # ── SDK 原生能力代理（非 manage 前缀）────────────────────
+
+    async def sdk_request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        payload: dict[str, Any] | None = None,
+    ) -> Any:
+        """调用 SDK 公开 API；path 以 / 开头，自动附加 api_prefix。"""
+        return await self._request(
+            method, f"{self.settings.api_prefix}{path}", params=params, payload=payload
+        )
+
+    async def list_config_skills(self, status_filter: str | None = None) -> Any:
+        """SDK 运行时技能配置列表。"""
+        params = {"statusFilter": status_filter} if status_filter else None
+        return await self.sdk_request("GET", "/config/skills", params=params)
+
+    async def get_config_skill(self, skill_name: str) -> Any:
+        return await self.sdk_request("GET", f"/config/skills/{skill_name}")
+
+    async def list_config_mcp_tools(self, enabled_only: bool = False) -> Any:
+        """SDK 运行时 MCP 工具配置列表。"""
+        params = {"enabledOnly": True} if enabled_only else None
+        return await self.sdk_request("GET", "/config/mcp-tools", params=params)
+
+    async def get_config_mcp_tool(self, tool_name: str) -> Any:
+        return await self.sdk_request("GET", f"/config/mcp-tools/{tool_name}")
+
+    async def list_skill_hub(self, payload: dict[str, Any]) -> Any:
+        """交心 SkillHub 分页列表。"""
+        return await self.sdk_request("POST", "/skill/jiaoxin/list", payload=payload)
+
+    async def get_skill_hub_content(self, payload: dict[str, Any]) -> Any:
+        return await self.sdk_request("POST", "/skill/jiaoxin/content", payload=payload)
+
+    async def download_skill_hub(self, payload: dict[str, Any]) -> Any:
+        return await self.sdk_request("POST", "/skill/jiaoxin/download", payload=payload)
+
+    async def list_session_outputs(self, session_id: str) -> Any:
+        """SDK workspace 产物列表。"""
+        return await self.sdk_request("GET", f"/sessions/{session_id}/outputs")
+
+    async def download_session_output(self, session_id: str, name: str) -> Any:
+        return await self.sdk_request(
+            "GET", f"/sessions/{session_id}/outputs/{name}/download"
+        )
+
+    # ── 走 profile 的绑定写（触发 SDK 热更新）──────────────────
+
+    @staticmethod
+    def _skill_codes(skills: list[Any]) -> list[str]:
+        """GET profile 返回 skillCode 对象，PUT 需字符串 code 列表。"""
+        codes: list[str] = []
+        for item in skills or []:
+            if isinstance(item, str):
+                code = item.strip()
+            elif isinstance(item, dict):
+                code = item.get("skill_code") or item.get("skillCode")
+            else:
+                code = None
+            if code and str(code).strip() and str(code) not in codes:
+                codes.append(str(code))
+        return codes
+
+    @staticmethod
+    def _normalize_tools(tools: list[Any]) -> list[Any]:
+        """GET profile 返回驼峰，PUT 需 tool_code；统一成 SDK 写入格式。"""
+        normalized: list[Any] = []
+        for item in tools or []:
+            if isinstance(item, str):
+                if item.strip():
+                    normalized.append(item.strip())
+            elif isinstance(item, dict):
+                code = item.get("tool_code") or item.get("toolCode")
+                if code:
+                    entry: dict[str, Any] = {"tool_code": code}
+                    tool_filter = item.get("tool_filter") or item.get("toolFilter")
+                    if tool_filter:
+                        entry["tool_filter"] = tool_filter
+                    normalized.append(entry)
+        return normalized
+
+    async def bind_skill_via_profile(
+        self, agent_id: str, skill_code: str, skill_name: str | None = None
+    ) -> Any:
+        """通过 profile 全量覆盖技能绑定（SDK 写后自动热更）。"""
+        profile = await self.get_profile(agent_id)
+        skills = self._skill_codes(profile.get("skills") or [])
+        if skill_code not in skills:
+            skills.append(skill_code)
+        return await self.update_profile(agent_id, {"skills": skills})
+
+    async def unbind_skill_via_profile(self, agent_id: str, skill_code: str) -> Any:
+        profile = await self.get_profile(agent_id)
+        skills = [
+            s for s in self._skill_codes(profile.get("skills") or [])
+            if s != skill_code
+        ]
+        return await self.update_profile(agent_id, {"skills": skills})
+
+    async def bind_tool_via_profile(
+        self,
+        agent_id: str,
+        tool_code: str,
+        tool_filter: dict[str, Any] | None = None,
+    ) -> Any:
+        """通过 profile 全量覆盖工具绑定（SDK 写后自动热更）。"""
+        profile = await self.get_profile(agent_id)
+        tools = self._normalize_tools(profile.get("tools") or [])
+        for index, item in enumerate(tools):
+            code = item if isinstance(item, str) else item.get("tool_code")
+            if code == tool_code:
+                if tool_filter:
+                    tools[index] = {"tool_code": tool_code, "tool_filter": tool_filter}
+                return await self.update_profile(agent_id, {"tools": tools})
+        tools.append(
+            {"tool_code": tool_code, "tool_filter": tool_filter}
+            if tool_filter else tool_code
+        )
+        return await self.update_profile(agent_id, {"tools": tools})
+
+    async def unbind_tool_via_profile(self, agent_id: str, tool_code: str) -> Any:
+        profile = await self.get_profile(agent_id)
+        tools = [
+            item for item in self._normalize_tools(profile.get("tools") or [])
+            if (item if isinstance(item, str) else item.get("tool_code")) != tool_code
+        ]
+        return await self.update_profile(agent_id, {"tools": tools})
