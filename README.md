@@ -28,7 +28,7 @@ tests/                         单元测试
 scripts/migrate_agents.py      存量数据迁移 CLI
 config/                        依赖冻结与本地存储配置
 runtime/                       SDK starter 运行资产与容器启动入口
-web/                           控制台前端（原通用控制台 UI 基线）
+deploy/console/                前端容器 nginx 配置（前端工程在 /home/zhenggong/agent_platform）
 deploy/mysql/init/             MySQL 初始化脚本
 deploy/mock/                   本地 Mock 服务（按 profile 启用）
 Dockerfile                     平台容器镜像
@@ -138,7 +138,7 @@ docker compose logs -f platform
 - MySQL：`localhost:3306`，库 `bocomagent`
 - Redis：`localhost:6379`
 
-控制台前端保留原通用控制台 UI，容器通过 nginx 将 `/api` 代理到平台服务。前端内部 API 路径仍沿用旧架构，后续需逐步适配到 SDK manage API。
+控制台前端使用独立工程 `/home/zhenggong/agent_platform`（React + antd，`vite base=/bocom_adp_frontend/`），先在该目录 `npm ci && npm run build` 生成 `dist/`，compose 将其挂载到 nginx 静态根。`deploy/console/nginx.conf` 把 `/bocom_adp_frontend/api/*` 改写为平台 `/api/*` 并反代到 `platform:8012`；改后端地址只需改该文件后 `nginx -s reload`，无需重建镜像。可用 `AGENT_PLATFORM_DIST` 环境变量覆盖 dist 路径。
 
 ## 本地 Mock 服务
 

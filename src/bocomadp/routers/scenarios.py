@@ -12,7 +12,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from ..config import PlatformSettings, SdkAdapterSettings
-from ..identity import validate_sdk_agent_id
+from ..identity import parse_sdk_identity
 from ..scenarios import NamingError, assert_no_version_suffix, scene_lock
 from ..scenarios.naming import scene_agent_code
 from ..sdk.manage_client import ManageClient, ManageClientError
@@ -50,25 +50,6 @@ def _as_http_error(exc: Exception) -> HTTPException:
     if isinstance(exc, ManageClientError):
         return HTTPException(status_code=502, detail=exc.detail)
     raise exc
-
-
-def _sdk_identity(created: Any, fallback_code: str) -> tuple[str, str | None]:
-    """从 SDK 响应提取 agent_code 与 32 位 agent_id。
-
-    SDK create 返回 ``{"resource": ..., "item": {...}}``，item 为驼峰键。
-    绝不把 SDK 32 位 agent_id 误当成平台 agent_code。
-    """
-    item = created.get("item") if isinstance(created, dict) else None
-    item = item if isinstance(item, dict) else (created if isinstance(created, dict) else {})
-    code = str(item.get("agentCode") or item.get("agent_code") or fallback_code).strip()
-    sdk_id = item.get("agentId") or item.get("agent_id")
-    sdk_id_value: str | None = None
-    if isinstance(sdk_id, str) and sdk_id.strip():
-        try:
-            sdk_id_value = validate_sdk_agent_id(sdk_id)
-        except ValueError:
-            sdk_id_value = None
-    return code, sdk_id_value
 
 
 @router.get("/{scene_code}")
@@ -120,7 +101,7 @@ async def ensure_scene_agent(
         client = service.client
         try:
             created = await client.create_resource("agents", agent_payload)
-            created_code, sdk_agent_id = _sdk_identity(created, agent_code)
+            created_code, sdk_agent_id = parse_sdk_identity(created, agent_code)
             agent_code = created_code
         except ManageClientError as exc:
             if exc.status_code != 409:
@@ -130,7 +111,7 @@ async def ensure_scene_agent(
                 profile = await client.get_agent(agent_code)
             except ManageClientError as profile_exc:
                 raise _as_http_error(profile_exc) from profile_exc
-            agent_code, sdk_agent_id = _sdk_identity(profile, agent_code)
+            agent_code, sdk_agent_id = parse_sdk_identity(profile, agent_code)
 
         if sdk_agent_id is None:
             raise HTTPException(

@@ -20,9 +20,7 @@ def ensure_patch_ready() -> None:
     try:
         from bocomagent.common.toolkit_compat import patch_toolkit
     except ImportError as exc:  # pragma: no cover - 运行环境才会触发
-        raise RuntimeError(
-            "bocomagent SDK 未安装；请先安装冻结的 bocomagent==1.1.4"
-        ) from exc
+        raise RuntimeError("bocomagent SDK 未安装；请先安装最新 bocomagent") from exc
     patch_toolkit()
 
 

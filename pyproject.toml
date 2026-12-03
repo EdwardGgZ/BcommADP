@@ -2,10 +2,10 @@
 name = "bocomadp"
 version = "0.1.0"
 description = "BocomADP 智能体开发平台 SDK 集成框架"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 dependencies = [
-    "bocomagent==1.1.4",
-    "agentscope==2.0.11",
+    "bocomagent",
+    "agentscope",
     "httpx>=0.28",
     "fastapi>=0.115",
     "uvicorn>=0.34",

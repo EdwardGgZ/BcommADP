@@ -6,6 +6,7 @@ from .models import (
     AgentIdentity,
     InvalidAgentCodeError,
     InvalidSdkAgentIdError,
+    parse_sdk_identity,
     validate_agent_code,
     validate_sdk_agent_id,
 )
@@ -16,6 +17,7 @@ __all__ = [
     "AgentIdentity",
     "InvalidAgentCodeError",
     "InvalidSdkAgentIdError",
+    "parse_sdk_identity",
     "validate_agent_code",
     "validate_sdk_agent_id",
 ]

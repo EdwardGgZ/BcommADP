@@ -1,4 +1,4 @@
-# BocomADP 目标 SDK 冻结依赖
+# BocomADP 目标 SDK 依赖（以 SDK 仓库最新源码为准，不冻结版本）
 # 私有源地址由环境变量 BOCOM_WHEEL_INDEX 注入；本地制品放在 wheels/ 目录。
-bocomagent==1.1.4
-agentscope==2.0.11
+bocomagent
+agentscope

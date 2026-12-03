@@ -84,18 +84,21 @@ services:
       retries: 12
 
   console:
-    build:
-      context: ./web
-      args:
-        NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmmirror.com}
-        VITE_API_PREFIX: /api
+    image: nginx:alpine
     container_name: bocomadp-console
+    volumes:
+      # agent_platform 独立前端工程：npm run build 产物挂载到静态根
+      # 前端 vite base=/bocom_adp_frontend/，dist 内容为 bocom_adp_frontend/
+      - ${AGENT_PLATFORM_DIST:-/home/zhenggong/agent_platform/dist}:/usr/share/nginx/html:ro
+      # 本地适配 nginx：静态托管 + /bocom_adp_frontend/api → platform /api
+      # 改后端地址只改此文件后 nginx -s reload，无需重建镜像
+      - ./deploy/console/nginx.conf:/etc/nginx/nginx.conf:ro
     depends_on:
       - platform
     ports:
       - "3000:80"
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/ >/dev/null || exit 1"]
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/bocom_adp_frontend/ >/dev/null || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 12

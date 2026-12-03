@@ -4,40 +4,47 @@
 
 ### Requirement: SDK whl 基线
 
-平台集成工程 MUST 以 `bocomagent==1.1.4` 与 `agentscope==2.0.11` 为冻结依赖，通过 whl 制品消费 SDK，不得把 SDK 源码复制进本仓库作为运行形态。SDK 的上游来源为 `BocomAgentFramework` 的 `release-prd-261127` 分支，但运行与验收口径 MUST 以 whl 制品为准。
+平台集成工程 MUST 通过 whl 制品消费 SDK，不得把 SDK 源码复制进本仓库作为运行形态。SDK 版本以 `BocomAgentFramework` 仓库最新源码为准，MUST NOT 冻结版本号。SDK 上游来源为 `BocomAgentFramework`，运行与验收口径 MUST 以 whl 制品为准。
 
-#### Scenario: 基线锁定
+#### Scenario: 基线对齐
 
 - **GIVEN** 本地存在 SDK 源码仓库、历史文档与已发布的 SDK whl
 - **WHEN** 确定平台依赖与运行形态
-- **THEN** `config/sdk-requirements.txt` 与 `pyproject.toml` MUST 固定 `bocomagent==1.1.4`、`agentscope==2.0.11`
+- **THEN** `config/sdk-requirements.txt` 与 `pyproject.toml` MUST 声明 `bocomagent`、`agentscope`，MUST NOT 锁定具体版本号
 - **AND** `runtime/` 只承载 SDK starter 运行资产（agent_configs、micro_config、middlewares、models、plugins、tools），MUST NOT 复制 whl 覆盖的框架源码
 - **AND** 发布分支已完成的 MCP 2.x 改造 MUST NOT 在平台仓库重复实施
 
 #### Scenario: 文档与代码冲突
 
-- **GIVEN** 历史文档写 AgentScope 2.0.5、`CONFIG_SOURCE=file`，而发布分支与 `.env.local` 给出 2.0.11 与 `database`
+- **GIVEN** 历史文档写 AgentScope 2.0.5、`CONFIG_SOURCE=file`，而最新 SDK 与 `.env.local` 给出 `database`
 - **WHEN** 确定版本与配置模式
-- **THEN** MUST 以冻结依赖文件与 compose 中的 `CONFIG_SOURCE=database` 为准
+- **THEN** MUST 以最新 SDK whl 与 compose 中的 `CONFIG_SOURCE=database` 为准
 - **AND** 冲突项 MUST 在 `docs/` 的差异说明中登记，不得回退到旧口径
 
-### Requirement: SDK 制品与版本冻结
+### Requirement: SDK 制品与版本替换
 
-平台集成工程 MUST 通过本地 `wheels/` 目录或 `BOCOM_WHEEL_INDEX` 私有源获取 whl，发行名与导入名 MUST 均为 `bocomagent`，并在所有依赖声明中保持一致。
+平台集成工程 MUST 通过本地 `wheels/` 目录或 `BOCOM_WHEEL_INDEX` 私有源获取 whl，发行名与导入名 MUST 均为 `bocomagent`，并在所有依赖声明中保持一致。SDK 版本更新时 MUST 支持基于已有镜像快速替换。
 
 #### Scenario: 版本一致性校验
 
 - **GIVEN** 工程同时存在 `pyproject.toml`、`config/sdk-requirements.txt` 与容器构建参数
 - **WHEN** 执行依赖安装或 CI 构建
-- **THEN** 所有来源的 AgentScope 版本 MUST 一致为 2.0.11，bocomagent 版本 MUST 一致为 1.1.4
-- **AND** whl 发行名/导入名 MUST 与锁文件一致，不得出现拼写冲突
+- **THEN** 所有来源 MUST 声明 `bocomagent`、`agentscope` 且不锁定版本
+- **AND** whl 发行名/导入名 MUST 与依赖声明一致，不得出现拼写冲突
 
 #### Scenario: 制品获取路径
 
-- **GIVEN** 本地 `wheels/` 目录未放入 `bocomagent-1.1.4*.whl`
+- **GIVEN** 本地 `wheels/` 目录已有最新 `bocomagent-*.whl` 或其依赖 whl
 - **WHEN** 构建平台镜像
 - **THEN** Dockerfile MUST 支持通过 `BOCOM_WHEEL_INDEX` 注入私有源完成安装
 - **AND** 容器启动验收 MUST 在真实 whl 安装后执行，MUST NOT 用 mock 模块替代 SDK 依赖
+
+#### Scenario: 快速替换 SDK 版本
+
+- **GIVEN** 已有 `bocomadp:latest` 镜像与新版本 SDK whl
+- **WHEN** 执行 SDK 版本升级
+- **THEN** `Dockerfile.sdk-update` MUST 基于已有镜像替换 SDK，并同步更新平台包元数据
+- **AND** 替换后 MUST 通过 `pip check`，且 `create_app()` MUST 可成功装配
 
 ### Requirement: whl 扩展边界
 

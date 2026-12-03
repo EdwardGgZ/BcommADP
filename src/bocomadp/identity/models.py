@@ -48,6 +48,33 @@ def utc_now_iso() -> str:
     return datetime.now(timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds")
 
 
+def parse_sdk_identity(
+    created: Any, fallback_code: str
+) -> tuple[str, str | None]:
+    """从 SDK 创建/详情响应提取 agent_code 与 32 位 agent_id。
+
+    SDK 响应形如 ``{"resource": ..., "item": {...}}``，item 为驼峰键。
+    绝不把 SDK 32 位 agent_id 误当成平台 agent_code。
+    """
+    item = created.get("item") if isinstance(created, dict) else None
+    item = (
+        item
+        if isinstance(item, dict)
+        else (created if isinstance(created, dict) else {})
+    )
+    code = str(
+        item.get("agentCode") or item.get("agent_code") or fallback_code
+    ).strip()
+    sdk_id = item.get("agentId") or item.get("agent_id")
+    sdk_id_value: str | None = None
+    if isinstance(sdk_id, str) and sdk_id.strip():
+        try:
+            sdk_id_value = validate_sdk_agent_id(sdk_id)
+        except InvalidSdkAgentIdError:
+            sdk_id_value = None
+    return validate_agent_code(code), sdk_id_value
+
+
 @dataclass(frozen=True)
 class AgentIdentity:
     """平台 agent_code 到 SDK 身份的持久化映射。"""

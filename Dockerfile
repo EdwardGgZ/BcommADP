@@ -1,4 +1,4 @@
-FROM python:3.11-slim
+FROM python:3.12-slim
 
 ARG BOCOM_WHEEL_INDEX=""
 
@@ -6,12 +6,20 @@ ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     ENV=sit \
     HOST=0.0.0.0 \
-    PORT=8012
+    PORT=8012 \
+    PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 
 WORKDIR /app
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends gcc libffi-dev curl \
+# Debian 官方源在国内易 502：换清华镜像 + 失败自动重试（参考 Design_Agent_Platform）
+RUN for f in /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list; do \
+        if [ -f "$f" ]; then \
+            sed -i 's|http://deb.debian.org|https://mirrors.tuna.tsinghua.edu.cn|g; s|http://security.debian.org|https://mirrors.tuna.tsinghua.edu.cn|g' "$f"; \
+        fi; \
+    done \
+    && apt-get update -o Acquire::Retries=5 \
+    && apt-get install -y --no-install-recommends -o Acquire::Retries=5 \
+        gcc libffi-dev curl \
     && rm -rf /var/lib/apt/lists/*
 
 COPY config/sdk-requirements.txt ./config/

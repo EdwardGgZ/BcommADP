@@ -27,7 +27,7 @@ openspec/
 
 ## 本期基线（不可随意变更）
 
-- SDK：`BocomAgentFramework@release-prd-261127`，HEAD `29840ae`；`agentscope==2.0.11`、`bocomagent` 1.1.4。
+- SDK：以 `BocomAgentFramework` 仓库最新源码为准，不冻结版本；`agentscope`、`bocomagent` 不锁版本号，`wheels/` 放最新 whl 或通过 `BOCOM_WHEEL_INDEX` 注入私有源。
 - 排期：4 周 / 约 12 人周 / 60 人日；W1 环境、W2 契约、W3 能力、W4 割接。
 - 存储：本地 MySQL 8.4.6 + Redis 6379 + `mock/start.sh --all`；配置以 `bocom-starter/src/micro_config/.env.local` 为准，本地手册旧段落不作为依据。
 - 范围外：TTS、渠道 Channel、行内真实基础设施与微应用通道联调。
@@ -37,5 +37,5 @@ openspec/
 - 目标 SDK 以 whl 形式消费；不改 whl 内路由、中间件、装配时序，不改框架运行态与 6 张管理态表结构。
 - 企业能力通过 `agent_configs/`、`models/*.yaml`、`.env.local`、`src/tools/*.py`、`src/plugins/`、`src/middlewares/` 等允许扩展点接入。
 - 任何脱离 `app.main` 的自定义装配必须先调用 `patch_toolkit()`，并断言 `agent_factories > 0`。
-- 版本与制品坐标冻结前，不做大规模迁移编码。
+- SDK 版本以最新源码构建的 whl 为准；升级用 `Dockerfile.sdk-update` 基于已有镜像快速替换，不做版本冻结。
 - 发布分支已完成 MCP 2.x 改造，禁止重复实施。

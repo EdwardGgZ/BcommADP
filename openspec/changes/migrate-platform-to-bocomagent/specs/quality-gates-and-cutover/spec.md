@@ -26,9 +26,9 @@
 
 #### Scenario: 真实 whl 安装与启动
 
-- **GIVEN** `bocomagent-1.1.4*.whl` 已放入 `wheels/` 或已配置 `BOCOM_WHEEL_INDEX`
+- **GIVEN** 最新 `bocomagent-*.whl` 及其依赖 whl 已放入 `wheels/` 或已配置 `BOCOM_WHEEL_INDEX`
 - **WHEN** 执行 `docker compose up -d --build`
-- **THEN** 平台镜像 MUST 成功安装冻结依赖
+- **THEN** 平台镜像 MUST 成功安装最新 SDK 依赖
 - **AND** `/api/manage/health` MUST 返回可用
 - **AND** MySQL、Redis、platform、console 四个服务 MUST 全部 healthy
 

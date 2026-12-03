@@ -2,7 +2,7 @@
 
 ## Context
 
-源框架是 AgentScope 2.0 上的企业集成层：核心 SDK + `create_app` 服务层 + `examples/agent_service/bocomadp/` 适配包。目标改为以 whl 消费 BocomAgentFramework：`bocomagent==1.1.4`、`agentscope==2.0.11`，starter 运行资产复制到 `runtime/`，平台自身代码只保留 `src/bocomadp/`、`scripts/`、`web/` 与部署文件。旧架构整体舍弃，仓库重置为单一首次提交。
+源框架是 AgentScope 2.0 上的企业集成层：核心 SDK + `create_app` 服务层 + `examples/agent_service/bocomadp/` 适配包。目标改为以 whl 消费 BocomAgentFramework：以 SDK 仓库最新源码为准（`bocomagent`、`agentscope` 不锁版本），starter 运行资产复制到 `runtime/`，平台自身代码只保留 `src/bocomadp/`、`scripts/`、`deploy/` 与部署文件。旧架构整体舍弃，仓库重置为单一首次提交。
 
 已确认的关键事实与口径：
 
@@ -19,7 +19,7 @@
 **Goals**
 
 1. 以当前 SDK 集成状态重建干净仓库基线，平台代码最小化。
-2. 冻结 SDK 依赖与本地存储配置，保证镜像可重复构建。
+2. 以最新 SDK 源码构建 whl，声明本地存储配置，保证镜像可重复构建。
 3. 容器一键启动 MySQL、Redis、platform、console，控制台可访问平台。
 4. 完成平台管理契约、配置挂载、存量迁移与编排映射的最小闭环。
 5. 建立单测、CI、回放、双跑、灰度与回滚的验收门禁。
@@ -40,11 +40,11 @@
 - **Rationale**：基于 SDK 后平台代码大幅收敛，旧架构无保留价值；保留旧历史会污染依赖与目录边界。
 - **Alternatives**：在原平台上增量改造——双轨装配与依赖冲突，否决。
 
-### D2：SDK 消费形态与版本冻结
+### D2：SDK 消费形态与版本对齐
 
-- **Decision**：以 `bocomagent==1.1.4`、`agentscope==2.0.11` 为唯一版本；`wheels/` 本地放置或 `BOCOM_WHEEL_INDEX` 私有源注入；发行名与导入名均为 `bocomagent`。
-- **Rationale**：分支代码与发布分支已给出明确版本；历史文档的 2.0.5 与拼写差异为旧口径。
-- **Alternatives**：复制 SDK 源码进仓库——破坏 whl 边界与升级路径，否决。
+- **Decision**：以 SDK 仓库最新源码为准，不冻结版本号；`wheels/` 本地放置或 `BOCOM_WHEEL_INDEX` 私有源注入；发行名与导入名均为 `bocomagent`。提供 `Dockerfile.sdk-update` 基于已有镜像快速替换 SDK 版本，替换时同步更新平台包元数据并通过 `pip check`。
+- **Rationale**：SDK 持续演进，冻结版本会阻碍修复与能力升级；历史文档的 2.0.5 与拼写差异为旧口径。
+- **Alternatives**：冻结版本——阻碍最新修复（如 1.1.4 whl 的 `agents_route` 缺失缺陷），否决；复制 SDK 源码进仓库——破坏 whl 边界与升级路径，否决。
 
 ### D3：运行资产与启动入口
 
