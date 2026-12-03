@@ -137,7 +137,7 @@ services:
     ports:
       - "9300:9300"
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9300/docs', timeout=3)"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9300/healthz', timeout=3)"]
       interval: 5s
       timeout: 3s
       retries: 12
