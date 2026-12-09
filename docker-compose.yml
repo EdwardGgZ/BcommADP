@@ -56,6 +56,12 @@ services:
       OB_MYSQL_DATABASE: bocomagent
       OB_MYSQL_USER: bocomadp
       OB_MYSQL_PASSWORD: ${MYSQL_PASSWORD:-bocomadp}
+      # 平台管理端存储（platform_* 表），独立于 SDK 的 OB_MYSQL_*
+      BOCOMADP_DB_HOST: mysql
+      BOCOMADP_DB_PORT: 3306
+      BOCOMADP_DB_DATABASE: bocomagent
+      BOCOMADP_DB_USER: bocomadp
+      BOCOMADP_DB_PASSWORD: ${MYSQL_PASSWORD:-bocomadp}
       REDIS_HOST: redis
       REDIS_PORT: 6379
       REDIS_PASSWORD: ""

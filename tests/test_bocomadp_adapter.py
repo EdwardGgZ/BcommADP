@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import unittest
+from unittest.mock import patch
 
 import httpx
 
@@ -12,6 +14,7 @@ from bocomadp import (
     InvalidAgentIdError,
     ManageClient,
     ManageClientError,
+    PlatformSettings,
     SdkAdapterSettings,
     from_agent_code,
     normalize_agent_id,
@@ -112,6 +115,47 @@ class TestManageClient(unittest.TestCase):
                 self.assertEqual(exc_info.exception.status_code, 404)
 
         asyncio.run(run())
+
+
+class TestPlatformSettings(unittest.TestCase):
+    def test_dsn_reads_platform_prefixed_env(self) -> None:
+        env = {
+            "BOCOMADP_DB_HOST": "db.internal",
+            "BOCOMADP_DB_PORT": "3307",
+            "BOCOMADP_DB_DATABASE": "adp",
+            "BOCOMADP_DB_USER": "adp_user",
+            "BOCOMADP_DB_PASSWORD": "p@ss",
+        }
+        with patch.dict(os.environ, env, clear=False):
+            settings = PlatformSettings.from_env()
+
+        self.assertEqual(
+            settings.dsn(),
+            "mysql+aiomysql://adp_user:p%40ss@db.internal:3307/adp"
+            "?charset=utf8mb4",
+        )
+
+    def test_dsn_ignores_sdk_storage_vars(self) -> None:
+        env = {
+            "OB_MYSQL_HOST": "sdk-host",
+            "OB_MYSQL_PORT": "9999",
+            "OB_MYSQL_DATABASE": "sdk_db",
+            "OB_MYSQL_USER": "sdk_user",
+            "OB_MYSQL_PASSWORD": "sdk_pass",
+            "BOCOMADP_DB_HOST": "adp-host",
+            "BOCOMADP_DB_PORT": "3306",
+            "BOCOMADP_DB_DATABASE": "adp_db",
+            "BOCOMADP_DB_USER": "adp_user",
+            "BOCOMADP_DB_PASSWORD": "adp_pass",
+        }
+        with patch.dict(os.environ, env, clear=False):
+            settings = PlatformSettings.from_env()
+
+        self.assertEqual(
+            settings.dsn(),
+            "mysql+aiomysql://adp_user:adp_pass@adp-host:3306/adp_db"
+            "?charset=utf8mb4",
+        )
 
 
 if __name__ == "__main__":

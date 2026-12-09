@@ -12,6 +12,7 @@ from typing import Any
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 
+from ..adapters.bocomagent import get_runtime_config
 from .store import get_product_repository, new_id, now_iso
 
 router = APIRouter(prefix="/api/knowledge_bases", tags=["platform-knowledge"])
@@ -155,12 +156,10 @@ async def delete_document(kb_id: str, document_id: str) -> None:
 
 @router.post("/{kb_id}/search")
 async def search_kb(kb_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-    """走 SDK 配置的 FAQ 知识服务（mock/真实由 FAQ_API_BASE_URL 决定）。"""
+    """走框架配置的 FAQ 知识服务（mock/真实由 FAQ_API_BASE_URL 决定）。"""
     import httpx
 
-    from bocomagent.common.config import settings as sdk_settings
-
-    faq_url = sdk_settings.FAQ_API_BASE_URL
+    faq_url = get_runtime_config().faq_api_base_url()
     if not faq_url:
         return {"results": [], "total": 0}
     query = str(payload.get("query") or payload.get("question") or "")

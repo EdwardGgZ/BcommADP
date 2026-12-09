@@ -76,19 +76,10 @@ def _loads(value: Any, default: Any) -> Any:
 
 
 def dsn_from_env() -> str:
-    """从 OB_MYSQL_* 环境变量构造 aiomysql DSN。"""
-    import os
-    from urllib.parse import quote_plus
+    """从 ``BOCOMADP_DB_*`` 环境变量构造平台存储 DSN。"""
+    from ..config import PlatformSettings
 
-    host = os.getenv("OB_MYSQL_HOST", "127.0.0.1")
-    port = os.getenv("OB_MYSQL_PORT", "3306")
-    database = os.getenv("OB_MYSQL_DATABASE", "bocomagent")
-    user = os.getenv("OB_MYSQL_USER", "bocomadp")
-    password = os.getenv("OB_MYSQL_PASSWORD", "bocomadp")
-    return (
-        f"mysql+aiomysql://{quote_plus(user)}:{quote_plus(password)}"
-        f"@{host}:{port}/{database}?charset=utf8mb4"
-    )
+    return PlatformSettings.from_env().dsn()
 
 
 class MySqlRepository:

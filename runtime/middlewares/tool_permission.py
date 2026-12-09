@@ -128,9 +128,9 @@ def _hitl_available() -> bool:
     日志里没有任何错误。starter 不硬依赖 hitl 包：取不到一律按未启用处理。
     """
     try:
-        from bocomagent.executor.process.stream_outcome import hitl_enabled
+        from bocomadp.adapters.bocomagent import get_hitl_status
 
-        return bool(hitl_enabled())
+        return bool(get_hitl_status().enabled())
     except Exception:  # noqa: BLE001 - 包不存在 / 未装配
         return False
 
@@ -166,15 +166,15 @@ async def _is_user_confirmed(tool_call_id: str) -> bool:
     if not tool_call_id:
         return False
     try:
-        from bocomagent.hitl.store import get_pending_store
+        from bocomadp.adapters.bocomagent import get_hitl_status
 
-        item = await get_pending_store().get(tool_call_id)
+        status = await get_hitl_status().pending_status(tool_call_id)
     except Exception as exc:  # noqa: BLE001 - 未装配/存储异常不得放行
         logger.debug(
             "[ToolPermission] 查询确认状态失败 id=%s: %s", tool_call_id, exc
         )
         return False
-    return str(getattr(item, "status", "") or "") == "executing"
+    return status == "executing"
 
 
 def _mode_name(ctx: Any) -> str:
@@ -370,18 +370,10 @@ class ToolPermissionMiddleware(MiddlewareBase):
         if cached is not None and cached[0] > now:
             return cached[1]
 
-        # 延迟导入：guwp 模块缺失时只在真正需要机构判定时暴露失败
-        from bocomagent.guwp import GuwpClient
+        # 延迟导入：适配层缺失时只在真正需要机构判定时暴露失败
+        from bocomadp.adapters.bocomagent import get_user_org
 
-        orgs = await GuwpClient().query_user_org_info_by_user_info(
-            user_code=user_code
-        )
-        names = tuple(
-            str(org.get("branchName") or "").strip()
-            for org in (orgs or ())
-            if isinstance(org, dict)
-        )
-        names = tuple(n for n in names if n)
+        names = await get_user_org().branch_names(user_code)
         logger.info(
             "[ToolPermission] 查询机构归属 user=%s branchName=%s",
             user_code,

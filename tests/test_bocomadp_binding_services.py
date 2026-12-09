@@ -1,4 +1,8 @@
-"""技能/工具绑定服务单元测试。"""
+"""技能/工具绑定服务单元测试。
+
+绑定写走 ``agents/{code}/profile`` 全量覆盖，以触发 SDK 运行态热更新；
+测试按「GET profile → PUT profile」的实际调用序列断言。
+"""
 
 from __future__ import annotations
 
@@ -17,22 +21,37 @@ from bocomadp import (
 )
 
 SETTINGS = SdkAdapterSettings(base_url="http://sdk.test")
+PROFILE_URL = "http://sdk.test/api/manage/agents/agent-1/profile"
+
+Call = tuple[str, str, dict[str, Any] | None]
+
+
+def _profile_handler(
+    profile: dict[str, Any], calls: list[Call]
+) -> Any:
+    """GET 返回当前 profile，PUT 覆盖并记录。"""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content) if request.content else None
+        calls.append((request.method, str(request.url), payload))
+        if request.method == "GET":
+            return httpx.Response(200, json=profile)
+        profile.update(payload or {})
+        return httpx.Response(200, json={"ok": True})
+
+    return handler
 
 
 class TestBindingServices(unittest.TestCase):
-    def test_skill_bind_and_unbind_paths(self) -> None:
-        calls: list[tuple[str, str, dict[str, Any] | None]] = []
-
-        def handler(request: httpx.Request) -> httpx.Response:
-            payload = (
-                json.loads(request.content) if request.content else None
-            )
-            calls.append((request.method, str(request.url), payload))
-            return httpx.Response(200, json={"ok": True})
+    def test_skill_bind_then_unbind_rewrites_profile(self) -> None:
+        calls: list[Call] = []
+        profile: dict[str, Any] = {"skills": [], "tools": []}
 
         async def run() -> None:
             async with httpx.AsyncClient(
-                transport=httpx.MockTransport(handler)
+                transport=httpx.MockTransport(
+                    _profile_handler(profile, calls)
+                )
             ) as http_client:
                 service = SkillService(ManageClient(SETTINGS, http_client))
                 await service.bind("agent-1", "skill-a", "技能A")
@@ -40,35 +59,25 @@ class TestBindingServices(unittest.TestCase):
 
         asyncio.run(run())
 
-        self.assertEqual(calls[0][0], "POST")
         self.assertEqual(
-            calls[0][1], "http://sdk.test/api/manage/agent-skills"
-        )
-        self.assertEqual(
-            calls[0][2],
-            {
-                "agent_code": "agent-1",
-                "skill_code": "skill-a",
-                "skill_name": "技能A",
-            },
-        )
-        self.assertEqual(calls[1][0], "DELETE")
-        self.assertEqual(
-            calls[1][1],
-            "http://sdk.test/api/manage/agent-skills/agent-1/skill-a",
+            calls,
+            [
+                ("GET", PROFILE_URL, None),
+                ("PUT", PROFILE_URL, {"skills": ["skill-a"]}),
+                ("GET", PROFILE_URL, None),
+                ("PUT", PROFILE_URL, {"skills": []}),
+            ],
         )
 
-    def test_tool_bind_payload(self) -> None:
-        seen: dict[str, Any] = {}
-
-        def handler(request: httpx.Request) -> httpx.Response:
-            seen["url"] = str(request.url)
-            seen["payload"] = json.loads(request.content)
-            return httpx.Response(200, json={"ok": True})
+    def test_tool_bind_writes_profile_with_filter(self) -> None:
+        calls: list[Call] = []
+        profile: dict[str, Any] = {"skills": [], "tools": []}
 
         async def run() -> None:
             async with httpx.AsyncClient(
-                transport=httpx.MockTransport(handler)
+                transport=httpx.MockTransport(
+                    _profile_handler(profile, calls)
+                )
             ) as http_client:
                 service = ToolService(ManageClient(SETTINGS, http_client))
                 await service.bind(
@@ -80,15 +89,23 @@ class TestBindingServices(unittest.TestCase):
 
         asyncio.run(run())
 
-        self.assertEqual(seen["url"], "http://sdk.test/api/manage/agent-tools")
         self.assertEqual(
-            seen["payload"],
-            {
-                "agent_code": "agent-1",
-                "tool_code": "mcp-a",
-                "tool_name": "工具A",
-                "tool_filter": {"tools": ["search"]},
-            },
+            calls,
+            [
+                ("GET", PROFILE_URL, None),
+                (
+                    "PUT",
+                    PROFILE_URL,
+                    {
+                        "tools": [
+                            {
+                                "tool_code": "mcp-a",
+                                "tool_filter": {"tools": ["search"]},
+                            }
+                        ]
+                    },
+                ),
+            ],
         )
 
 
