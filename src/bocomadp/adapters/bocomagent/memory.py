@@ -1,12 +1,40 @@
-"""``MemoryPolicyPort`` 的 bocomagent 进程内实现。
+"""``MemoryPolicyPort`` 的 bocomagent 1.3.1 实现。
 
-SDK 只提供 ``memory.config_store`` 的 Python API，没有 HTTP 路由；平台
-路由直接复用该存储，保证写后运行态立即生效，不另存副本。
+SDK 只提供 ``memory.config_store`` 的 Python API，没有 HTTP 路由。1.3.1
+运行态按属性读取策略（``policy.injection_enabled``），裸 dict 会在记忆
+中间件里触发 ``AttributeError``；因此写入前必须构造框架的
+``MemoryAgentPolicy``。
+
+热更走框架公开入口 ``refresh_memory_policies``（换表 + 补注册 + 移除对账）。
+``MEMORY_ENABLED=False`` 时该入口是 no-op，所以先 ``replace_policies``
+保证平台读写一致，再触发热更。
 """
 
 from __future__ import annotations
 
 from typing import Any
+
+#: 策略模型字段；``agentName`` 等展示字段不属于策略，构造前剔除
+_POLICY_FIELDS = (
+    "injection_enabled",
+    "extraction_enabled",
+    "update_rounds",
+    "memory_prompt",
+    "top_k",
+)
+
+
+def _to_policy(agent_id: str, raw: dict[str, Any]) -> Any:
+    """平台 JSON 转框架策略模型，未知字段不进入策略。"""
+    from bocomagent.config_runtime.spec.agent_spec import parse_memory_policy
+
+    policy = parse_memory_policy(
+        {key: raw[key] for key in _POLICY_FIELDS if key in raw},
+        agent_id,
+    )
+    if policy is None:
+        raise ValueError(f"agent {agent_id!r} 的记忆策略不能为空")
+    return policy
 
 
 class BocomAgentMemoryPolicy:
@@ -15,14 +43,24 @@ class BocomAgentMemoryPolicy:
     def get(self, agent_id: str) -> dict[str, Any] | None:
         from bocomagent.memory.config_store import get_policy
 
-        return get_policy(agent_id)
+        policy = get_policy(agent_id)
+        return policy.model_dump() if policy is not None else None
 
     def list(self) -> dict[str, dict[str, Any]]:
         from bocomagent.memory.config_store import list_policies
 
-        return dict(list_policies())
+        return {
+            agent_id: policy.model_dump()
+            for agent_id, policy in list_policies().items()
+        }
 
-    def replace(self, policies: dict[str, dict[str, Any]]) -> None:
+    async def replace(self, policies: dict[str, dict[str, Any]]) -> None:
+        from bocomagent.memory import refresh_memory_policies
         from bocomagent.memory.config_store import replace_policies
 
-        replace_policies(policies)
+        converted = {
+            agent_id: _to_policy(agent_id, raw)
+            for agent_id, raw in policies.items()
+        }
+        replace_policies(converted)
+        await refresh_memory_policies(converted)

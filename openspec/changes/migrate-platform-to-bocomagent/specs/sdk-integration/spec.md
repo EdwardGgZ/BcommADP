@@ -4,13 +4,13 @@
 
 ### Requirement: SDK whl 基线
 
-平台集成工程 MUST 通过 whl 制品消费 SDK，不得把 SDK 源码复制进本仓库作为运行形态。SDK 版本以 `BocomAgentFramework` 仓库最新源码为准，MUST NOT 冻结版本号。SDK 上游来源为 `BocomAgentFramework`，运行与验收口径 MUST 以 whl 制品为准。
+平台集成工程 MUST 通过 whl 制品消费 SDK，不得把 SDK 源码复制进本仓库作为运行形态。SDK 版本 MUST 固定基线 `bocomagent==1.3.1`、`agentscope==2.0.11`（`BocomAgentFramework` tag `v1.3.1`）；升级 MUST 单独变更并回归适配层。SDK 上游来源为 `BocomAgentFramework`，运行与验收口径 MUST 以 whl 制品为准。
 
 #### Scenario: 基线对齐
 
 - **GIVEN** 本地存在 SDK 源码仓库、历史文档与已发布的 SDK whl
 - **WHEN** 确定平台依赖与运行形态
-- **THEN** `config/sdk-requirements.txt` 与 `pyproject.toml` MUST 声明 `bocomagent`、`agentscope`，MUST NOT 锁定具体版本号
+- **THEN** `config/sdk-requirements.txt` 与 `pyproject.toml` MUST 声明 `bocomagent==1.3.1`、`agentscope==2.0.11`
 - **AND** `runtime/` 只承载 SDK starter 运行资产（agent_configs、micro_config、middlewares、models、plugins、tools），MUST NOT 复制 whl 覆盖的框架源码
 - **AND** 发布分支已完成的 MCP 2.x 改造 MUST NOT 在平台仓库重复实施
 

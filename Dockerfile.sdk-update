@@ -24,7 +24,7 @@ ARG SDK_WHL=""
 ARG WITH_DEPS=1
 
 COPY wheels/*.whl /tmp/sdk-wheels/
-# 覆盖平台包元数据（旧镜像里锁定的是 bocomagent==1.1.4）
+# 覆盖平台包元数据（旧镜像里锁定的是 bocomagent==1.3.1）
 COPY pyproject.toml README.md /app/
 
 RUN set -eu; \

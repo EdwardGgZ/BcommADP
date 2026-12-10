@@ -33,7 +33,7 @@ deploy/mysql/init/             MySQL 初始化脚本
 deploy/mock/                   本地 Mock 服务（按 profile 启用）
 Dockerfile                     平台容器镜像
 docker-compose.yml             MySQL + Redis + 平台 + 控制台一键启动
-wheels/                        本地 whl 制品目录（git 忽略）
+wheels/                        whl 制品目录（随仓库提交，版本与 SDK 基线一致）
 记录/                          原架构研读记录
 ```
 
@@ -42,14 +42,14 @@ wheels/                        本地 whl 制品目录（git 忽略）
 依赖版本已冻结在 `config/sdk-requirements.txt`：
 
 ```text
-bocomagent==1.1.4
+bocomagent==1.3.1
 agentscope==2.0.11
 ```
 
 制品来源：
 
 - 私有源地址由环境变量 `BOCOM_WHEEL_INDEX` 注入；
-- 本地 whl 放入 `wheels/` 目录。
+- `wheels/` 已随仓库提供基线 whl；升级 SDK 时替换对应文件。
 
 ## 配置
 
@@ -121,7 +121,7 @@ PYTHONPATH=src python -m unittest discover -s tests -p 'test_bocomadp_*.py' -v
 前后端分离部署（推荐）：
 
 ```bash
-# 1. 最新 bocomagent-*.whl 放入 wheels/，或用 BOCOM_WHEEL_INDEX 指定私有源
+# 1. wheels/ 已提供 bocomagent-1.3.1 whl，或用 BOCOM_WHEEL_INDEX 指定私有源
 
 # 2. 创建前后端共享网络（只需一次）
 docker network create bocomadp-net

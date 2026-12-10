@@ -30,7 +30,10 @@ lib64/
 parts/
 sdist/
 var/
-wheels/
+# wheels 下的 whl 随仓库提交，保证 SDK 制品与基线 tag 一致
+wheels/*
+!wheels/.gitkeep
+!wheels/*.whl
 pip-wheel-metadata/
 share/python-wheels/
 *.egg-info/

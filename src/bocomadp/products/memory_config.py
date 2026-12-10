@@ -27,7 +27,7 @@ async def put_memory_config(agent_id: str, payload: dict[str, Any]) -> Any:
     store = get_memory_policy()
     policies = store.list()
     policies[agent_id] = data
-    store.replace(policies)
+    await store.replace(policies)
     return data
 
 
@@ -36,7 +36,7 @@ async def delete_memory_config(agent_id: str) -> None:
     store = get_memory_policy()
     policies = store.list()
     policies.pop(agent_id, None)
-    store.replace(policies)
+    await store.replace(policies)
 
 
 @router.get("")
@@ -48,5 +48,5 @@ async def list_memory_configs() -> dict[str, Any]:
 @router.put("")
 async def put_all_memory_configs(payload: dict[str, Any]) -> dict[str, Any]:
     """全局配置：payload 为 {agent_id: policy} 映射。"""
-    get_memory_policy().replace(payload)
+    await get_memory_policy().replace(payload)
     return payload

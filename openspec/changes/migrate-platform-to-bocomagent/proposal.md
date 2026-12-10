@@ -7,7 +7,7 @@
 ## What Changes
 
 - 重建仓库基线：清除原 AgentScope 平台源码与历史，只保留 SDK 集成平台代码，形成单一首次提交；README 与依赖声明按新定位重写。
-- SDK 以 whl 消费：以 SDK 仓库最新源码为准，不冻结版本（`bocomagent`、`agentscope` 不锁版本号）；制品走本地 `wheels/` 或 `BOCOM_WHEEL_INDEX` 私有源；SDK starter 运行资产复制到 `runtime/`，不复制 whl 覆盖的框架源码。提供 `Dockerfile.sdk-update` 基于已有镜像快速替换 SDK 版本。
+- SDK 以 whl 消费：固定基线 `bocomagent==1.3.1`、`agentscope==2.0.11`（`BocomAgentFramework` tag `v1.3.1`）；制品走本地 `wheels/` 或 `BOCOM_WHEEL_INDEX` 私有源；SDK starter 运行资产复制到 `runtime/`，不复制 whl 覆盖的框架源码。提供 `Dockerfile.sdk-update` 基于已有镜像替换 SDK 版本，升级后回归适配层。
 - 容器化部署：新增 `Dockerfile` 与 `docker-compose.yml`，一键启动 MySQL 8.4.6、Redis 7.4、platform、console 四个服务；SQL 初始化脚本纳入 `deploy/mysql/init/`。本地 Mock 服务（FAQ 9400、ELLM 9200、GUWP 9300）作为独立 compose profile 按需启用，不作为四服务启动前提；资产复制到 `deploy/mock/` 并改造为容器可达。
 - 控制台接入：恢复原架构通用控制台到 `web/`，nginx 将 `/api` 代理到平台容器并支持 SSE 长连接。
 - 平台服务适配：`ManageClient` 封装 `/api/manage/*`；`AgentService` 完成 CRUD 与复制；`SkillService` / `ToolService` 完成技能与 MCP 工具列表、绑定、解绑；对外 `agent_id` 映射 SDK `agent_code`。
@@ -29,7 +29,7 @@
 
 ### New Capabilities
 
-- `sdk-integration`：whl 消费形态、最新源码对齐、扩展边界与 `patch_toolkit()` 启动门禁。
+- `sdk-integration`：whl 消费形态、固定基线版本对齐、扩展边界与 `patch_toolkit()` 启动门禁。
 - `agent-config-migration`：Agent/场景配置挂载、工具/技能/记忆迁移、编排映射与显式调用。
 - `platform-service-adapter`：会话契约、标识映射、身份与鉴权分层、本地存储与一键部署、控制台前端接入。
 - `quality-gates-and-cutover`：分层测试、容器制品验收、回放双跑灰度、回滚与归档门禁。

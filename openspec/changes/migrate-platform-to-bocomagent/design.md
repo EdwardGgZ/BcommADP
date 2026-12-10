@@ -2,7 +2,7 @@
 
 ## Context
 
-源框架是 AgentScope 2.0 上的企业集成层：核心 SDK + `create_app` 服务层 + `examples/agent_service/bocomadp/` 适配包。目标改为以 whl 消费 BocomAgentFramework：以 SDK 仓库最新源码为准（`bocomagent`、`agentscope` 不锁版本），starter 运行资产复制到 `runtime/`，平台自身代码只保留 `src/bocomadp/`、`scripts/`、`deploy/` 与部署文件。旧架构整体舍弃，仓库重置为单一首次提交。
+源框架是 AgentScope 2.0 上的企业集成层：核心 SDK + `create_app` 服务层 + `examples/agent_service/bocomadp/` 适配包。目标改为以 whl 消费 BocomAgentFramework：固定 SDK tag `v1.3.1`（`bocomagent==1.3.1`、`agentscope==2.0.11`），starter 运行资产复制到 `runtime/`，平台自身代码只保留 `src/bocomadp/`、`scripts/`、`deploy/` 与部署文件。旧架构整体舍弃，仓库重置为单一首次提交。
 
 已确认的关键事实与口径：
 
@@ -12,7 +12,7 @@
 - 编排后端支持 `SUPERVISOR` / `GRAPH`，前端隐藏只是调试 UI；自有前端可展示，但后端仍需预装配主控或图。debate 本期不做。
 - 本地运行形态为 `docker compose` 四服务（MySQL、Redis、platform、console），不依赖 `mock/start.sh --all` 六服务作为启动前提；FAQ/ELLM 等 mock 通过独立 compose profile 按需启用，不进入默认基线。
 - SDK 已可直接承接运行态主链路（Agent CRUD/执行、会话消息/SSE/cancel、AG-UI、HITL、工具/MCP、10 种编排、workspace、模型列表、OTel trace、GUWP 业务身份）；原平台的产品化管理能力大半不在 whl 内，需逐项决定平台自建或放弃。
-- 任务清单按条目推进，不按周次或阶段划分。
+- 任务清单按条目推进。
 
 ## Goals / Non-Goals
 
@@ -42,9 +42,9 @@
 
 ### D2：SDK 消费形态与版本对齐
 
-- **Decision**：以 SDK 仓库最新源码为准，不冻结版本号；`wheels/` 本地放置或 `BOCOM_WHEEL_INDEX` 私有源注入；发行名与导入名均为 `bocomagent`。提供 `Dockerfile.sdk-update` 基于已有镜像快速替换 SDK 版本，替换时同步更新平台包元数据并通过 `pip check`。
-- **Rationale**：SDK 持续演进，冻结版本会阻碍修复与能力升级；历史文档的 2.0.5 与拼写差异为旧口径。
-- **Alternatives**：冻结版本——阻碍最新修复（如 1.1.4 whl 的 `agents_route` 缺失缺陷），否决；复制 SDK 源码进仓库——破坏 whl 边界与升级路径，否决。
+- **Decision**：固定 SDK 基线 `bocomagent==1.3.1`、`agentscope==2.0.11`（tag `v1.3.1`）；`wheels/` 本地放置或 `BOCOM_WHEEL_INDEX` 私有源注入；发行名与导入名均为 `bocomagent`。提供 `Dockerfile.sdk-update` 基于已有镜像替换 SDK 版本，替换时同步更新平台包元数据并通过 `pip check`。
+- **Rationale**：平台适配层已按 1.3.1 收敛，固定稳定 tag 可避免上游漂移带来的反复回归；SDK 升级时再单独变更适配层。
+- **Alternatives**：跟随最新源码——适配层随上游漂移反复回归，否决；复制 SDK 源码进仓库——破坏 whl 边界与升级路径，否决。
 
 ### D3：运行资产与启动入口
 
@@ -219,7 +219,7 @@
 
 ## 任务推进
 
-任务逐条列在 `tasks.md`，不按周次或阶段划分。进度以勾选状态为准；未勾选项 MUST NOT 视为完成。
+任务逐条列在 `tasks.md`。进度以勾选状态为准；未勾选项 MUST NOT 视为完成。
 
 ## 风险与缓解
 
@@ -252,6 +252,6 @@
 
 ## Open Questions
 
-1. 真实 `bocomagent-1.1.4*.whl` 的获取方式与私有源地址由谁提供。
-2. 行内基础设施（OceanBase/GUWP/ELLM/对象存储/记忆）切换的排期与责任人。
+1. `bocomagent-1.3.1` whl 的私有源地址由谁提供（本地 `wheels/` 已有制品）。
+2. 行内基础设施（OceanBase/GUWP/ELLM/对象存储/记忆）切换的顺序与责任人。
 3. 控制台旧 API 兼容层完成前，是否允许灰度只覆盖管理端只读页面。

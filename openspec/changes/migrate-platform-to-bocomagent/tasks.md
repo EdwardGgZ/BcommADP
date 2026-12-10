@@ -1,6 +1,6 @@
 # 实施任务清单（SDK 集成基线）
 
-> 进度以本文件勾选状态为准。旧版按周次/阶段划分的任务已废弃，当前按 SDK 集成平台逐条列出任务。
+> 进度以本文件勾选状态为准。旧格式任务已废弃，当前按 SDK 集成平台逐条列出任务。
 > 角色分工：A＝SDK 与基础设施，B＝平台服务与上游契约，C＝配置/场景/前端与测试。
 > 当前基线：干净 `main`，单一首次提交；SDK 通过 whl 消费；SDK starter 运行资产进入 `runtime/`。
 > 能力覆盖三档与取舍依据见 `design.md` D12–D18：A 档复用 SDK、B 档平台封装增强、C 档逐项保留或放弃。
@@ -12,7 +12,7 @@
 - [x] 03 A 复制 SDK starter 运行资产到 `runtime/`：agent_configs、micro_config、middlewares、models、plugins、tools。验收：容器入口 `runtime/main.py` 能装配 SDK app 与平台路由。
 - [x] 04 A 增加 `Dockerfile`，安装冻结依赖并从 `runtime/main.py` 启动平台。验收：镜像构建命令存在，`docker build` 入口明确。
 - [x] 05 A 增加 `docker-compose.yml`：MySQL 8.4.6、Redis 7.4、platform、console 四个服务，配置健康检查和数据卷。验收：`docker compose config` 通过。
-- [x] 06 A 冻结 SDK 依赖与本地存储配置：`config/sdk-requirements.txt`、`config/local-storage.env`。验收：版本固定为 `bocomagent==1.1.4`、`agentscope==2.0.11`，库名固定为 `bocomagent`。
+- [x] 06 A 冻结 SDK 依赖与本地存储配置：`config/sdk-requirements.txt`、`config/local-storage.env`。验收：版本固定为 `bocomagent==1.3.1`、`agentscope==2.0.11`，库名固定为 `bocomagent`。
 - [x] 07 C 建立平台集成单测骨架：标识映射、manage 客户端、Agent 服务、Skill/Tool 绑定、配置挂载、迁移、编排映射。验收：21 个单测通过。
 - [x] 08 B 实现 `ManageClient` 与 `AgentService`：Agent 列表、创建、读取、更新、删除、复制；平台 `agent_id` 映射 SDK `agent_code`。验收：单测覆盖 CRUD、复制与字段映射。
 - [x] 09 B 实现 `SkillService` / `ToolService`：技能与 MCP 工具列表、绑定、解绑、查询已绑定。验收：单测覆盖绑定路径与请求体。
@@ -33,7 +33,7 @@
 - [ ] 24 B AG-UI 事件、HITL confirm、错误码映射对外兼容，含 HITL 策略文件真源、超时与 on-timeout 结论、pending 存储配置。验收：文本、工具、确认卡片、错误四类事件展示正确。
 - [ ] 25 A GUWP 身份接入业务 API：唯一身份源，旧身份头禁止；`/auth/me` 与用户字段映射。验收：无凭证 401，微应用 SDK 缺失时 HTTP 直连可降级。
 - [ ] 26 C 控制台与场景前端端到端联调：控制台通过 compose 访问平台，场景前端按自己的 API 消费方接入。验收：两端可完成建会话、发消息、读 SSE。
-- [ ] 27 A 真实 whl 安装与容器首次启动验收：将 `bocomagent-1.1.4*.whl` 放入 `wheels/`，执行 `docker compose up -d --build`，检查 `/api/manage/health`。验收：四个服务全部 healthy。
+- [ ] 27 A 真实 whl 安装与容器首次启动验收：将 `bocomagent-1.3.1*.whl` 放入 `wheels/`，执行 `docker compose up -d --build`，检查 `/api/manage/health`。验收：四个服务全部 healthy。
 - [ ] 28 C CI 冒烟：把 21 个单测、`docker compose config`、四服务 healthcheck 轮询、前端 `lint`/`build` 与 basedpyright 纳入 CI。验收：CI 可重复执行并定位 capability。
 - [ ] 29 B 影子流量双跑：新旧服务同请求对比事件序列与最终回复。验收：差异清单闭环。
 - [ ] 30 A 灰度与回滚演练：用户分批、配置热更/重启窗口、切回 file 模式。验收：RTO 内完成，无 P0/P1。
