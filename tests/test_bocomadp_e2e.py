@@ -87,7 +87,7 @@ class CoreFlowTests(TestCase):
                 "research_qa", SDK_ID_RES, "研究问答", scene_code="research", now=NOW
             )
             identity = await service.repository.get_identity("research_qa")
-            current = await service.current("research")
+            current = await service.binding("research", "research_qa")
 
             # 2. 两次配置更新 → 版本递增 + 快照归档
             first = await service.record(
@@ -119,8 +119,8 @@ class CoreFlowTests(TestCase):
                 "switched": switched,
                 "overview": overview,
                 "client": client,
-                "research": await service.current("research"),
-                "docs": await service.current("docs"),
+                "research": await service.binding("research", "research_qa"),
+                "docs": await service.binding("docs", "doc_qa"),
             }
 
         return asyncio.run(run())

@@ -112,7 +112,7 @@
 
 - [x] 73 A 建立平台侧 `agent_version` 版本表：字段 `agent_id / version_no / payload_json / published / created_at / scene_code`，版本号按 `vYYYYMMDD.N` 由平台生成（同日同 agent 递增、跨日重置），禁止调用方传入。验收：创建/更新自动生成版本，同日多次更新序号递增，跨日从 1 起，唯一约束生效。
 - [x] 74 A 版本快照归档：每次创建/更新用 SDK `POST /api/manage/agents/export` 导出含 skills/tools 绑定的完整包，按版本号归档；SDK `agent_config.version` 顺带写入版本号但不作真源。验收：任一历史版本可还原完整配置，导出包与版本表记录一一对应。
-- [x] 75 B 场景版本绑定与切换：在场景注册表增加 `version_no`，按 `scene_code → agent_id → version_no` 找到目标快照，通过 `PUT /api/manage/agents/{agent_code}` 或导入归档包写回；database 模式依赖 Redis 广播热更，不重启进程。验收：切换到历史版本后场景使用旧配置，其他场景不受影响，无需重启。
+- [x] 75 B 场景版本绑定与切换：在场景注册表增加 `version_no`，按 `(scene_code, agent_code) → version_no` 找到目标快照，通过 manage profile API 写回归档载荷；database 模式依赖 Redis 广播热更，不重启进程。验收：切换到历史版本后目标 agent 使用旧配置，同场景其他 agent 与其他场景不受影响，无需重启。细化见任务 84–86。
 - [x] 76 B 单套配置组织与命名约定：所有场景 Agent 共用 `BAGENT_CONFIG_DIR/agents.yml`，按 `<scene>_<name>` 前缀规避同名覆盖；明确禁止用 `agent_code` 后缀承载版本。验收：两个场景的 Agent 在同一 `agents.yml` 中共存不冲突，`remote_expose` 白名单不含版本后缀产生的冗余 Agent。
 
 ## 身份模型与生产存储（D27）
@@ -124,6 +124,9 @@
 - [x] 81 A 历史版本切换走 manage profile 写回：从归档包取目标 agent 条目还原为 profile 载荷，经 `PUT /api/manage/agents/{agent_code}/profile` 写回并更新绑定；不使用 SDK 包导入（同 `agent_id` 会被 skipped）。验收：切回旧版后 SDK 配置实际还原（含描述/skills/tools），其他场景不受影响，进程不重启。
 - [x] 82 B 场景版本列表聚合：同一 ELLM 场景码下所有 `agent_code` 的版本统一按创建时间返回，`current` 返回完整绑定记录。验收：同场景两个 agent 各有版本时列表显示全部，当前版本正确标注。
 - [x] 83 B 前端版本列表与切换入口：智能体编辑页「其他设置」展示当前场景码的历史版本，非当前版本提供切换按钮，切换后刷新列表与当前标记；配置更新链路自动触发版本记录。验收：编辑器打开即看到历史版本，切换后当前标记更新，浏览器控制台无报错，前端构建通过。
+- [x] 84 A 场景绑定复合主键与存量迁移：`platform_scene_binding` 主键由 `scene_code` 改为 `(scene_code, agent_code)`，一场景允许多 agent 各自一条绑定；仓储初始化幂等检测旧主键并重建，不丢已有绑定；内存/MySQL 仓储与 `PlatformRepository` 契约同步。验收：存量单列主键库启动后升级为复合主键，旧绑定行保留，同场景两 agent 各有独立绑定。
+- [x] 85 A 按 agent 独立切换与幂等申请：场景版本切换只 upsert 目标 `(scene_code, agent_code)` 绑定行，不影响同场景其他 agent；场景申请幂等判定改为按 `(scene_code, agent_code)` 而非「场景已有任意绑定」；版本列表 `current` 返回绑定集合。验收：切换一个 agent 的版本后同场景其他 agent 当前版本不变，场景可继续申请第二个 agent 不被误判已存在。
+- [x] 86 B 前端按 agent 标注当前版本：版本列表「使用中」标记与切换 loading 均按 `agent_code` 独立计算，同场景多个 agent 各有自己的当前版本，不互相覆盖。验收：同场景两 agent 分别处于不同版本时各自显示「使用中」，切换其一不影响另一标记，前端构建通过且浏览器无报错。
 
 ## 关键阻塞
 

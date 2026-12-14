@@ -119,7 +119,7 @@ class VersionServiceTests(TestCase):
             record = await service.record(
                 "research_qa", {"name": "a"}, scene_code="s1", now=self.NOW
             )
-            return record, await service.current("s1")
+            return record, await service.binding("s1", "research_qa")
 
         record, binding = asyncio.run(scenario())
         self.assertEqual(binding["version_no"], record["version_no"])
@@ -143,11 +143,37 @@ class VersionServiceTests(TestCase):
                 now=self.NOW,
             )
             updated = await service.switch("s1", "agent-1", snapshot["version_no"])
-            return updated, await service.current("s2")
+            return updated, await service.binding("s2", "agent-2")
 
         updated, other = asyncio.run(scenario())
         self.assertEqual(updated["version_no"], "v20261202.2")
         self.assertEqual(other["agent_code"], "agent-2")
+
+    def test_scene_holds_independent_bindings_per_agent(self) -> None:
+        async def scenario() -> list[dict]:
+            service = self._service()
+            await service.register(
+                "qa", self.SDK_ID, "问答", scene_code="s1", now=self.NOW
+            )
+            qa_v1 = (await service.binding("s1", "qa"))["version_no"]
+            await service.record("qa", {"name": "b"}, scene_code="s1", now=self.NOW)
+            await service.register(
+                "doc",
+                "20261202120000" + "b" * 18,
+                "文档",
+                scene_code="s1",
+                now=self.NOW,
+            )
+            # 切换 doc 的首版本，不应影响 qa 仍处于第二版
+            await service.switch("s1", "doc", "v20261202.1")
+            self.assertEqual(qa_v1, "v20261202.1")
+            return await service.current("s1")
+
+        bindings = asyncio.run(scenario())
+        by_agent = {item["agent_code"]: item["version_no"] for item in bindings}
+        self.assertEqual(len(bindings), 2)
+        self.assertEqual(by_agent["qa"], "v20261202.2")
+        self.assertEqual(by_agent["doc"], "v20261202.1")
 
     def test_switch_missing_version_raises(self) -> None:
         async def scenario() -> None:

@@ -55,10 +55,10 @@ def _as_http_error(exc: Exception) -> HTTPException:
 @router.get("/{scene_code}")
 async def get_scene(scene_code: str) -> dict[str, Any]:
     service = _service()
-    binding = await service.current(scene_code)
-    if binding is None:
+    bindings = await service.current(scene_code)
+    if not bindings:
         raise HTTPException(status_code=404, detail="scene not registered")
-    return binding
+    return {"items": bindings}
 
 
 @router.post("/{scene_code}/agent", response_model=SceneAgentResponse)
@@ -74,22 +74,22 @@ async def ensure_scene_agent(
     """
     with scene_lock(scene_code):
         service = _service()
-        existing = await service.current(scene_code)
-        if existing is not None:
-            identity = await service.repository.get_identity(existing["agent_code"])
-            return SceneAgentResponse(
-                scene_code=scene_code,
-                agent_code=existing["agent_code"],
-                sdk_agent_id=(identity or {}).get("sdk_agent_id"),
-                version_no=existing.get("version_no"),
-                created=False,
-            )
-
         try:
             agent_code = payload.agent_code or scene_agent_code(scene_code, payload.name)
             assert_no_version_suffix(agent_code)
         except NamingError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        existing = await service.binding(scene_code, agent_code)
+        if existing is not None:
+            identity = await service.repository.get_identity(agent_code)
+            return SceneAgentResponse(
+                scene_code=scene_code,
+                agent_code=agent_code,
+                sdk_agent_id=(identity or {}).get("sdk_agent_id"),
+                version_no=existing.get("version_no"),
+                created=False,
+            )
 
         agent_payload: dict[str, Any] = {
             "agent_code": agent_code,

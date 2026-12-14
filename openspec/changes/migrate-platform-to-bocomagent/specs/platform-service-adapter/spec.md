@@ -309,19 +309,28 @@
 
 #### Scenario: 场景版本列表
 
-- **GIVEN** 一个 ELLM 场景码下绑定了多个 `agent_code`
+- **GIVEN** 一个 ELLM 场景码下绑定了多个 `agent_code`，每个 agent 各自持有多个版本与一条当前绑定
 - **WHEN** 查询该场景的版本列表
 - **THEN** 平台 MUST 返回该场景码下所有 `agent_code` 的版本并按创建时间排序
-- **AND** MUST 返回完整绑定记录（场景码、`agent_code`、`version_no`）以标注当前生效版本
+- **AND** MUST 返回全部绑定记录集合（每条含场景码、`agent_code`、`version_no`），供前端按 `agent_code` 分别标注当前生效版本
+- **AND** MUST NOT 只返回单条绑定，也 MUST NOT 让一个 agent 的当前版本代表整个场景
 
-#### Scenario: 场景版本切换
+#### Scenario: 场景版本切换按 agent 独立
 
-- **GIVEN** 场景绑定到 `agent_code` 与 `version_no`
-- **WHEN** 切换到历史版本
-- **THEN** 平台 MUST 按版本号取回快照并通过 manage profile API 写回同一 `agent_code`（含 skills/tools/config）
+- **GIVEN** 场景绑定到多个 `agent_code`，各有自己的 `version_no`
+- **WHEN** 把其中一个 `agent_code` 切换到历史版本
+- **THEN** 平台 MUST 按版本号取回快照并通过 manage profile API 写回该 `agent_code`（含 skills/tools/config）
+- **AND** 平台 MUST 只 upsert 该 `(scene_code, agent_code)` 的绑定行，同场景其他 agent 的当前版本 MUST 保持不变
 - **AND** MUST NOT 用 SDK 包导入做原地回滚（包内 `agent_id` 已存在会被 SDK 判为 skipped 不覆盖）
-- **AND** 切换 MUST 只影响该场景，其他场景不受影响
+- **AND** 切换 MUST 只影响目标场景与目标 agent，其他场景与其他 agent 不受影响
 - **AND** database 模式下 MUST 依赖 Redis 广播热更，MUST NOT 重启进程
+
+#### Scenario: 存量绑定主键升级
+
+- **GIVEN** 已部署库中的 `platform_scene_binding` 仍为单列 `scene_code` 主键
+- **WHEN** 平台仓储初始化
+- **THEN** 平台 MUST 幂等检测主键列，仅在旧结构时重建为 `(scene_code, agent_code)` 复合主键
+- **AND** MUST NOT 破坏已存在的绑定行，重建后各场景绑定按复合键继续可读写
 
 #### Scenario: 会话版本边界
 

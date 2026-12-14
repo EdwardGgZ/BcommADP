@@ -35,11 +35,14 @@ class VersionSwitchRequest(BaseModel):
 @router.get("/{scene_code}/versions")
 async def list_scene_versions(scene_code: str) -> dict[str, Any]:
     service = _version_service()
-    binding = await service.current(scene_code)
-    if binding is None:
+    bindings = await service.current(scene_code)
+    if not bindings:
         raise HTTPException(status_code=404, detail="scene not registered")
     items = await service.list_scene_versions(scene_code)
-    return {"items": items, "current": binding}
+    return {
+        "items": items,
+        "current": bindings,
+    }
 
 
 @router.post("/{scene_code}/version/switch")

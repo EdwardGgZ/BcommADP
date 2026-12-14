@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS platform_scene_binding (
     agent_code  VARCHAR(100) NOT NULL,
     version_no  VARCHAR(32)  NOT NULL DEFAULT '',
     updated_at  VARCHAR(32)  NOT NULL,
-    PRIMARY KEY (scene_code),
+    PRIMARY KEY (scene_code, agent_code),
     KEY idx_platform_binding_agent (agent_code)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -109,6 +109,41 @@ class MySqlRepository:
             for statement in _TABLES.split(";"):
                 if statement.strip():
                     await conn.execute(text(statement))
+            await self._ensure_scene_binding_pk(conn)
+
+    @staticmethod
+    async def _ensure_scene_binding_pk(conn: Any) -> None:
+        """把旧的单列主键升级为 (scene_code, agent_code)，幂等。
+
+        历史部署的 platform_scene_binding 主键只有 scene_code，一个场景
+        只能持有一个绑定；这里按实际主键列判断，仅旧结构才重建主键。
+        """
+        from sqlalchemy import text
+
+        result = await conn.execute(
+            text(
+                """
+                SELECT COLUMN_NAME
+                FROM information_schema.STATISTICS
+                WHERE TABLE_SCHEMA = DATABASE()
+                  AND TABLE_NAME = 'platform_scene_binding'
+                  AND INDEX_NAME = 'PRIMARY'
+                ORDER BY SEQ_IN_INDEX
+                """
+            )
+        )
+        columns = [row[0] for row in result]
+        if columns == ["scene_code", "agent_code"]:
+            return
+        await conn.execute(
+            text(
+                """
+                ALTER TABLE platform_scene_binding
+                    DROP PRIMARY KEY,
+                    ADD PRIMARY KEY (scene_code, agent_code)
+                """
+            )
+        )
 
     def _sql(self) -> Any:
         from sqlalchemy import text
@@ -176,7 +211,23 @@ class MySqlRepository:
         row = result.mappings().first()
         return dict(row) if row else None
 
-    async def get_binding(self, scene_code: str) -> dict[str, Any] | None:
+    async def get_binding(
+        self, scene_code: str, agent_code: str
+    ) -> dict[str, Any] | None:
+        session = await self._ensure_session()
+        result = await session.execute(
+            self._sql()(
+                """
+                SELECT * FROM platform_scene_binding
+                WHERE scene_code = :scene AND agent_code = :code
+                """
+            ),
+            {"scene": scene_code, "code": agent_code},
+        )
+        row = result.mappings().first()
+        return dict(row) if row else None
+
+    async def get_bindings(self, scene_code: str) -> list[dict[str, Any]]:
         session = await self._ensure_session()
         result = await session.execute(
             self._sql()(
@@ -184,8 +235,7 @@ class MySqlRepository:
             ),
             {"scene": scene_code},
         )
-        row = result.mappings().first()
-        return dict(row) if row else None
+        return [dict(row) for row in result.mappings()]
 
     async def bind_scene(
         self, scene_code: str, agent_code: str, version_no: str
@@ -199,7 +249,6 @@ class MySqlRepository:
                     (scene_code, agent_code, version_no, updated_at)
                 VALUES (:scene, :code, :version, :now)
                 ON DUPLICATE KEY UPDATE
-                    agent_code = VALUES(agent_code),
                     version_no = VALUES(version_no),
                     updated_at = VALUES(updated_at)
                 """

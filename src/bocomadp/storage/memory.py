@@ -22,7 +22,7 @@ class InMemoryRepository:
     def __init__(self) -> None:
         self._lock = asyncio.Lock()
         self._identities: dict[str, dict[str, Any]] = {}
-        self._bindings: dict[str, dict[str, Any]] = {}
+        self._bindings: dict[tuple[str, str], dict[str, Any]] = {}
         self._versions: dict[tuple[str, str], dict[str, Any]] = {}
 
     async def upsert_identity(
@@ -46,10 +46,20 @@ class InMemoryRepository:
             record = self._identities.get(agent_code)
             return dict(record) if record else None
 
-    async def get_binding(self, scene_code: str) -> dict[str, Any] | None:
+    async def get_binding(
+        self, scene_code: str, agent_code: str
+    ) -> dict[str, Any] | None:
         async with self._lock:
-            record = self._bindings.get(scene_code)
+            record = self._bindings.get((scene_code, agent_code))
             return dict(record) if record else None
+
+    async def get_bindings(self, scene_code: str) -> list[dict[str, Any]]:
+        async with self._lock:
+            return [
+                dict(record)
+                for (scene, _), record in self._bindings.items()
+                if scene == scene_code
+            ]
 
     async def bind_scene(
         self, scene_code: str, agent_code: str, version_no: str
@@ -61,7 +71,7 @@ class InMemoryRepository:
                 "version_no": version_no,
                 "updated_at": _utc_now().isoformat(timespec="seconds"),
             }
-            self._bindings[scene_code] = record
+            self._bindings[(scene_code, agent_code)] = record
             return dict(record)
 
     async def add_version(

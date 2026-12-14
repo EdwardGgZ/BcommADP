@@ -198,8 +198,14 @@ class AgentVersionService:
             raise AgentVersionServiceError(f"切换版本失败：{exc}") from exc
         return binding
 
-    async def current(self, scene_code: str) -> dict[str, Any] | None:
-        return await self.repository.get_binding(scene_code)
+    async def current(self, scene_code: str) -> list[dict[str, Any]]:
+        """场景当前所有 agent 的生效绑定，每个 agent 独立一条。"""
+        return await self.repository.get_bindings(scene_code)
+
+    async def binding(
+        self, scene_code: str, agent_code: str
+    ) -> dict[str, Any] | None:
+        return await self.repository.get_binding(scene_code, agent_code)
 
     async def list_versions(self, agent_code: str) -> list[dict[str, Any]]:
         return await self.repository.list_versions(agent_code)
