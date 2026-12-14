@@ -274,23 +274,28 @@ async def list_mcp_hubs() -> list[dict[str, Any]]:
 
 @router.get("/hub/skill/{hub_id}/cards")
 async def list_skill_cards(
-    hub_id: str, q: str = "", limit: int = 20
+    hub_id: str, q: str = "", page: int = 1, size: int = 20
 ) -> dict[str, Any]:
+    """分页返回技能卡片；page 从 1 开始，透传给 SDK 的 page/size。"""
+    page = max(page, 1)
     if get_backend("skill_hub") == "sdk":
         try:
-            result = await _client().list_skill_hub({"keyword": q, "limit": limit})
+            result = await _client().list_skill_hub(
+                {"keyword": q, "page": page, "size": size}
+            )
         except ManageClientError as exc:
             logger.warning("SkillHub 不可用，降级为空列表: %s", str(exc.detail)[:200])
             return {"items": [], "total": 0}
         raw_cards, total = _extract_skill_hub_cards(result)
         cards = [_skill_hub_card_view(card) for card in raw_cards]
-        return {"items": cards[:limit], "total": total}
+        return {"items": cards, "total": total}
     cards = await get_product_repository().list(
         "hub_cards", filters={"hub_id": hub_id, "card_type": "skill"}
     )
     if q:
         cards = [c for c in cards if q.lower() in str(c.get("name", "")).lower()]
-    return {"items": cards[:limit], "total": len(cards)}
+    start = (page - 1) * size
+    return {"items": cards[start : start + size], "total": len(cards)}
 
 
 @router.get("/hub/skill/{hub_id}/cards/{card_id}")
