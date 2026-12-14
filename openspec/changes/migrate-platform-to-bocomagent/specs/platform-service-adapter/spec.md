@@ -216,10 +216,10 @@
 
 #### Scenario: FAQ 与 ELLM 闭环
 
-- **GIVEN** 执行 `docker compose --profile mock up -d`
-- **WHEN** 平台容器访问 FAQ 或 ELLM
-- **THEN** mock 服务 MUST 监听 `0.0.0.0` 且可经 compose service 名访问
-- **AND** 平台配置 MUST NOT 使用 `127.0.0.1` 指向 mock 端口
+- **GIVEN** 执行 `cd deploy/mock && ./start.sh --all`（或按需指定 `MOCKS`）
+- **WHEN** 平台本地进程访问 FAQ 或 ELLM
+- **THEN** mock 服务 MUST 在本机端口可访问并可独立启停
+- **AND** 平台配置 MUST 使用 `127.0.0.1`（本地进程）或宿主机可达地址（平台在容器中时）指向 mock 端口
 
 #### Scenario: 可选 mock
 

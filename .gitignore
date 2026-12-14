@@ -117,6 +117,7 @@ celerybeat.pid
 
 # Environments
 .env
+.env.local
 .venv
 env/
 venv/
@@ -163,6 +164,9 @@ package-lock.json
 .wireit/
 .angular/
 uv.lock
+
+# 本地 mock 运行产物
+deploy/mock/logs/
 
 # JS/Node frontend (examples/web_ui)
 *.local

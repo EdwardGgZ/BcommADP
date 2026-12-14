@@ -1,35 +1,37 @@
 # 本地 Mock 服务
 
-从 `BocomAgentFramework/bocom-starter/mock` 复制的本地联调服务，仅用于开发验证，不进入默认 compose 基线。
+从 `BocomAgentFramework/bocom-starter/mock` 复制的本地联调服务，仅用于开发验证，不进入 compose 编排。
 
 ## 启动
 
-```bash
-docker compose --profile mock up -d
-```
-
-默认启用 `faq`（9400）与 `ellm`（9200）；需要 GUWP 身份链路时显式启用：
+所有 mock 均通过 `start.sh` 在本地进程启动：
 
 ```bash
-docker compose --profile mock --profile mock-guwp up -d
+cd /home/zhenggong/BocomADP/deploy/mock
+./start.sh                       # 默认 ELLM 9200 + Jiaoxin MCP 8080
+MOCKS="faq guwp" ./start.sh      # 按需追加 FAQ 9400 / GUWP 9300
+./start.sh --all                 # 全部 6 个 mock
+./start.sh stop                  # 停止
 ```
 
 服务与端口：
 
 | 服务 | 端口 | 说明 |
 | --- | --- | --- |
-| `faq` | 9400 | 知识服务 FAQ 检索，平台侧 `FAQ_API_BASE_URL` 指向 `http://faq:9400/searchKnowledgeStandard.do` |
-| `ellm` | 9200 | E-LLM 换证 + 模型调用，需真实上游可达 |
-| `guwp` | 9300 | GUWP 用户与机构查询，仅 `mock-guwp` profile |
+| `faq` | 9400 | 知识服务 FAQ 检索，平台侧 `FAQ_API_BASE_URL` 指向 `http://127.0.0.1:9400/searchKnowledgeStandard.do` |
+| `ellm` | 9200 | E-LLM 换证 + 模型调用；接外网模型时不要启动，改为配置 `ELLM_BASE_URL` |
+| `guwp` | 9300 | GUWP 用户与机构查询，身份链路验收时启动 |
+| `jiaoxin-mcp` | 8080 | 行内工具网关 mock，需同步调整 `runtime/agent_configs/tool/mcp/market_data.json` |
+| `skillhub` | 9090 | 技能包下载源 mock |
+| `memory` | 9401 | 记忆服务 mock |
 
-`SkillHub`、`JiaoXin MCP`、`Memory` 脚本已随资产复制，`start.sh` 仍可本地按需启动；容器编排只默认托管 FAQ/ELLM。
+平台本地进程访问 mock 使用 `127.0.0.1`；平台仍在容器中时用宿主机可达地址（如 `host.docker.internal`），不能直接用 `127.0.0.1`。
 
 ## 相对上游的改造
 
-- `mock_guwp_server.py`、`mock_skillhub_server.py`、`mock_faq_server.py` 的监听地址改为可通过 `MOCK_*_HOST` 环境变量配置，默认 `0.0.0.0`，解决容器内 `127.0.0.1` 指向自身的问题。
-- 平台容器内访问 mock 必须使用 compose service 名（如 `faq`、`ellm`、`guwp`），不得使用 `127.0.0.1`。
+- `start.sh` 默认将 ELLM / Jiaoxin-MCP / FAQ / Memory 绑定到 `127.0.0.1`，可分别用 `MOCK_ELLM_HOST` / `MOCK_JIAOXIN_HOST` / `MOCK_FAQ_HOST` / `MOCK_MEMORY_HOST` 覆盖；GUWP / SkillHub 通过 `MOCK_GUWP_HOST` / `MOCK_SKILLHUB_HOST` 配置。平台在容器中访问本地 mock 时，需把对应 HOST 设为 `0.0.0.0` 或宿主机可达地址，平台侧 URL 用 `host.docker.internal`。
 
 ## 边界
 
 - 这些 mock 不是 SDK 运行依赖，不得作为 `docker compose up -d --build` 四服务启动的前提。
-- 生产环境通过 `.env.{sit,uat,prd}` 切换到行内真实服务，不启用 mock profile。
+- 生产环境通过 `.env.{sit,uat,prd}` 切换到行内真实服务，不启动本地 mock。

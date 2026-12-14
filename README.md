@@ -164,17 +164,16 @@ cd /home/zhenggong/agent_platform/deploy/4001 && docker compose -f docker-compos
 
 ## 本地 Mock 服务
 
-默认四服务不启动 Mock；需要本地问答/召回闭环或身份链路时按需启用：
+默认四服务不启动 Mock；mock 服务只在本地进程启动，不纳入 compose 编排：
 
 ```bash
-# FAQ 9400 + ELLM 9200
-docker compose --profile mock up -d
-
-# 追加 GUWP 9300
-docker compose --profile mock --profile mock-guwp up -d
+cd /home/zhenggong/BocomADP/deploy/mock
+./start.sh                       # 默认 ELLM 9200 + Jiaoxin MCP 8080
+MOCK_FAQ_HOST=0.0.0.0 MOCKS="faq guwp" ./start.sh   # 容器后端需让 FAQ 监听 0.0.0.0
+./start.sh --all                 # 全部 6 个 mock
 ```
 
-平台容器内 FAQ / ELLM / GUWP 地址通过 compose 环境变量注入，使用 service 名（`faq`、`ellm`、`guwp`）而非 `127.0.0.1`。不启用 profile 时这些地址不可达，FAQ 短路按 fail-open 降级，不影响四服务启动。
+平台侧 FAQ / ELLM / GUWP 地址通过 `.env.*` 或进程环境变量注入：本地进程用 `127.0.0.1`，平台仍在容器中时用宿主机可达地址（如 `host.docker.internal`）。不启动 mock 时这些地址不可达，FAQ 短路按 fail-open 降级，不影响四服务启动。
 
 详见 `deploy/mock/README.md`。
 

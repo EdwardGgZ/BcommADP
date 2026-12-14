@@ -1,11 +1,10 @@
 # deepseek-chat 模型卡（DeepSeek 官方 API）
 #
-# 临时切换（2026-11-16）：行内 E-LLM 网关不可达，改用 DeepSeek 官方
-# OpenAI 兼容端点（ELLM_BASE_URL=https://api.deepseek.com/v1）。
-# 行内恢复后把本卡置 inactive、把 DeepSeek-V4-Flash.yaml 置回 active。
+# 备用模型卡：需要切到官方 DeepSeek Chat 时把本卡置 active，
+# 并把 DeepSeek-V4-Flash.yaml 置 inactive；端点仍由 ELLM_BASE_URL 决定。
 name: deepseek-chat
 label: DeepSeek Chat (官方)
-status: active
+status: inactive
 
 input_types:
   - text/plain

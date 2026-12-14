@@ -135,14 +135,14 @@
 
 ### D17：mock 服务按需接入
 
-- **Decision**：默认 compose 四服务不变；新增 `mock` profile 承载 FAQ 9400、ELLM 9200 与可选 GUWP 9300，通过 `docker compose --profile mock up` 启用。FAQ 与 ELLM 是本地问答/召回闭环的关键依赖，GUWP 仅身份链路验收需要；SkillHub 9090、JiaoXin MCP 8080、Memory 9401 按场景按需接入，OSS 无 mock 走本地降级。
-- **Rationale**：`.env.sit:147-152` 已开启 FAQ 并指向 9400，但 compose 四服务无该端口，链路实际不通；`.env.sit:6,9,12` 已开 `ELLM_SCENE_CODE` 但 base URL 留空。把 mock 放进 profile 既满足闭环验收，又不违反「四服务 MUST NOT 依赖六 Mock 作为启动前提」。
-- **Alternatives**：把六个 mock 全部并入默认 compose——与容器基线冲突且污染生产配置；完全不接——FAQ/召回与身份链路无法本地验收，均否决。
+- **Decision**：默认 compose 四服务不变；mock 服务不进入 compose，统一由 `deploy/mock/start.sh` 以本地进程按需启停。FAQ 9400、ELLM 9200、GUWP 9300、SkillHub 9090、JiaoXin MCP 8080、Memory 9401 可独立启用；平台侧地址通过 `.env.*` 或进程环境变量注入，OSS 无 mock 走本地降级。
+- **Rationale**：FAQ/召回与身份链路需要本地闭环，但 mock 不是 SDK 运行依赖；本地进程直连 `127.0.0.1` 即可验收，不必为联调工具额外构建镜像或占用 compose 服务名。平台仍在容器中时用 `host.docker.internal` 访问宿主机端口。
+- **Alternatives**：用 compose profile 托管 mock——需额外镜像与网络配置，且与本地进程调试、外网模型直连场景冲突；完全不接——FAQ/召回与身份链路无法本地验收，均否决。
 
-### D18：mock 跨容器网络改造
+### D18：mock 本地进程网络口径
 
-- **Decision**：复制到 `deploy/mock/` 的 mock 脚本 MUST 监听 `0.0.0.0`，平台容器内 URL MUST 使用 compose service 名而非 `127.0.0.1`；GUWP 与 SkillHub 原本硬编码 `127.0.0.1`，复制后必须改造。
-- **Rationale**：`start.sh:61` 以 `127.0.0.1` 启动，`mock_guwp_server.py:388`、`mock_skillhub_server.py:382` 写死 host；容器内 `127.0.0.1` 指向容器自身，直连不通。
+- **Decision**：mock 脚本由 `start.sh` 在本地进程启动；平台本地进程用 `127.0.0.1` 访问，平台仍在容器中时用 `host.docker.internal` 访问宿主机端口，不再使用 compose service 名。GUWP 与 SkillHub 保留 `MOCK_*_HOST` 可配置绑定。
+- **Rationale**：mock 不进 compose 后 service 名 DNS 不再存在；容器内 `127.0.0.1` 指向容器自身，必须经 host-gateway 到宿主机。
 - **Alternatives**：用 `network_mode: host` 把平台挂到宿主机网络——破坏 compose 隔离与端口映射，否决。
 
 ### D19：场景接入与原平台能力依据

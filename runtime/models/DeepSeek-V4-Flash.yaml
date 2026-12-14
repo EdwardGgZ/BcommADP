@@ -1,7 +1,7 @@
-# DeepSeek-V4-Flash 模型卡（行内 E-LLM 网关）
+# DeepSeek-V4-Flash 模型卡
 #
-# 临时切换 DeepSeek 官方 API（2026-11-16）：本卡置 inactive，
-# 行内网关恢复后置回 active、并把 deepseek-chat.yaml 置 inactive。
+# 当前本地联调：本卡 active，通过 ELLM_BASE_URL 指向的 OpenAI 兼容端点调用。
+# 切回官方 deepseek-chat 时把本卡置 inactive，并启用 deepseek-chat.yaml。
 #
 # 作用（启动时 main.py 调 EllmChatModel.set_models_dir 指向本目录后生效）：     
 #   1. context_size → 主对话上下文压缩触发点 = context_size × trigger_ratio(0.8)
@@ -11,9 +11,9 @@
 #   3. list_models → 前端模型候选列表（GET /model/）的唯一来源
 #
 # 注意：context_size 需与实际网关提供的窗口一致；调小会导致过早压缩。
-name: DeepSeek-V4-Flash
+name: deepseek-flash
 label: DeepSeek V4 Flash
-status: inactive
+status: active
 
 input_types:
   - text/plain

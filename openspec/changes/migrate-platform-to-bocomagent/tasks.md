@@ -43,7 +43,7 @@
 ## 能力覆盖补录（C 档保留项与漏项）
 
 - [x] 33 A 实现 `patch_toolkit()` 共享启动自检：先 `patch_toolkit()`，再断言 `agent_factories > 0`，失败以非零退出；标准入口 `runtime/main.py` 与自定义入口复用同一函数。验收：自检在两种入口均可触发且失败路径可验证。
-- [x] 34 A 增加 mock compose profile：复制 SDK mock 资产到 `deploy/mock/`，改造 GUWP/SkillHub 绑定为 `0.0.0.0`，新增 `faq`、`ellm`、`guwp` 三个 profile 服务与本地联调配置。验收：`docker compose --profile mock config` 通过，FAQ/ELLM 容器内可经 service 名访问。
+- [x] 34 A 本地 mock 进程接入：复制 SDK mock 资产到 `deploy/mock/`，由 `start.sh` 本地按需启停 FAQ/ELLM/GUWP/SkillHub/Jiaoxin-MCP/Memory，不纳入 compose 编排。验收：`./start.sh --all` 可独立起停，mock 不作为四服务启动前提。
 - [ ] 35 B 跨实例调用契约落地：复用 SDK `/agents/invoke`、`/agents/discovery` 与 `remote_expose.yml` 白名单，明确暴露名单审批与 `allow_hitl_bypass` 授权口径。验收：白名单为空时不可见，命中 bypass 需服务方授权与调用方声明同时成立。
 - [ ] 36 B 平台级 token 预算与用量统计：按 `agent_id` 统计、`scenario_id` 作为标签维度，提供预算护栏与查询接口。验收：一次问答的 token 消耗可按两个维度查询并触发预算告警。
 - [ ] 37 B 统一管理端审计查询：汇总 manage 操作人列与 HITL 审计表，提供查询接口。验收：可按时间、操作人、Agent 检索审计记录。

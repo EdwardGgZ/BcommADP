@@ -58,7 +58,10 @@ args_of() {
     local name="$1" port
     port="$(port_of "$name")"
     case "$name" in
-        ellm|jiaoxin-mcp|faq|memory) echo "--host 127.0.0.1 --port $port" ;;
+        ellm)        echo "--host ${MOCK_ELLM_HOST:-127.0.0.1} --port $port" ;;
+        jiaoxin-mcp) echo "--host ${MOCK_JIAOXIN_HOST:-127.0.0.1} --port $port" ;;
+        faq)         echo "--host ${MOCK_FAQ_HOST:-127.0.0.1} --port $port" ;;
+        memory)      echo "--host ${MOCK_MEMORY_HOST:-127.0.0.1} --port $port" ;;
         *)                           echo "" ;;
     esac
 }
