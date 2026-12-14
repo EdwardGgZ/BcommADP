@@ -77,10 +77,19 @@ class VersionServiceTests(TestCase):
     def _service(self) -> AgentVersionService:
         client = MagicMock()
         client.export_agents = MagicMock(
-            side_effect=lambda ids: asyncio.sleep(0, result={"agents": list(ids)})
+            side_effect=lambda ids: asyncio.sleep(
+                0,
+                result={
+                    "format_version": 1,
+                    "agents": [{"agent_code": code} for code in ids],
+                },
+            )
         )
         client.import_agents = MagicMock(
             side_effect=lambda pkg: asyncio.sleep(0, result={"results": []})
+        )
+        client.update_profile = MagicMock(
+            side_effect=lambda code, payload: asyncio.sleep(0, result={})
         )
         return AgentVersionService(client, InMemoryRepository())
 
@@ -146,3 +155,92 @@ class VersionServiceTests(TestCase):
 
         with self.assertRaises(VersionError):
             asyncio.run(scenario())
+
+    def _state_service(self) -> AgentVersionService:
+        client = MagicMock()
+        client.export_agents = MagicMock(
+            side_effect=lambda ids: asyncio.sleep(
+                0,
+                result={
+                    "format_version": 1,
+                    "agents": [{"agent_code": code} for code in ids],
+                },
+            )
+        )
+        client.import_agents = MagicMock(
+            side_effect=lambda pkg: asyncio.sleep(0, result={"results": []})
+        )
+        client.update_profile = MagicMock(
+            side_effect=lambda code, payload: asyncio.sleep(0, result={})
+        )
+        client.get_agent = MagicMock(
+            side_effect=lambda code: asyncio.sleep(
+                0,
+                result={
+                    "item": {
+                        "agentCode": code,
+                        "agentId": self.SDK_ID,
+                        "agentName": "问答",
+                    }
+                },
+            )
+        )
+        return AgentVersionService(client, InMemoryRepository())
+
+    def test_record_sdk_state_backfills_once(self) -> None:
+        async def scenario() -> tuple[dict, dict | None, list[dict], dict | None]:
+            service = self._state_service()
+            first = await service.record_sdk_state(
+                "research_qa", scene_code="s1", now=self.NOW, only_if_empty=True
+            )
+            again = await service.record_sdk_state(
+                "research_qa", scene_code="s1", now=self.NOW, only_if_empty=True
+            )
+            versions = await service.list_versions("research_qa")
+            snapshot = await service.repository.get_version(
+                "research_qa", first["version_no"]
+            )
+            return first, again, versions, snapshot
+
+        first, again, versions, snapshot = asyncio.run(scenario())
+        self.assertEqual(first["version_no"], "v20261202.1")
+        self.assertIsNone(again)
+        self.assertEqual(len(versions), 1)
+        self.assertIn("package", snapshot)
+
+    def test_record_sdk_state_appends_version_on_update(self) -> None:
+        async def scenario() -> tuple[dict, dict | None]:
+            service = self._state_service()
+            await service.register(
+                "research_qa", self.SDK_ID, "问答", scene_code="s1", now=self.NOW
+            )
+            result = await service.record_sdk_state(
+                "research_qa", scene_code="s1", now=self.NOW
+            )
+            return result, await service.repository.get_identity("research_qa")
+
+        result, identity = asyncio.run(scenario())
+        self.assertEqual(result["version_no"], "v20261202.2")
+        self.assertEqual(identity["sdk_agent_id"], self.SDK_ID)
+
+    def test_list_scene_versions_across_agents(self) -> None:
+        async def scenario() -> list[dict]:
+            service = self._state_service()
+            await service.register(
+                "agent-a", self.SDK_ID, "a", scene_code="s1", now=self.NOW
+            )
+            await service.register(
+                "agent-b", "20261202120000" + "b" * 18, "b", scene_code="s1",
+                now=self.NOW,
+            )
+            await service.register(
+                "agent-c", "20261202120000" + "c" * 18, "c", scene_code="s2",
+                now=self.NOW,
+            )
+            return await service.list_scene_versions("s1")
+
+        items = asyncio.run(scenario())
+        self.assertEqual(len(items), 2)
+        self.assertEqual(
+            {item["agent_code"] for item in items}, {"agent-a", "agent-b"}
+        )

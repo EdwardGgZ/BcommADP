@@ -12,12 +12,54 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException
 
+from ..config import PlatformSettings, SdkAdapterSettings
+from ..sdk.manage_client import ManageClient, ManageClientError
+from ..storage import new_repository
+from ..versions import AgentVersionService, AgentVersionServiceError
 from .store import get_product_repository, new_id, now_iso
 
 router = APIRouter(prefix="/api", tags=["platform-credentials"])
 
 DOMAIN = "credentials"
 BINDING = "agent_credentials"
+ELLM_CREDENTIAL_TYPE = "bocom_ellm_credential"
+
+
+def _version_service() -> AgentVersionService:
+    settings = PlatformSettings.from_env()
+    return AgentVersionService(
+        ManageClient(SdkAdapterSettings.from_env()),
+        new_repository(settings.storage_backend),
+    )
+
+
+async def resolve_agent_scene_code(agent_code: str) -> str | None:
+    """从 agent 绑定的 ELLM 凭证解析业务场景码。"""
+    repository = get_product_repository()
+    for binding in await repository.list(BINDING, filters={"agent_id": agent_code}):
+        credential = await repository.get(DOMAIN, binding["credential_id"])
+        if credential is None:
+            continue
+        data = credential.get("data") or {}
+        if data.get("type") != ELLM_CREDENTIAL_TYPE:
+            continue
+        scene_code = str(data.get("scene_code") or "").strip()
+        if scene_code:
+            return scene_code
+    return None
+
+
+async def record_first_version(agent_code: str) -> None:
+    """首次绑定 ELLM 场景码时为尚无版本的 agent 补记首版本。"""
+    scene_code = await resolve_agent_scene_code(agent_code)
+    if not scene_code:
+        return
+    try:
+        await _version_service().record_sdk_state(
+            agent_code, scene_code=scene_code, only_if_empty=True
+        )
+    except (AgentVersionServiceError, ManageClientError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 # 凭证类型 schema：前端据此动态渲染表单
 CREDENTIAL_SCHEMAS: list[dict[str, Any]] = [
@@ -163,6 +205,7 @@ async def bind_agent_credential(payload: dict[str, Any]) -> dict[str, Any]:
     if await get_product_repository().get(DOMAIN, credential_id) is None:
         raise HTTPException(status_code=404, detail="credential not found")
     await _bind(agent_id, credential_id, str(payload.get("user_id") or "admin"))
+    await record_first_version(agent_id)
     return {"success": True, "credential_id": credential_id, "agent_id": agent_id}
 
 
@@ -181,6 +224,7 @@ async def replace_agent_credential(
             await get_product_repository().delete(BINDING, binding["id"])
     if credential_id:
         await _bind(agent_id, credential_id, str(payload.get("user_id") or "admin"))
+        await record_first_version(agent_id)
     return {"success": True, "agent_id": agent_id, "credential_id": credential_id}
 
 
@@ -204,4 +248,9 @@ async def get_model_credential(credential_id: str) -> dict[str, Any]:
 async def patch_model_credential(
     credential_id: str, payload: dict[str, Any]
 ) -> dict[str, Any]:
-    return await update_credential(credential_id, payload)
+    result = await update_credential(credential_id, payload)
+    for binding in await get_product_repository().list(
+        BINDING, filters={"credential_id": credential_id}
+    ):
+        await record_first_version(binding["agent_id"])
+    return result

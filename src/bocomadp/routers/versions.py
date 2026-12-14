@@ -38,8 +38,8 @@ async def list_scene_versions(scene_code: str) -> dict[str, Any]:
     binding = await service.current(scene_code)
     if binding is None:
         raise HTTPException(status_code=404, detail="scene not registered")
-    items = await service.list_versions(binding["agent_code"])
-    return {"items": items, "current": binding.get("version_no")}
+    items = await service.list_scene_versions(scene_code)
+    return {"items": items, "current": binding}
 
 
 @router.post("/{scene_code}/version/switch")

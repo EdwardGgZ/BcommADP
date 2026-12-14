@@ -299,18 +299,27 @@
 
 #### Scenario: 版本生成与存储
 
-- **GIVEN** 一次智能体创建或配置更新
-- **WHEN** 操作完成
+- **GIVEN** 智能体首次绑定 ELLM 场景码，或已绑定场景码的智能体发生一次配置更新
+- **WHEN** 场景码首次保存或配置更新完成
 - **THEN** 平台 MUST 生成 `vYYYYMMDD.N` 版本号并存入 `platform_agent_version` 表
 - **AND** MUST 用 SDK export 归档含 skills/tools 绑定的完整快照包
 - **AND** 版本号 MUST 由平台生成，MUST NOT 接受调用方传入
 - **AND** 身份映射、版本记录与场景绑定 MUST 在同一数据库事务内提交
+- **AND** 尚未绑定 ELLM 场景码的智能体 MUST NOT 记录版本或创建场景绑定
+
+#### Scenario: 场景版本列表
+
+- **GIVEN** 一个 ELLM 场景码下绑定了多个 `agent_code`
+- **WHEN** 查询该场景的版本列表
+- **THEN** 平台 MUST 返回该场景码下所有 `agent_code` 的版本并按创建时间排序
+- **AND** MUST 返回完整绑定记录（场景码、`agent_code`、`version_no`）以标注当前生效版本
 
 #### Scenario: 场景版本切换
 
 - **GIVEN** 场景绑定到 `agent_code` 与 `version_no`
 - **WHEN** 切换到历史版本
-- **THEN** 平台 MUST 按版本号取回快照并通过 manage API 写回同一 `agent_code`
+- **THEN** 平台 MUST 按版本号取回快照并通过 manage profile API 写回同一 `agent_code`（含 skills/tools/config）
+- **AND** MUST NOT 用 SDK 包导入做原地回滚（包内 `agent_id` 已存在会被 SDK 判为 skipped 不覆盖）
 - **AND** 切换 MUST 只影响该场景，其他场景不受影响
 - **AND** database 模式下 MUST 依赖 Redis 广播热更，MUST NOT 重启进程
 

@@ -30,6 +30,7 @@ class _FakeSdkClient:
         self.created: list[dict[str, Any]] = []
         self.exports: list[list[str]] = []
         self.imports: list[dict[str, Any]] = []
+        self.profiles: list[tuple[str, dict[str, Any]]] = []
         self.duplicate_409 = False
 
     async def create_resource(self, resource: str, payload: dict[str, Any]) -> Any:
@@ -53,6 +54,10 @@ class _FakeSdkClient:
     async def import_agents(self, package: dict[str, Any]) -> Any:
         self.imports.append(package)
         return {"results": []}
+
+    async def update_profile(self, agent_code: str, payload: dict[str, Any]) -> Any:
+        self.profiles.append((agent_code, dict(payload)))
+        return {"agentCode": agent_code}
 
     async def list_agents(self, **_: Any) -> Any:
         items = [
@@ -129,8 +134,8 @@ class CoreFlowTests(TestCase):
         self.assertEqual(result["switched"]["version_no"], "v20261202.2")
         self.assertEqual(result["research"]["agent_code"], "research_qa")
         self.assertEqual(result["docs"]["agent_code"], "doc_qa")
-        self.assertEqual(len(result["client"].exports), 2)
-        self.assertEqual(len(result["client"].imports), 1)
+        self.assertEqual(len(result["client"].exports), 4)
+        self.assertEqual(len(result["client"].profiles), 1)
         self.assertEqual(result["overview"]["total_agents"], 0)
         self.assertEqual(result["overview"]["call_count"], 0)
 

@@ -6,15 +6,27 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException
 
-from ..config import SdkAdapterSettings
+from ..config import PlatformSettings, SdkAdapterSettings
+from ..ids import normalize_agent_id
+from ..products.credentials import resolve_agent_scene_code
 from ..sdk.manage_client import ManageClient, ManageClientError
 from ..services.agent_service import AgentService, AgentServiceError
+from ..storage import new_repository
+from ..versions import AgentVersionService, AgentVersionServiceError
 
 router = APIRouter(prefix="/platform/agents", tags=["platform-agents"])
 
 
 def _service() -> AgentService:
     return AgentService(ManageClient(SdkAdapterSettings.from_env()))
+
+
+def _version_service() -> AgentVersionService:
+    settings = PlatformSettings.from_env()
+    return AgentVersionService(
+        ManageClient(SdkAdapterSettings.from_env()),
+        new_repository(settings.storage_backend),
+    )
 
 
 def _as_http_error(exc: Exception) -> HTTPException:
@@ -65,6 +77,25 @@ async def update_agent(
         return await _service().update_agent(agent_id, payload)
     except (ManageClientError, AgentServiceError) as exc:
         raise _as_http_error(exc) from exc
+
+
+@router.post("/{agent_id}/version/record")
+async def record_agent_version(agent_id: str) -> dict[str, Any]:
+    """配置更新后按 ELLM 场景码记录版本；未绑定场景码时不记录。"""
+    agent_code = normalize_agent_id(agent_id)
+    scene_code = await resolve_agent_scene_code(agent_code)
+    if not scene_code:
+        return {"recorded": False, "reason": "scene_code_not_bound"}
+    try:
+        version = await _version_service().record_sdk_state(
+            agent_code, scene_code=scene_code
+        )
+    except AgentVersionServiceError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return {
+        "recorded": True,
+        "version_no": version["version_no"] if version else None,
+    }
 
 
 @router.delete("/{agent_id}")

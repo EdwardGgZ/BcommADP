@@ -120,6 +120,10 @@
 - [x] 77 A 平台统一 agent_code 身份：对外主键改为 `agent_code`，与 SDK 同名同义；SDK 32 位 `agent_id` 单独持久化到 `platform_agent_identity.sdk_agent_id`，历史 `agent_id` API 名保留兼容别名。验收：32 位内部 id 不再被误当 agent_code，身份校验覆盖两类 id 格式。
 - [x] 78 A 生产事务存储：新增 `platform_agent_identity` / `platform_scene_binding` / `platform_agent_version` 三表，身份/绑定/版本同事务提交；生产默认 MySQL（`OB_MYSQL_*`），测试用内存实现，接口统一为 `PlatformRepository`。验收：三表 DDL 幂等，场景创建与版本切换在同一事务内完成，本地无 MySQL 时单测可全绿。
 - [x] 79 A 幂等创建与身份回读：场景智能体缺省 `agent_code` 按 `<scene>_<name>` 生成，SDK 409 时回读 SDK 真实身份而非臆造。验收：并发创建复用同一 agent_code，SDK 32 位 agent_id 正确落库。
+- [x] 80 A 版本记录接入真实更新链路：场景码取智能体绑定的 ELLM 凭证 `scene_code`；首次保存场景码时补记首版本（`only_if_empty`），之后每次配置更新经平台 `POST /platform/agents/{agent_code}/version/record` 追加版本；未绑定场景码时不记录。验收：绑定场景码即产生带完整导出包的首版本，配置更新追加新版本且同日序号递增，未绑定场景码无版本与空绑定。
+- [x] 81 A 历史版本切换走 manage profile 写回：从归档包取目标 agent 条目还原为 profile 载荷，经 `PUT /api/manage/agents/{agent_code}/profile` 写回并更新绑定；不使用 SDK 包导入（同 `agent_id` 会被 skipped）。验收：切回旧版后 SDK 配置实际还原（含描述/skills/tools），其他场景不受影响，进程不重启。
+- [x] 82 B 场景版本列表聚合：同一 ELLM 场景码下所有 `agent_code` 的版本统一按创建时间返回，`current` 返回完整绑定记录。验收：同场景两个 agent 各有版本时列表显示全部，当前版本正确标注。
+- [x] 83 B 前端版本列表与切换入口：智能体编辑页「其他设置」展示当前场景码的历史版本，非当前版本提供切换按钮，切换后刷新列表与当前标记；配置更新链路自动触发版本记录。验收：编辑器打开即看到历史版本，切换后当前标记更新，浏览器控制台无报错，前端构建通过。
 
 ## 关键阻塞
 

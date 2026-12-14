@@ -8,7 +8,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from ..identity import validate_sdk_agent_id
+from ..identity import parse_sdk_identity, validate_sdk_agent_id
 from ..storage import PlatformRepository
 from .models import VersionError
 from .models import next_version
@@ -47,6 +47,8 @@ class AgentVersionService:
             await self.repository.add_version(
                 agent_code, version_no, scene_code, config, now=now
             )
+            package = await self.client.export_agents([agent_code])
+            await self.repository.attach_package(agent_code, version_no, package)
             binding = await self.repository.bind_scene(
                 scene_code, agent_code, version_no
             )
@@ -54,7 +56,7 @@ class AgentVersionService:
         except Exception as exc:
             await self.repository.rollback()
             raise AgentVersionServiceError(f"登记智能体失败：{exc}") from exc
-        return {**binding, "sdk_agent_id": sdk_agent_id}
+        return {**binding, "sdk_agent_id": sdk_agent_id, "package": package}
 
     async def record(
         self,
@@ -62,6 +64,8 @@ class AgentVersionService:
         payload: dict[str, Any],
         *,
         scene_code: str,
+        sdk_agent_id: str | None = None,
+        name: str = "",
         now: datetime | None = None,
     ) -> dict[str, Any]:
         """记录配置更新版本，并导出完整配置包。"""
@@ -70,6 +74,10 @@ class AgentVersionService:
             [str(item.get("version_no", "")) for item in versions], now=now
         )
         try:
+            if sdk_agent_id:
+                await self.repository.upsert_identity(
+                    agent_code, validate_sdk_agent_id(sdk_agent_id), name
+                )
             record = await self.repository.add_version(
                 agent_code, version_no, scene_code, payload, now=now
             )
@@ -82,10 +90,80 @@ class AgentVersionService:
             raise AgentVersionServiceError(f"记录版本失败：{exc}") from exc
         return {**record, "package": package}
 
+    async def record_sdk_state(
+        self,
+        agent_code: str,
+        *,
+        scene_code: str,
+        now: datetime | None = None,
+        only_if_empty: bool = False,
+    ) -> dict[str, Any] | None:
+        """读取 SDK 当前配置并落一个版本。
+
+        场景码由调用方从 ELLM 凭证解析。首次绑定场景码时传 only_if_empty，
+        只为尚无版本的智能体补记首版本；配置更新时按当前状态追加版本。
+        """
+        versions = await self.repository.list_versions(agent_code)
+        if only_if_empty and versions:
+            return None
+        profile = await self.client.get_agent(agent_code)
+        item = profile.get("item") if isinstance(profile, dict) else None
+        item = item if isinstance(item, dict) else profile if isinstance(profile, dict) else {}
+        code, sdk_agent_id = parse_sdk_identity(profile, agent_code)
+        if sdk_agent_id is None:
+            raise AgentVersionServiceError(
+                f"SDK 未返回合法 32 位 agent_id：{agent_code}"
+            )
+        name = str(item.get("agentName") or code)
+        if not versions:
+            return await self.register(
+                code, sdk_agent_id, name, scene_code=scene_code, now=now
+            )
+        return await self.record(
+            code,
+            dict(item),
+            scene_code=scene_code,
+            sdk_agent_id=sdk_agent_id,
+            name=name,
+            now=now,
+        )
+
+    @staticmethod
+    def _profile_from_snapshot(item: dict[str, Any]) -> dict[str, Any]:
+        """把导出包中的 agent 条目还原为 manage profile 更新载荷。"""
+        fields = (
+            "agent_name",
+            "agent_type",
+            "description",
+            "model_name",
+            "scene_code",
+            "system_prompt",
+            "status",
+            "version",
+            "is_default",
+            "sort_order",
+            "is_deleted",
+        )
+        payload = {key: item[key] for key in fields if key in item}
+        if "local_tools" in item:
+            payload["local_tools"] = item["local_tools"] or []
+        if "hitl" in item:
+            payload["hitl"] = item["hitl"]
+        if "config_json" in item:
+            payload["config"] = item["config_json"] or {}
+        if "skills" in item:
+            payload["skills"] = [
+                entry.get("skill_code") if isinstance(entry, dict) else entry
+                for entry in item["skills"] or []
+            ]
+        if "tools" in item:
+            payload["tools"] = item["tools"] or []
+        return payload
+
     async def switch(
         self, scene_code: str, agent_code: str, version_no: str
     ) -> dict[str, Any]:
-        """按场景切换版本：导入快照包 + 更新绑定。"""
+        """按场景切换版本：快照写回同一 agent_code + 更新绑定。"""
         version = await self.repository.get_version(agent_code, version_no)
         if version is None:
             raise VersionError(f"version not found: {agent_code}@{version_no}")
@@ -94,8 +172,23 @@ class AgentVersionService:
             raise AgentVersionServiceError(
                 f"版本快照缺失：{agent_code}@{version_no}"
             )
+        agents = package.get("agents")
+        snapshot = next(
+            (
+                item
+                for item in agents or []
+                if isinstance(item, dict) and item.get("agent_code") == agent_code
+            ),
+            None,
+        )
+        if snapshot is None:
+            raise AgentVersionServiceError(
+                f"版本快照未包含该 agent：{agent_code}@{version_no}"
+            )
         try:
-            await self.client.import_agents(package)
+            await self.client.update_profile(
+                agent_code, self._profile_from_snapshot(snapshot)
+            )
             binding = await self.repository.bind_scene(
                 scene_code, agent_code, version_no
             )
@@ -110,6 +203,12 @@ class AgentVersionService:
 
     async def list_versions(self, agent_code: str) -> list[dict[str, Any]]:
         return await self.repository.list_versions(agent_code)
+
+    async def list_scene_versions(self, scene_code: str) -> list[dict[str, Any]]:
+        """同一 ELLM 场景码下所有 agent 的版本，按创建时间排序。"""
+        versions = await self.repository.list_all_versions()
+        items = [item for item in versions if item.get("scene_code") == scene_code]
+        return sorted(items, key=lambda item: str(item.get("created_at", "")))
 
 
 __all__ = ["AgentVersionService", "AgentVersionServiceError"]
