@@ -74,6 +74,65 @@ def _sdk_mcp_view(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _skill_hub_card_view(item: dict[str, Any]) -> dict[str, Any]:
+    """把 SDK SkillHub 卡片转换为技能页面直接消费的契约。"""
+    code = item.get("skillCode") or item.get("slug") or item.get("name") or ""
+    versions = item.get("versions") or []
+    latest = next(
+        (version for version in versions if version.get("latest")), {}
+    )
+    return {
+        "cardId": code,
+        "skillCode": code,
+        "slug": item.get("slug") or code,
+        "name": code,
+        "displayName": item.get("displayName") or code,
+        "summary": item.get("summary") or item.get("displayDescription", ""),
+        "description": item.get("description", ""),
+        "labels": item.get("labels") or [],
+        "downloadCount": item.get("downloadCount", 0),
+        "starCount": item.get("starCount", 0),
+        "ratingAvg": item.get("ratingAvg", 0),
+        "publisherName": item.get("developerName", ""),
+        "namespace": item.get("namespaceName", ""),
+        "version": latest.get("version") or item.get("version", ""),
+        "headlineVersion": {"version": latest.get("version") or item.get("version", "")},
+        "publishedVersion": {"version": latest.get("version") or item.get("version", "")},
+    }
+
+
+def _extract_skill_hub_cards(result: Any) -> tuple[list[dict[str, Any]], int]:
+    """兼容 SDK 原生 EAGP 信封与平台列表契约。"""
+    if isinstance(result, dict):
+        body = result.get("RSP_BODY")
+        if isinstance(body, dict) and isinstance(body.get("result"), dict):
+            payload = body["result"]
+            cards = payload.get("list") or []
+            total = (payload.get("pageCond") or {}).get("total", len(cards))
+            return [c for c in cards if isinstance(c, dict)], int(total)
+        cards = result.get("items") or result.get("skills") or []
+        return [c for c in cards if isinstance(c, dict)], int(
+            result.get("total", len(cards))
+        )
+    return [], 0
+
+
+def _extract_skill_hub_content(result: Any) -> str:
+    """把 SDK 原生 EAGP 信封中的 SKILL.md 正文转成平台 markdown 字段。"""
+    if isinstance(result, dict):
+        body = result.get("RSP_BODY")
+        if isinstance(body, dict):
+            raw = body.get("result")
+            if isinstance(raw, dict):
+                raw = raw.get("content") or raw.get("skillMd") or raw.get("markdown")
+            if isinstance(raw, str):
+                return raw
+        raw = result.get("markdown") or result.get("content")
+        if isinstance(raw, str):
+            return raw
+    return ""
+
+
 def _platform_mcp_view(item: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": item.get("id"),
@@ -223,8 +282,9 @@ async def list_skill_cards(
         except ManageClientError as exc:
             logger.warning("SkillHub 不可用，降级为空列表: %s", str(exc.detail)[:200])
             return {"items": [], "total": 0}
-        cards = result.get("items") or result.get("skills") or result.get("cards") or []
-        return {"items": cards[:limit], "total": result.get("total", len(cards))}
+        raw_cards, total = _extract_skill_hub_cards(result)
+        cards = [_skill_hub_card_view(card) for card in raw_cards]
+        return {"items": cards[:limit], "total": total}
     cards = await get_product_repository().list(
         "hub_cards", filters={"hub_id": hub_id, "card_type": "skill"}
     )
@@ -237,10 +297,14 @@ async def list_skill_cards(
 async def get_skill_card(hub_id: str, card_id: str) -> dict[str, Any]:
     if get_backend("skill_hub") == "sdk":
         try:
-            return await _client().get_skill_hub_content({"skillCode": card_id})
+            result = await _client().get_skill_hub_content({"name": card_id})
+            return {
+                "skillCode": card_id,
+                "markdown": _extract_skill_hub_content(result),
+            }
         except ManageClientError as exc:
             logger.warning("SkillHub 详情不可用: %s", str(exc.detail)[:200])
-            return {"skillCode": card_id, "content": ""}
+            raise HTTPException(status_code=502, detail=exc.detail) from exc
     card = await get_product_repository().get("hub_cards", card_id)
     if card is None:
         raise HTTPException(status_code=404, detail="hub card not found")
@@ -253,12 +317,19 @@ async def install_skill_card(
 ) -> dict[str, Any]:
     if get_backend("skill_hub") == "sdk":
         try:
-            return await _client().download_skill_hub(
-                {"skillCode": card_id, "hubId": hub_id, **(payload or {})}
+            body = payload or {}
+            installed = await _client().install_skill_from_hub(
+                {
+                    "code": card_id,
+                    "skillName": body.get("name", card_id),
+                    "description": body.get("description", ""),
+                }
             )
+            item = installed.get("item") if isinstance(installed, dict) else None
+            return {"success": True, "skill": _sdk_skill_view(item or installed)}
         except ManageClientError as exc:
             logger.warning("SkillHub 安装不可用: %s", str(exc.detail)[:200])
-            return {"success": False, "message": "技能市场暂不可用"}
+            raise HTTPException(status_code=502, detail=exc.detail) from exc
     card = await get_product_repository().get("hub_cards", card_id)
     if card is None:
         raise HTTPException(status_code=404, detail="hub card not found")

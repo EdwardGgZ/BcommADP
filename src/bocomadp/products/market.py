@@ -10,6 +10,8 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException
 
+from ..config import SdkAdapterSettings
+from ..sdk.manage_client import ManageClient, ManageClientError
 from .store import get_product_repository, new_id, now_iso
 
 router = APIRouter(prefix="/api", tags=["platform-market"])
@@ -126,6 +128,22 @@ async def list_reviews(status: str | None = None) -> dict[str, Any]:
     return {"items": [_review_view(r) for r in records], "total": len(records)}
 
 
+@router.get("/agent/market/reviews/counts")
+async def review_counts() -> dict[str, Any]:
+    records = await get_product_repository().list(REVIEWS)
+    counts = {
+        "pending": 0,
+        "approved": 0,
+        "rejected": 0,
+        "all": len(records),
+    }
+    for record in records:
+        status = record.get("status")
+        if status in counts:
+            counts[status] += 1
+    return {"status_counts": counts}
+
+
 @router.get("/agent/market/reviews/{agent_id}")
 async def get_review(agent_id: str) -> dict[str, Any]:
     records = await get_product_repository().list(REVIEWS, filters={"agent_id": agent_id})
@@ -147,6 +165,13 @@ async def _decide(review_id: str, decision: str) -> dict[str, Any]:
             markets[0]["id"],
             {"status": "published" if decision == "approved" else "rejected"},
         )
+    if decision == "approved":
+        try:
+            await ManageClient(SdkAdapterSettings.from_env()).update_agent(
+                review["agent_id"], {"status": 1}
+            )
+        except ManageClientError as exc:
+            raise HTTPException(status_code=502, detail=exc.detail) from exc
     return {"success": True, "status": decision}
 
 

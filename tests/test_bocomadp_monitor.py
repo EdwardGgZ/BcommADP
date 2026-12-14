@@ -3,12 +3,45 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
+from datetime import date
+from typing import Any
 from unittest import TestCase
 
 from bocomadp.api import envelope
 from bocomadp.services.monitor_service import MonitorService
-from bocomadp.storage import InMemoryRepository
+
+
+class FakeSdkClient:
+    def __init__(self) -> None:
+        self.agents = [
+            {"agentCode": "active", "status": 1},
+            {"agentCode": "draft", "status": 0},
+        ]
+        self.sessions = [
+            {
+                "id": "s1",
+                "userId": "u1",
+                "agentCode": "active",
+                "createdAt": "2026-12-02T10:00:00",
+            }
+        ]
+        self.messages = {
+            "s1": [
+                {"role": "user", "content": "你好"},
+                {"role": "assistant", "content": "你好"},
+            ]
+        }
+
+    async def list_agents(self, **_: Any) -> dict[str, Any]:
+        return {"items": self.agents, "total": len(self.agents)}
+
+    async def list_sdk_sessions(self, **_: Any) -> list[dict[str, Any]]:
+        return self.sessions
+
+    async def list_session_messages(
+        self, session_id: str, **_: Any
+    ) -> list[dict[str, Any]]:
+        return self.messages.get(session_id, [])
 
 
 class EnvelopeTests(TestCase):
@@ -20,39 +53,36 @@ class EnvelopeTests(TestCase):
 
 
 class MonitorServiceTests(TestCase):
-    def test_overview_kpi_keys(self):
+    def test_overview_kpi_contract(self):
         async def scenario() -> dict:
-            repository = InMemoryRepository()
-            await repository.add_version(
-                "agent-1",
-                "v20261202.1",
-                "deep_research",
-                {},
-                now=datetime(2026, 12, 2),
-            )
-            return await MonitorService(repository).overview(
-                now=datetime(2026, 12, 2)
+            return await MonitorService(FakeSdkClient()).overview(
+                start=date(2026, 12, 1),
+                end=date(2026, 12, 3),
             )
 
         data = asyncio.run(scenario())
-        for key in (
-            "totalReports",
-            "todayReports",
-            "monthReports",
-            "avgDurationSec",
-            "avgTokens",
-            "monthlyActiveUsers",
-            "dailyActiveUsers",
-        ):
-            self.assertIn(key, data)
-        self.assertEqual(data["todayReports"], 1)
+        self.assertEqual(data["total_agents"], 2)
+        self.assertEqual(data["published_agents"], 1)
+        self.assertEqual(data["unpublished_agents"], 1)
+        self.assertEqual(data["active_agents"], 1)
+        self.assertEqual(data["active_users"], 1)
+        self.assertEqual(data["call_count"], 1)
 
-    def test_trend_points(self):
+    def test_trend_fields(self):
         async def scenario() -> dict:
-            return await MonitorService(InMemoryRepository()).trend(
-                days=3, now=datetime(2026, 12, 2)
+            return await MonitorService(FakeSdkClient()).trend(
+                start=date(2026, 12, 1),
+                end=date(2026, 12, 3),
             )
 
         data = asyncio.run(scenario())
-        self.assertEqual(len(data["points"]), 3)
-        self.assertEqual(data["points"][-1]["date"], "2026-12-02")
+        self.assertEqual(len(data["days"]), 3)
+        self.assertEqual(data["days"][-1], {
+            "date": "2026-12-03",
+            "session_count": 0,
+            "active_users": 0,
+            "user_turns": 0,
+            "model_calls": 0,
+        })
+        self.assertEqual(data["days"][1]["user_turns"], 1)
+        self.assertEqual(data["days"][1]["model_calls"], 1)

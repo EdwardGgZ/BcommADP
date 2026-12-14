@@ -44,6 +44,8 @@ CONTENT_PATH = "/EAGP.EAGP-AGENT.V-1.0/bocomParseSkillPackageContent.do"
 # 登录端点（skill/hub_auth.py LOGIN_SUFFIX）：SkillTokenProvider 启动期换
 # skill-token 用。此前缺此路由 → 404 → 启动日志 SkillHubAuthError（降级）。
 LOGIN_PATH = "/api/auth/login"
+# SDK 会把 base_url 中的 AGENT 前缀替换为登录服务前缀后再拼 LOGIN_SUFFIX。
+LOGIN_PATH_SDK = "/EAGP.EAGP-BOCOMSKILL.V-1.0/api/auth/login"
 
 app = FastAPI(title="JiaoXin SkillHub Mock", docs_url="/mock/docs")
 
@@ -76,6 +78,7 @@ def _rsp_head(success: str = "1") -> dict:
 
 
 @app.post(LOGIN_PATH)
+@app.post(LOGIN_PATH_SDK)
 async def login(request: Request) -> JSONResponse:
     """换发 skill-token（契约：skill/hub_auth.py ``SkillTokenProvider._login``）。
 
@@ -106,14 +109,18 @@ _ERROR_HEAD = {
     "TRACE_NO": "MOCK-TRACE",
     "TRACE_ID": "MOCK-TRACE-ID",
     "PROCESS_STATUS_CODE": "E",
-    "BIZ_TRACE_NO": None,
-}
+        "BIZ_TRACE_NO": None,
+    }
+
+
+def _has_token(request: Request) -> bool:
+    return "skill-token" in request.headers or "guwp-token" in request.headers
 
 
 @app.post(LIST_PATH)
 async def list_skills(request: Request) -> JSONResponse:
     """分页查询技能：过滤 + 排序 + 分页，返回 RSP_BODY.result 原样结构。"""
-    if "guwp-token" not in request.headers:
+    if not _has_token(request):
         return JSONResponse(
             status_code=401,
             content={"RSP_HEAD": _rsp_head("0"), "RSP_BODY": None},
@@ -268,8 +275,8 @@ async def list_skills(request: Request) -> JSONResponse:
 @app.post(DOWNLOAD_PATH)
 async def download_skill(request: Request) -> Response:
     """按技能名返回 zip 归档（内存生成，内含 <name>/SKILL.md）。"""
-    if "guwp-token" not in request.headers:
-        return Response(status_code=401, content="missing guwp-token")
+    if not _has_token(request):
+        return Response(status_code=401, content="missing skill-token")
 
     form = await request.form()
     envelope = _parse_req_message(form)
@@ -316,7 +323,7 @@ async def skill_content(request: Request) -> JSONResponse:
 
     请求形态与 list/download 一致：表单字段 REQ_MESSAGE 承载 JSON 信封。
     """
-    if "guwp-token" not in request.headers:
+    if not _has_token(request):
         return JSONResponse(
             status_code=401,
             content={"RSP_HEAD": _ERROR_HEAD, "RSP_BODY": None},

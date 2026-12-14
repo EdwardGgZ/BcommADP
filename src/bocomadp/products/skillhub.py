@@ -30,7 +30,12 @@ async def list_skill_labels() -> dict[str, Any]:
     labels: set[str] = set()
     for record in records:
         labels.update((record.get("payload") or {}).get("labels") or [])
-    return {"items": [{"name": label} for label in sorted(labels)]}
+    return {
+        "items": [
+            {"slug": label, "name": label, "displayName": label}
+            for label in sorted(labels)
+        ]
+    }
 
 
 @router.put("/workspace/skill/star/{skill_id}")

@@ -54,6 +54,21 @@ class _FakeSdkClient:
         self.imports.append(package)
         return {"results": []}
 
+    async def list_agents(self, **_: Any) -> Any:
+        items = [
+            {"agentCode": payload["agent_code"], "status": 0}
+            for payload in self.created
+        ]
+        return {"items": items, "total": len(items)}
+
+    async def list_sdk_sessions(self, **_: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def list_session_messages(
+        self, session_id: str, **_: Any
+    ) -> list[dict[str, Any]]:
+        return []
+
 
 class CoreFlowTests(TestCase):
     def _scenario(self) -> dict[str, Any]:
@@ -88,7 +103,7 @@ class CoreFlowTests(TestCase):
             )
 
             # 5. 监控 KPI
-            overview = await MonitorService(repository).overview(now=NOW)
+            overview = await MonitorService(client).overview(now=NOW)
 
             return {
                 "binding": binding,
@@ -116,8 +131,8 @@ class CoreFlowTests(TestCase):
         self.assertEqual(result["docs"]["agent_code"], "doc_qa")
         self.assertEqual(len(result["client"].exports), 2)
         self.assertEqual(len(result["client"].imports), 1)
-        self.assertEqual(result["overview"]["totalReports"], 4)
-        self.assertEqual(result["overview"]["dailyActiveUsers"], 2)
+        self.assertEqual(result["overview"]["total_agents"], 0)
+        self.assertEqual(result["overview"]["call_count"], 0)
 
 
 class DuplicateFlowTests(TestCase):

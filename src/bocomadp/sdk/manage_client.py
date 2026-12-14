@@ -315,6 +315,28 @@ class ManageClient:
     async def download_skill_hub(self, payload: dict[str, Any]) -> Any:
         return await self.sdk_request("POST", "/skill/jiaoxin/download", payload=payload)
 
+    async def install_skill_from_hub(self, payload: dict[str, Any]) -> Any:
+        """把技能市场卡片安装为 SDK skill_config（database 模式生效）。"""
+        return await self._request(
+            "POST", f"{self.settings.manage_prefix}/skills/from-hub", payload=payload
+        )
+
+    async def list_sdk_sessions(
+        self, *, limit: int = 1000, offset: int = 0
+    ) -> Any:
+        """列出 SDK 原生会话，用于平台运营报表。"""
+        return await self.sdk_request(
+            "GET", "/sessions", params={"limit": limit, "offset": offset}
+        )
+
+    async def list_session_messages(
+        self, session_id: str, *, limit: int = 1000
+    ) -> Any:
+        """读取 SDK 原生会话消息，用于平台运营报表。"""
+        return await self.sdk_request(
+            "GET", f"/sessions/{session_id}/messages", params={"limit": limit}
+        )
+
     async def list_session_outputs(self, session_id: str) -> Any:
         """SDK workspace 产物列表。"""
         return await self.sdk_request("GET", f"/sessions/{session_id}/outputs")

@@ -2,26 +2,45 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 from fastapi import APIRouter, Query
 
 from ..api import envelope
-from ..config import PlatformSettings
+from ..config import SdkAdapterSettings
+from ..sdk.manage_client import ManageClient
 from ..services.monitor_service import MonitorService
-from ..storage import new_repository
 
 router = APIRouter(prefix="/platform/monitor", tags=["platform-monitor"])
 
 
 def _service() -> MonitorService:
-    settings = PlatformSettings.from_env()
-    return MonitorService(new_repository(settings.storage_backend))
+    return MonitorService(ManageClient(SdkAdapterSettings.from_env()))
 
 
 @router.get("/overview")
-async def overview() -> dict:
-    return envelope(await _service().overview())
+async def overview(
+    start: date | None = Query(default=None),
+    end: date | None = Query(default=None),
+    agent_id: str | None = Query(default=None),
+    days: int = Query(default=30, ge=1, le=365),
+) -> dict:
+    return envelope(
+        await _service().overview(
+            start=start, end=end, agent_id=agent_id, days=days
+        )
+    )
 
 
 @router.get("/trend")
-async def trend(days: int = Query(default=30, ge=1, le=365)) -> dict:
-    return envelope(await _service().trend(days=days))
+async def trend(
+    start: date | None = Query(default=None),
+    end: date | None = Query(default=None),
+    agent_id: str | None = Query(default=None),
+    days: int = Query(default=30, ge=1, le=365),
+) -> dict:
+    return envelope(
+        await _service().trend(
+            start=start, end=end, agent_id=agent_id, days=days
+        )
+    )
