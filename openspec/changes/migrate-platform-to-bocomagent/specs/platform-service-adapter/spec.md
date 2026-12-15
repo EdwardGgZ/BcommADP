@@ -24,7 +24,7 @@
 
 ### Requirement: 智能体标识映射
 
-平台对外 MUST 统一使用 `agent_code`，与 SDK `agent_code` 同名同义且创建后不可变；SDK 自生成的 32 位 `agent_id` 平台 MUST 单独持久化，仅用于导入导出身份判定，MUST NOT 作为平台对外身份。历史 API 名 `agent_id` 作为兼容别名，语义等同 `agent_code`。
+平台对外 MUST 统一使用 `agent_code`，与 SDK `agent_code` 同名同义且创建后不可变；SDK 自生成的 32 位标识 MUST 以 `sdk_agent_id` 单独持久化，仅用于导入导出身份判定，MUST NOT 作为平台对外身份。平台 MUST NOT 再提供 `agent_id` 兼容别名。
 
 #### Scenario: 标识转换
 
@@ -33,9 +33,28 @@
 - **THEN** 适配层 MUST 原样透传为 SDK `agent_code`
 - **AND** 返回给调用方的字段 MUST 使用 `agent_code`
 
+#### Scenario: 标识生成
+
+- **GIVEN** 调用方创建或复制智能体且未显式指定 `agent_code`
+- **WHEN** 平台受理请求
+- **THEN** 平台 MUST 按 `<scene_code>_<slug(name)>` 生成 `agent_code`
+- **AND** 名称为中文等无 ASCII 段时 MUST 退回 `<scene_code>_<随机后缀>`，保证编码合法可读
+- **AND** 未绑定场景的智能体 MUST 使用 `public` 前缀
+- **AND** 前端 MUST NOT 生成 `agent_code`，标识生成 MUST 只发生在平台侧
+- **AND** 生成值冲突（SDK 409）时 MUST 重新生成并重试，MUST NOT 直接失败
+
+#### Scenario: 显式标识校验
+
+- **GIVEN** 调用方创建或复制智能体时显式传入 `agent_code`
+- **WHEN** 平台受理请求
+- **THEN** 平台 MUST 先按标识契约校验格式，非法时返回 400
+- **AND** 该值 MUST 原样使用，MUST NOT 被改写或重新生成
+- **AND** 标识已被占用时创建/复制 MUST 返回 409，并在响应中带出冲突标识
+- **AND** 平台 MUST 提供 `GET /platform/agents/availability?agent_code=` 供前端预检，返回格式校验结果与是否已被占用
+
 #### Scenario: SDK 内部标识隔离
 
-- **GIVEN** SDK 创建响应含 32 位 `agent_id`
+- **GIVEN** SDK 创建响应含 32 位 `agent_code`
 - **WHEN** 平台登记场景智能体
 - **THEN** 该值 MUST 写入 `platform_agent_identity.sdk_agent_id`
 - **AND** 平台 MUST NOT 将其作为 `agent_code` 或返回给调用方作为业务主键
@@ -75,7 +94,7 @@
 
 #### Scenario: 开放访问语义兼容
 
-- **GIVEN** 本期不按用户/场景做 `agent_id` 可见性白名单
+- **GIVEN** 本期不按用户/场景做 `agent_code` 可见性白名单
 - **WHEN** 已通过身份校验的用户访问不同 Agent
 - **THEN** 平台 MUST 保留原平台开放访问语义
 - **AND** GUWP 身份 MUST 仅用于审计与用量统计
@@ -137,14 +156,14 @@
 
 ### Requirement: 可观测与开关治理
 
-迁移后的服务 MUST 保持 trace_id 日志贯通与指标采集，并按 `agent_id` + `scenario_id` 维度统计用量。
+迁移后的服务 MUST 保持 trace_id 日志贯通与指标采集，并按 `agent_code` + `scenario_id` 维度统计用量。
 
 #### Scenario: 链路追踪
 
 - **GIVEN** 一次完整问答包含模型调用与工具调用
 - **WHEN** 查询日志与指标
 - **THEN** 模型与工具 span MUST 串联在同一 trace_id 下
-- **AND** token 预算 MUST 按 `agent_id` 统计，`scenario_id` MUST 作为标签维度
+- **AND** token 预算 MUST 按 `agent_code` 统计，`scenario_id` MUST 作为标签维度
 
 #### Scenario: 发布窗口区分
 
@@ -193,7 +212,7 @@
 
 - **GIVEN** 一次问答产生 token 消耗
 - **WHEN** 查询用量
-- **THEN** MUST 按 `agent_id` 统计并按 `scenario_id` 打标签
+- **THEN** MUST 按 `agent_code` 统计并按 `scenario_id` 打标签
 - **AND** 超出预算时 MUST 触发告警或护栏
 
 #### Scenario: 统一审计查询
@@ -236,7 +255,7 @@
 
 - **GIVEN** 深度研究等场景前端需要调用智能体
 - **WHEN** 发起会话或任务
-- **THEN** 前端 MUST 使用平台固定的 `agent_id`
+- **THEN** 前端 MUST 使用平台固定的 `agent_code`
 - **AND** 平台 MUST 映射为 SDK `agent_code`，Agent 的 systemPrompt/skills/tools/memory MUST 保持由 SDK 配置真源管理
 
 #### Scenario: 事件协议映射
@@ -299,19 +318,28 @@
 
 #### Scenario: 版本生成与存储
 
-- **GIVEN** 智能体首次绑定 ELLM 场景码，或已绑定场景码的智能体发生一次配置更新
-- **WHEN** 场景码首次保存或配置更新完成
+- **GIVEN** 智能体创建时归公开作用域或目标场景，或已有归属的智能体发生一次配置更新
+- **WHEN** 智能体创建或配置更新完成
 - **THEN** 平台 MUST 生成 `vYYYYMMDD.N` 版本号并存入 `platform_agent_version` 表
 - **AND** MUST 用 SDK export 归档含 skills/tools 绑定的完整快照包
 - **AND** 版本号 MUST 由平台生成，MUST NOT 接受调用方传入
 - **AND** 身份映射、版本记录与场景绑定 MUST 在同一数据库事务内提交
-- **AND** 尚未绑定 ELLM 场景码的智能体 MUST NOT 记录版本或创建场景绑定
+- **AND** 未绑定 ELLM 场景码的智能体 MUST 归入公开作用域 `public` 并照常记录版本与绑定
+
+#### Scenario: 公开作用域版本可被任意场景绑定
+
+- **GIVEN** 某智能体未绑定 ELLM 凭证，其版本记录归属公开作用域 `public`
+- **WHEN** 任意业务场景把该智能体的某个版本切换为生效版本
+- **THEN** 平台 MUST 只新增该 `(scene_code, agent_code)` 绑定行，版本记录本身 MUST 保持 `public` 归属
+- **AND** 该场景的版本列表 MUST 同时返回自身场景与公开作用域的版本
+- **AND** 公开作用域版本 MUST NOT 被复制成新的版本线，切换后仍可被其他场景绑定
 
 #### Scenario: 场景版本列表
 
 - **GIVEN** 一个 ELLM 场景码下绑定了多个 `agent_code`，每个 agent 各自持有多个版本与一条当前绑定
 - **WHEN** 查询该场景的版本列表
-- **THEN** 平台 MUST 返回该场景码下所有 `agent_code` 的版本并按创建时间排序
+- **THEN** 平台 MUST 返回该场景码下所有 `agent_code` 的版本与公开作用域版本，并按创建时间排序
+- **AND** 每条版本 MUST 带 `agent_code@version_no` 组合标识
 - **AND** MUST 返回全部绑定记录集合（每条含场景码、`agent_code`、`version_no`），供前端按 `agent_code` 分别标注当前生效版本
 - **AND** MUST NOT 只返回单条绑定，也 MUST NOT 让一个 agent 的当前版本代表整个场景
 
@@ -321,16 +349,16 @@
 - **WHEN** 把其中一个 `agent_code` 切换到历史版本
 - **THEN** 平台 MUST 按版本号取回快照并通过 manage profile API 写回该 `agent_code`（含 skills/tools/config）
 - **AND** 平台 MUST 只 upsert 该 `(scene_code, agent_code)` 的绑定行，同场景其他 agent 的当前版本 MUST 保持不变
-- **AND** MUST NOT 用 SDK 包导入做原地回滚（包内 `agent_id` 已存在会被 SDK 判为 skipped 不覆盖）
+- **AND** MUST NOT 用 SDK 包导入做原地回滚（包内 `sdk_agent_id` 已存在会被 SDK 判为 skipped 不覆盖）
 - **AND** 切换 MUST 只影响目标场景与目标 agent，其他场景与其他 agent 不受影响
 - **AND** database 模式下 MUST 依赖 Redis 广播热更，MUST NOT 重启进程
 
-#### Scenario: 存量绑定主键升级
+#### Scenario: 表结构初始化
 
-- **GIVEN** 已部署库中的 `platform_scene_binding` 仍为单列 `scene_code` 主键
+- **GIVEN** 开发阶段平台元数据表可清空重建
 - **WHEN** 平台仓储初始化
-- **THEN** 平台 MUST 幂等检测主键列，仅在旧结构时重建为 `(scene_code, agent_code)` 复合主键
-- **AND** MUST NOT 破坏已存在的绑定行，重建后各场景绑定按复合键继续可读写
+- **THEN** 平台 MUST 按 DDL 幂等建表（`CREATE TABLE IF NOT EXISTS`），表结构以 DDL 为唯一真源
+- **AND** MUST NOT 在初始化流程中做列重命名或主键重建等运行期 ALTER 迁移
 
 #### Scenario: 会话版本边界
 

@@ -123,15 +123,15 @@
 
 - **GIVEN** 一个业务场景以业务 `scene_code` 注册
 - **WHEN** 场景申请专用智能体
-- **THEN** 平台 MUST 调用 SDK `POST /api/manage/agents` 创建智能体并持久化「业务场景码 → 固定 `agent_id`」绑定
+- **THEN** 平台 MUST 调用 SDK `POST /api/manage/agents` 创建智能体并持久化「统一场景码 → 固定 `agent_code`」绑定
 - **AND** 重复申请 MUST 幂等，不得产生重复智能体
 - **AND** 该能力 MUST 标注为平台新增，MUST NOT 声称原平台已有
 
 #### Scenario: 两类场景码隔离
 
-- **GIVEN** 业务场景码与 ELLM 场景码同名概念
+- **GIVEN** 统一场景码与 ELLM 场景码同名概念
 - **WHEN** 配置场景与模型凭证
-- **THEN** 业务场景码 MUST 用于场景标识与智能体绑定
+- **THEN** 统一场景码 MUST 用于场景标识与智能体绑定
 - **AND** ELLM 场景码 MUST 仅用于向 `createSceneApiKey.do` 申请 API key
 - **AND** 多场景 MAY 映射同一 ELLM 场景码，MUST NOT 因此建立错误的场景绑定
 
@@ -148,5 +148,5 @@
 - **GIVEN** 平台对外身份与 SDK 生成标识同时存在
 - **WHEN** 创建场景智能体或调用 SDK manage API
 - **THEN** 平台对外身份 MUST 使用与 SDK 同名的 `agent_code`，由平台生成且创建后不可变
-- **AND** SDK 后端生成的 32 位 `agent_id` MUST 仅持久化用于导入导出身份判定，MUST NOT 暴露为平台对外身份
-- **AND** SDK 返回 409 时 MUST 回读 SDK 真实 `agent_code` 与 `agent_id`，MUST NOT 臆造内部 id 作为业务键
+- **AND** SDK 后端生成的 32 位 `agent_code` MUST 仅持久化用于导入导出身份判定，MUST NOT 暴露为平台对外身份
+- **AND** SDK 返回 409 时 MUST 回读 SDK 真实 `agent_code` 与 `agent_code`，MUST NOT 臆造内部 id 作为业务键

@@ -84,7 +84,7 @@
 
 #### Scenario: 显式调用
 
-- **GIVEN** 场景前端在请求中显式传平台 `agent_id`
+- **GIVEN** 场景前端在请求中显式传平台 `agent_code`
 - **WHEN** 请求进入 SDK
 - **THEN** 网关适配层 MUST 转成 SDK 请求体 `agent`，值为对应的 `agent_code`
 - **AND** `agent` 字段 MUST 跳过意图识别
@@ -165,7 +165,7 @@
 
 - **GIVEN** 深度研究场景接入平台
 - **WHEN** 前端发起问答或任务
-- **THEN** 前端 MUST 只传平台固定 `agent_id`
+- **THEN** 前端 MUST 只传平台固定 `agent_code`
 - **AND** Agent 的 systemPrompt / skills / tools / memory MUST 由 `agents.yml`、`skills.yml` 等 SDK 配置真源管理
 
 #### Scenario: 场景业务配置归属

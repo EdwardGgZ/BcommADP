@@ -14,10 +14,10 @@
 - [x] 05 A 增加 `docker-compose.yml`：MySQL 8.4.6、Redis 7.4、platform、console 四个服务，配置健康检查和数据卷。验收：`docker compose config` 通过。
 - [x] 06 A 冻结 SDK 依赖与本地存储配置：`config/sdk-requirements.txt`、`config/local-storage.env`。验收：版本固定为 `bocomagent==1.3.1`、`agentscope==2.0.11`，库名固定为 `bocomagent`。
 - [x] 07 C 建立平台集成单测骨架：标识映射、manage 客户端、Agent 服务、Skill/Tool 绑定、配置挂载、迁移、编排映射。验收：21 个单测通过。
-- [x] 08 B 实现 `ManageClient` 与 `AgentService`：Agent 列表、创建、读取、更新、删除、复制；平台 `agent_id` 映射 SDK `agent_code`。验收：单测覆盖 CRUD、复制与字段映射。
+- [x] 08 B 实现 `ManageClient` 与 `AgentService`：Agent 列表、创建、读取、更新、删除、复制；平台 `agent_code` 映射 SDK `agent_code`。验收：单测覆盖 CRUD、复制与字段映射。
 - [x] 09 B 实现 `SkillService` / `ToolService`：技能与 MCP 工具列表、绑定、解绑、查询已绑定。验收：单测覆盖绑定路径与请求体。
 - [x] 10 C 恢复原架构通用控制台前端到 `web/`，增加前端容器与 nginx `/api` 代理，支持 SSE 长连接。验收：compose 中包含 `console` 服务，访问 `http://localhost:3000`。
-- [x] 11 全体 完成平台关键口径确认：Agent 模板/复制/市场/专用工厂必要；对外 `agent_id` 映射 SDK `agent_code`；两端都有管理端；管理端 UI 大致保留原架构；管理端不走 GUWP。验收：`docs/03-迁移开发待讨论事项.md` 已无待定项。
+- [x] 11 全体 完成平台关键口径确认：Agent 模板/复制/市场/专用工厂必要；对外 `agent_code` 映射 SDK `agent_code`；两端都有管理端；管理端 UI 大致保留原架构；管理端不走 GUWP。验收：`docs/03-迁移开发待讨论事项.md` 已无待定项。
 - [ ] 12 B 控制台旧 API 全量兼容层：将旧 `/agent/*`、`/chat/*`、`/sessions/*` 以及 `/schedule/*`、`/credential/*`、`/knowledge_bases/*`、`/hub/*`、`/files/*`、`/workspace/*`、`/model/*` 逐项标注「适配 / 放弃 / 由 SDK 原生路由承接」，再实现需适配项。验收：控制台 Agent 列表、新建、编辑、复制、删除可操作，其余页面有明确处置结论。
 - [ ] 13 A 管理端独立鉴权落地：内网网关 + 独立运营账号 token，对应 `X-Admin-Token`；不接 GUWP。验收：无 token 访问 `/api/manage/*` 被拒绝。
 - [ ] 14 B Agent 模板、市场、专用工厂产品化：业务侧自建表 + manage CRUD；工厂工具用普通 Agent + `@tool` 实现；Agent 复制基于 SDK `/agents/export`、`/agents/import` 封装产品化语义。验收：模板列表、从模板创建、发布审批、对话式创建、复制可演示。
@@ -29,7 +29,7 @@
 - [ ] 20 C RAG / FAQ / 召回恢复：`mock_faq` 短路、`ENTITY_RECALL_PROVIDER` 类路径插件与 `custom_recall` 目录资产恢复、命中率与延迟基线；区分外部 FAQ 地址 / 本地短路 / 不可用降级三种模式。验收：召回场景满足迁移前基线。
 - [ ] 21 A 工作区、记忆与权限端到端验证：Agent 级 memory 开关、local tools 恒可用、MCP/企业工具走 `tool_permission`，含总开关启用与关闭回滚；确认 workspace 隔离策略取值与 PER_AGENT 共享边界。验收：跨用户不可见，权限拒绝与放行行为正确。
 - [x] 22 C 前端 nginx 代理 `/api` 到平台容器，配置 SSE 长连接头与超时。验收：`web/nginx.conf` 与 compose 已落地，`docker compose config` 通过。
-- [ ] 23 B 场景前端调用契约落地：建会话显式传 `agent_id`，发消息与流订阅按 SDK `/api/sessions/{id}/messages` + `/stream`；对 `custom_params` 请求级透传做出做/不做决策。验收：全链路问答、中断、续跑可用，决策已记录。
+- [ ] 23 B 场景前端调用契约落地：建会话显式传 `agent_code`，发消息与流订阅按 SDK `/api/sessions/{id}/messages` + `/stream`；对 `custom_params` 请求级透传做出做/不做决策。验收：全链路问答、中断、续跑可用，决策已记录。
 - [ ] 24 B AG-UI 事件、HITL confirm、错误码映射对外兼容，含 HITL 策略文件真源、超时与 on-timeout 结论、pending 存储配置。验收：文本、工具、确认卡片、错误四类事件展示正确。
 - [ ] 25 A GUWP 身份接入业务 API：唯一身份源，旧身份头禁止；`/auth/me` 与用户字段映射。验收：无凭证 401，微应用 SDK 缺失时 HTTP 直连可降级。
 - [ ] 26 C 控制台与场景前端端到端联调：控制台通过 compose 访问平台，场景前端按自己的 API 消费方接入。验收：两端可完成建会话、发消息、读 SSE。
@@ -45,7 +45,7 @@
 - [x] 33 A 实现 `patch_toolkit()` 共享启动自检：先 `patch_toolkit()`，再断言 `agent_factories > 0`，失败以非零退出；标准入口 `runtime/main.py` 与自定义入口复用同一函数。验收：自检在两种入口均可触发且失败路径可验证。
 - [x] 34 A 本地 mock 进程接入：复制 SDK mock 资产到 `deploy/mock/`，由 `start.sh` 本地按需启停 FAQ/ELLM/GUWP/SkillHub/Jiaoxin-MCP/Memory，不纳入 compose 编排。验收：`./start.sh --all` 可独立起停，mock 不作为四服务启动前提。
 - [ ] 35 B 跨实例调用契约落地：复用 SDK `/agents/invoke`、`/agents/discovery` 与 `remote_expose.yml` 白名单，明确暴露名单审批与 `allow_hitl_bypass` 授权口径。验收：白名单为空时不可见，命中 bypass 需服务方授权与调用方声明同时成立。
-- [ ] 36 B 平台级 token 预算与用量统计：按 `agent_id` 统计、`scenario_id` 作为标签维度，提供预算护栏与查询接口。验收：一次问答的 token 消耗可按两个维度查询并触发预算告警。
+- [ ] 36 B 平台级 token 预算与用量统计：按 `agent_code` 统计、`scenario_id` 作为标签维度，提供预算护栏与查询接口。验收：一次问答的 token 消耗可按两个维度查询并触发预算告警。
 - [ ] 37 B 统一管理端审计查询：汇总 manage 操作人列与 HITL 审计表，提供查询接口。验收：可按时间、操作人、Agent 检索审计记录。
 - [ ] 38 B 定时调度 schedule 平台侧自建：业务侧表 + 管理端 CRUD + 执行器，与 SDK webhook 回调区分。验收：可创建、启停、查看一次定时任务的运行记录。
 - [ ] 39 B 知识库管理与文档召回闭环：在任务 20 的 FAQ/召回基线上补 `/knowledge_bases/*` 管理契约与 `/documents/by-url` 图片 URL 上传端点。验收：知识库列表、文档上传、召回可演示。
@@ -61,7 +61,7 @@
 
 > 框架层 MUST NOT 含任何具体场景的路径、事件名、状态字段或业务枚举。深度研究仅作为第一个场景实现示例，其契约写在场景实现层。
 
-- [x] 47 A 建立 `src/bocomadp/scenarios/` 通用框架：registry（按 `scene_code` 注册/发现/挂载）、contracts（场景适配器协议：固定 `agent_id`、事件映射、任务状态机、APIRouter）、identity（GUWP → 场景用户字段映射）。验收：框架不含 `research`/`plan`/`step` 等场景词，可注册两个以上假场景并按前缀挂载。
+- [x] 47 A 建立 `src/bocomadp/scenarios/` 通用框架：registry（按 `scene_code` 注册/发现/挂载）、contracts（场景适配器协议：固定 `agent_code`、事件映射、任务状态机、APIRouter）、identity（GUWP → 场景用户字段映射）。验收：框架不含 `research`/`plan`/`step` 等场景词，可注册两个以上假场景并按前缀挂载。
 - [ ] 48 A 实现通用事件映射机制 `event_map.py`：以配置化映射表把 SDK AG-UI 事件转换为场景声明的事件类型，保留 `id:` 与 `Last-Event-ID` 重放；映射规则由场景提供，框架不内置事件名。验收：换一份场景映射表即可产出另一套事件，无需改框架代码。
 - [ ] 49 A 实现通用任务状态机抽象 `task_state.py`：提供建任务/确认/执行/追问/取消/重试的状态接口与存储协议，具体状态字段由场景声明。验收：两个场景可用不同状态字段复用同一抽象，`routers/` 与 `services/` 不含场景业务。
 
@@ -73,18 +73,18 @@
 
 > 以下为已落地的过渡实现：A 档透传与 C 档骨架都暂放场景仓库，待任务 69–72 演进后按档归属调整。按原平台能力证据分「看齐原平台」与「场景新增」两类。
 
-- [x] 50 B 场景后端骨架：在 `/home/zhenggong/Bocomm_DeepResearch/backend/` 建立独立 FastAPI 服务，声明 `scene_code=deep_research`、从平台申请并持有固定 `agent_id`、实现事件映射表与任务状态字段；前端只传固定 `agent_id`，Agent 的 systemPrompt/skills/tools/memory 保持在 SDK 配置真源。验收：场景后端可独立启动与部署，平台框架层无深度研究专用代码。
+- [x] 50 B 场景后端骨架：在 `/home/zhenggong/Bocomm_DeepResearch/backend/` 建立独立 FastAPI 服务，声明 `scene_code=deep_research`、从平台申请并持有固定 `agent_code`、实现事件映射表与任务状态字段；前端只传固定 `agent_code`，Agent 的 systemPrompt/skills/tools/memory 保持在 SDK 配置真源。验收：场景后端可独立启动与部署，平台框架层无深度研究专用代码。
 - [x] 51 B 深度研究事件映射表：在场景后端声明 AG-UI → `plan`/`step`/`section`/`progress`/`done`/`error`/`ping` 的映射，复用任务 48 的通用机制；不开放场景自定义事件为平台协议。验收：两类事件可按序对应，重放可用，映射表在场景后端内。
 - [x] 52 B 深度研究任务状态机：在场景后端实现「建任务 → 确认计划 → 执行 → 追问 → 取消/重试」，映射 `/api/v1/research/tasks/*`，复用任务 49 的抽象；完整状态机属场景新增。验收：P0 主链路可走通，状态与前端契约一致。
 - [ ] 53 B 运营报表看板（看齐原平台）：迁移 `bocomadp/routers/agent_report.py` 的 `/overview`、`/daily` 与 `agent_report_service.py` 的 KPI/趋势/用户统计口径，对外提供 `/api/v1/monitor/*`。验收：KPI 字段与趋势口径对齐原平台 `agent_report_service.py:279-290,394-401`。
-- [ ] 54 B 用量与会话统计（看齐原平台）：迁移 `bocomadp/routers/session_usage.py` 的 token 用量、会话分页、用户使用过的智能体清单；与任务 36 的 `agent_id + scenario_id` 预算维度合并。验收：可按用户/Agent 查询用量并关联预算告警。
+- [ ] 54 B 用量与会话统计（看齐原平台）：迁移 `bocomadp/routers/session_usage.py` 的 token 用量、会话分页、用户使用过的智能体清单；与任务 36 的 `agent_code + scenario_id` 预算维度合并。验收：可按用户/Agent 查询用量并关联预算告警。
 - [ ] 55 B 知识库与文档引用（看齐原平台）：在任务 39 基础上对齐原平台 `/knowledge_bases` 管理、`agent_cross_search_config`、`agent_cross_search_refs` 与前端 `/api/v1/library/*`。验收：知识库列表、文档上传、跨知识搜索配置与引用可演示。
 - [ ] 56 B 文档上传解析（看齐原平台）：迁移 `bocomadp/uploads/file_conversion.py` 的 PDF/Word/PPT/Excel/HTML → Markdown 能力，复用于 `/api/v1/files` 与报告附件。验收：多格式文档可解析为 Markdown；不实现成果模板实体。
 - [ ] 57 B 产物打包下载（看齐原平台）：迁移 `bocomadp/routers/oss_download.py` 的产出文件打包与签名 URL 能力，承接前端 `/api/v1/exports/{id}`。验收：工作区产物可打包下载；异步导出任务模型属场景新增，单独标注。
 - [ ] 58 B 审批人角色管理（看齐原平台）：迁移 `bocomadp/role_store.py` 与 `routers/market.py` 的单一 reviewer 角色白名单 CRUD 与 `/my-role`。验收：审批人增删查可用；通用管理员权限配置无原平台依据，不纳入本期。
 - [ ] 59 B 用户身份映射：前端 README 约定 `Bearer <token>`/Cookie、响应 `{code,message,data}`，平台以 GUWP 为唯一身份源；复用任务 47 的 identity 能力，把 SDK `/auth/me` 的 `{userId,loginName,skillUserId}` 映射为前端 `{id,name,account,permissions[]}`。验收：无凭证 401，字段映射一致；禁止回退旧身份头，映射逻辑在场景层。
 - [ ] 60 C 场景新增业务实体：报告管理（列表/正文/版本/导出/分享/归档）、成果模板、数据源启停、通知公告、用户偏好后端、通用管理员权限配置——原平台均无对应后端，按场景需要逐项决定自建或放弃，不得标注为「看齐原平台」。验收：每项有明确结论；若自建则拆出独立任务并含表结构与接口契约。
-- [ ] 61 B 场景端到端验收：深度研究前端通过 compose 访问平台，用固定 `agent_id` 完成建任务、读映射后 SSE、确认计划、取消/重试、知识库引用与监控看板查看；再注册第二个最小场景验证框架层不改动。验收：前端演示数据层被真实接口替换，`src/data.js` 不再作为业务数据来源，新增场景无需改框架。
+- [ ] 61 B 场景端到端验收：深度研究前端通过 compose 访问平台，用固定 `agent_code` 完成建任务、读映射后 SSE、确认计划、取消/重试、知识库引用与监控看板查看；再注册第二个最小场景验证框架层不改动。验收：前端演示数据层被真实接口替换，`src/data.js` 不再作为业务数据来源，新增场景无需改框架。
 
 ## deer-flow 研究引擎参考（`/home/zhenggong/deer-flow`）
 
@@ -98,8 +98,8 @@
 
 ## 场景智能体 ID 申请（平台新增，非看齐原平台）
 
-- [x] 67 B 按业务场景申请并绑定智能体 ID：场景注册时声明业务 `scene_code`，平台调用 SDK `POST /api/manage/agents` 创建专用智能体（后端生成 `agent_id`），持久化「场景 → 固定 `agent_id`」绑定；重复申请幂等。依据 D24：原平台无此机制，属平台新增。验收：场景注册可申请并固定 `agent_id`，重复申请不产生重复智能体，Agent 配置真源仍在 SDK。
-- [x] 68 B 两类 scene_code 语义隔离：业务场景码（场景标识与绑定）与 ELLM 场景码（申请 API key）分开配置，场景注册使用业务场景码并映射独立 ELLM 场景码。验收：配置与文档明确区分；可支持多场景共用同一 ELLM 场景码，不误建绑定关系。
+- [x] 67 B 按业务场景申请并绑定智能体 ID：场景注册时声明业务 `scene_code`，平台调用 SDK `POST /api/manage/agents` 创建专用智能体（后端生成 `agent_code`），持久化「场景 → 固定 `agent_code`」绑定；重复申请幂等。依据 D24：原平台无此机制，属平台新增。验收：场景注册可申请并固定 `agent_code`，重复申请不产生重复智能体，Agent 配置真源仍在 SDK。
+- [x] 68 B 两类 scene_code 语义隔离：统一场景码（场景标识与绑定）与 ELLM 场景码（申请 API key）分开配置，场景注册使用统一场景码并映射独立 ELLM 场景码。验收：配置与文档明确区分；可支持多场景共用同一 ELLM 场景码，不误建绑定关系。
 
 ## 网关与场景插件演进（D25）
 
@@ -110,23 +110,27 @@
 
 ## 智能体版本与配置组织（D26）
 
-- [x] 73 A 建立平台侧 `agent_version` 版本表：字段 `agent_id / version_no / payload_json / published / created_at / scene_code`，版本号按 `vYYYYMMDD.N` 由平台生成（同日同 agent 递增、跨日重置），禁止调用方传入。验收：创建/更新自动生成版本，同日多次更新序号递增，跨日从 1 起，唯一约束生效。
+- [x] 73 A 建立平台侧 `agent_version` 版本表：字段 `agent_code / version_no / payload_json / published / created_at / scene_code`，版本号按 `vYYYYMMDD.N` 由平台生成（同日同 agent 递增、跨日重置），禁止调用方传入。验收：创建/更新自动生成版本，同日多次更新序号递增，跨日从 1 起，唯一约束生效。
 - [x] 74 A 版本快照归档：每次创建/更新用 SDK `POST /api/manage/agents/export` 导出含 skills/tools 绑定的完整包，按版本号归档；SDK `agent_config.version` 顺带写入版本号但不作真源。验收：任一历史版本可还原完整配置，导出包与版本表记录一一对应。
 - [x] 75 B 场景版本绑定与切换：在场景注册表增加 `version_no`，按 `(scene_code, agent_code) → version_no` 找到目标快照，通过 manage profile API 写回归档载荷；database 模式依赖 Redis 广播热更，不重启进程。验收：切换到历史版本后目标 agent 使用旧配置，同场景其他 agent 与其他场景不受影响，无需重启。细化见任务 84–86。
 - [x] 76 B 单套配置组织与命名约定：所有场景 Agent 共用 `BAGENT_CONFIG_DIR/agents.yml`，按 `<scene>_<name>` 前缀规避同名覆盖；明确禁止用 `agent_code` 后缀承载版本。验收：两个场景的 Agent 在同一 `agents.yml` 中共存不冲突，`remote_expose` 白名单不含版本后缀产生的冗余 Agent。
 
 ## 身份模型与生产存储（D27）
 
-- [x] 77 A 平台统一 agent_code 身份：对外主键改为 `agent_code`，与 SDK 同名同义；SDK 32 位 `agent_id` 单独持久化到 `platform_agent_identity.sdk_agent_id`，历史 `agent_id` API 名保留兼容别名。验收：32 位内部 id 不再被误当 agent_code，身份校验覆盖两类 id 格式。
+- [x] 77 A 平台统一 agent_code 身份：对外主键改为 `agent_code`，与 SDK 同名同义；SDK 32 位标识 `sdk_agent_id` 单独持久化到 `platform_agent_identity.sdk_agent_id`，平台取消 `agent_id` 兼容别名。验收：32 位内部标识不再被误当 agent_code，平台 API 仅返回 agent_code。
 - [x] 78 A 生产事务存储：新增 `platform_agent_identity` / `platform_scene_binding` / `platform_agent_version` 三表，身份/绑定/版本同事务提交；生产默认 MySQL（`OB_MYSQL_*`），测试用内存实现，接口统一为 `PlatformRepository`。验收：三表 DDL 幂等，场景创建与版本切换在同一事务内完成，本地无 MySQL 时单测可全绿。
-- [x] 79 A 幂等创建与身份回读：场景智能体缺省 `agent_code` 按 `<scene>_<name>` 生成，SDK 409 时回读 SDK 真实身份而非臆造。验收：并发创建复用同一 agent_code，SDK 32 位 agent_id 正确落库。
-- [x] 80 A 版本记录接入真实更新链路：场景码取智能体绑定的 ELLM 凭证 `scene_code`；首次保存场景码时补记首版本（`only_if_empty`），之后每次配置更新经平台 `POST /platform/agents/{agent_code}/version/record` 追加版本；未绑定场景码时不记录。验收：绑定场景码即产生带完整导出包的首版本，配置更新追加新版本且同日序号递增，未绑定场景码无版本与空绑定。
-- [x] 81 A 历史版本切换走 manage profile 写回：从归档包取目标 agent 条目还原为 profile 载荷，经 `PUT /api/manage/agents/{agent_code}/profile` 写回并更新绑定；不使用 SDK 包导入（同 `agent_id` 会被 skipped）。验收：切回旧版后 SDK 配置实际还原（含描述/skills/tools），其他场景不受影响，进程不重启。
+- [x] 79 A 幂等创建与身份回读：场景智能体缺省 `agent_code` 按 `<scene>_<name>` 生成，SDK 409 时回读 SDK 真实身份而非臆造。验收：并发创建复用同一 agent_code，SDK 32 位 agent_code 正确落库。
+- [x] 80 A 版本记录接入真实更新链路：场景码取智能体绑定的 ELLM 凭证 `scene_code`；创建即记首版本（`only_if_empty` 供存量兜底），之后每次配置更新经平台 `POST /platform/agents/{agent_code}/version/record` 追加版本；未绑定凭证时归公开作用域 `public` 并照常记录。验收：创建即产生带完整导出包的首版本，配置更新追加新版本且同日序号递增，公开 agent 版本归属 `public`。
+- [x] 81 A 历史版本切换走 manage profile 写回：从归档包取目标 agent 条目还原为 profile 载荷，经 `PUT /api/manage/agents/{agent_code}/profile` 写回并更新绑定；不使用 SDK 包导入（同 `agent_code` 会被 skipped）。验收：切回旧版后 SDK 配置实际还原（含描述/skills/tools），其他场景不受影响，进程不重启。
 - [x] 82 B 场景版本列表聚合：同一 ELLM 场景码下所有 `agent_code` 的版本统一按创建时间返回，`current` 返回完整绑定记录。验收：同场景两个 agent 各有版本时列表显示全部，当前版本正确标注。
 - [x] 83 B 前端版本列表与切换入口：智能体编辑页「其他设置」展示当前场景码的历史版本，非当前版本提供切换按钮，切换后刷新列表与当前标记；配置更新链路自动触发版本记录。验收：编辑器打开即看到历史版本，切换后当前标记更新，浏览器控制台无报错，前端构建通过。
-- [x] 84 A 场景绑定复合主键与存量迁移：`platform_scene_binding` 主键由 `scene_code` 改为 `(scene_code, agent_code)`，一场景允许多 agent 各自一条绑定；仓储初始化幂等检测旧主键并重建，不丢已有绑定；内存/MySQL 仓储与 `PlatformRepository` 契约同步。验收：存量单列主键库启动后升级为复合主键，旧绑定行保留，同场景两 agent 各有独立绑定。
+- [x] 84 A 场景绑定复合主键：`platform_scene_binding` 主键为 `(scene_code, agent_code)`，一场景允许多 agent 各自一条绑定；表结构以 DDL 为唯一真源，初始化只做幂等建表、不做列重命名与主键重建等运行期迁移；内存/MySQL 仓储与 `PlatformRepository` 契约同步。验收：同场景两 agent 各有独立绑定，初始化流程无 ALTER 迁移。
 - [x] 85 A 按 agent 独立切换与幂等申请：场景版本切换只 upsert 目标 `(scene_code, agent_code)` 绑定行，不影响同场景其他 agent；场景申请幂等判定改为按 `(scene_code, agent_code)` 而非「场景已有任意绑定」；版本列表 `current` 返回绑定集合。验收：切换一个 agent 的版本后同场景其他 agent 当前版本不变，场景可继续申请第二个 agent 不被误判已存在。
 - [x] 86 B 前端按 agent 标注当前版本：版本列表「使用中」标记与切换 loading 均按 `agent_code` 独立计算，同场景多个 agent 各有自己的当前版本，不互相覆盖。验收：同场景两 agent 分别处于不同版本时各自显示「使用中」，切换其一不影响另一标记，前端构建通过且浏览器无报错。
+- [x] 87 A 公开 agent 作用域：未绑定 ELLM 凭证的智能体归入保留场景码 `public`，创建与更新照常记录版本；任意场景可绑定其版本，切换只新增目标场景绑定行、不改写版本归属。验收：无场景 agent 创建即有 `public` 版本，切到业务场景后该场景版本列表同时含自身与公开版本，原版本仍可被其他场景绑定。
+- [x] 89 A agent_code 生成入口唯一：新增 `POST /platform/agents` 与 `POST /platform/agents/{source}/copy`，未显式给码时由平台按 `<scene>_<slug>` 生成（无 ASCII 名称退回随机后缀），前端不再生成 UUID；生成冲突按 SDK 409 重试。验收：ASCII 名称生成 `<scene>_<name>`，中文名称生成 `<scene>_<随机后缀>`，复制同样生成，显式传入的 code 原样使用。
+- [x] 88 B 版本组合标识 `agent_code@version_no`：版本列表统一返回 `version_display`，前端「其他设置」按组合标识展示版本。验收：版本列表显示 `agent_code@version_no`，存储主键仍为 `(agent_code, version_no)`，浏览器无报错。
+- [x] 90 A 选填 `agent_code` 与唯一性校验：创建/复制弹窗新增「智能体标识（选填）」，前端按平台正则先行校验并调 `GET /platform/agents/availability` 做占用检查，接口异常时放行；后端创建/复制显式给码时先做格式校验（非法 400），SDK 判定重复时返回 409 并带冲突标识。验收：重复标识在弹窗内提示「该智能体标识已被占用，请更换」，留空创建由平台生成 code 并跳转编辑器，显式重复创建返回 409。
 
 ## 关键阻塞
 
@@ -135,7 +139,7 @@
 - 27：真实 whl 未放入 `wheels/` 或未配置私有源前，容器镜像构建不可验收。
 - 32：所有验收项完成后才能归档。
 - 47–49：场景适配框架未落地前，不得在框架层写深度研究的路由、事件或状态字段。
-- 50/51/61：场景前端未固定 `agent_id`、事件映射未落地、第二场景未验证前，深度研究无法验收为可复用接入。
+- 50/51/61：场景前端未固定 `agent_code`、事件映射未落地、第二场景未验证前，深度研究无法验收为可复用接入。
 - 60：报告/模板/数据源/通知等原平台无依据，未完成逐项取舍前不得视为「看齐原平台」。
 - 69–72：D25 网关与插件演进完成前，场景后端作为过渡兼容层保留，不得提前下线导致场景语义丢失。
 

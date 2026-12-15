@@ -129,7 +129,7 @@
 
 #### Scenario: 场景接入验收
 
-- **GIVEN** 深度研究前端以固定 `agent_id` 接入，业务数据来自平台接口而非 `src/data.js`
+- **GIVEN** 深度研究前端以固定 `agent_code` 接入，业务数据来自平台接口而非 `src/data.js`
 - **WHEN** 执行场景端到端验收
 - **THEN** 建任务、事件流映射、确认计划、取消/重试、知识库引用与监控看板 MUST 可用
 - **AND** AG-UI 与场景事件的映射表 MUST 可复核，`Last-Event-ID` 重放 MUST 有效
@@ -167,9 +167,9 @@
 
 - **GIVEN** 任务 73–76、80–83 的版本与配置组织能力
 - **WHEN** 执行归档前检查
-- **THEN** 首次绑定 ELLM 场景码与每次配置更新 MUST 生成 `vYYYYMMDD.N` 版本与完整快照，未绑定场景码时不生成
+- **THEN** 创建与每次配置更新 MUST 生成 `vYYYYMMDD.N` 版本与完整快照；未绑定 ELLM 场景码时归公开作用域并照常生成
 - **AND** 一个场景码 MUST 能列出其下多个 `agent_code` 的版本，每个 agent 各自标注当前版本且独立切换，切换一个 agent MUST NOT 影响同场景其他 agent
 - **AND** 存量单列主键的 `platform_scene_binding` MUST 能幂等升级为 `(scene_code, agent_code)` 复合主键而不丢已有绑定
 - **AND** 多场景 MUST 在单套配置中无同名冲突，无版本后缀冗余 Agent
-- **AND** 平台对外身份 MUST 为 `agent_code`，SDK 32 位 `agent_id` MUST 仅落身份表且不暴露为业务键
+- **AND** 平台对外身份 MUST 为 `agent_code`，SDK 32 位标识 `sdk_agent_id` MUST 仅落身份表且不暴露为业务键
 - **AND** 身份/绑定/版本三表 MUST 在同一 MySQL 事务提交，生产后端为 `BOCOMADP_STORAGE_BACKEND=mysql`
