@@ -22,7 +22,6 @@ _CAPABILITIES: dict[str, tuple[str, tuple[str, ...]]] = {
     "workspace": ("sdk", ("sdk", "platform")),
     "skill_hub": ("sdk", ("sdk", "platform")),
     "mcp_hub": ("platform", ("platform",)),
-    "memory": ("sdk", ("sdk", "platform")),
     "knowledge": ("platform", ("platform",)),
     "schedule": ("platform", ("platform",)),
     "credential": ("platform", ("platform",)),

@@ -90,6 +90,13 @@ async def bind_scene(agent_code: str, scene_code: str, *, user_id: str = "admin"
     await _bind(agent_code, credential_id, user_id)
 
 
+async def unbind_scene(agent_code: str) -> None:
+    """清空 agent 的 ELLM 场景绑定（场景码改为无归属时）。"""
+    repository = get_product_repository()
+    for binding in await repository.list(BINDING, filters={"agent_code": agent_code}):
+        await repository.delete(BINDING, binding["id"])
+
+
 async def record_first_version(agent_code: str) -> None:
     """为尚无版本的 agent 补记首版本（存量兜底；新建路径在创建时已记）。"""
     scene_code = await resolve_agent_scene_code(agent_code)

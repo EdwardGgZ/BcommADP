@@ -13,20 +13,20 @@ from __future__ import annotations
 from functools import lru_cache
 
 from ...sdk.ports import (
+    AgentConfigPort,
     AgentDirectoryPort,
     BootstrapPort,
     HitlStatusPort,
-    MemoryPolicyPort,
     RuntimeConfigPort,
     RuntimeToolsPort,
     UserOrgPort,
 )
 
 __all__ = [
+    "get_agent_config_policy",
     "get_agent_directory",
     "get_bootstrap",
     "get_hitl_status",
-    "get_memory_policy",
     "get_runtime_config",
     "get_runtime_tools",
     "get_user_org",
@@ -41,10 +41,10 @@ def get_agent_directory() -> AgentDirectoryPort:
 
 
 @lru_cache(maxsize=1)
-def get_memory_policy() -> MemoryPolicyPort:
-    from .memory import BocomAgentMemoryPolicy
+def get_agent_config_policy() -> AgentConfigPort:
+    from .config import BocomAgentConfigPolicy
 
-    return BocomAgentMemoryPolicy()
+    return BocomAgentConfigPolicy()
 
 
 @lru_cache(maxsize=1)

@@ -32,7 +32,6 @@ TABLES: dict[str, str] = {
     "schedules": "platform_schedules",
     "hub_cards": "platform_hub_cards",
     "operation_logs": "platform_operation_logs",
-    "agent_configs": "platform_agent_configs",
     "agent_credentials": "platform_agent_credentials",
     "users": "platform_users",
     "roles": "platform_roles",
@@ -44,7 +43,6 @@ TABLES: dict[str, str] = {
     "concurrency_limits": "platform_concurrency_limits",
     "usage_records": "platform_usage_records",
     "uploads": "platform_uploads",
-    "hub_favorites": "platform_hub_favorites",
 }
 
 # 各表实际列（与 deploy/mysql/init/002-platform-products.sql 保持一致）。
@@ -61,10 +59,6 @@ _COLUMNS: dict[str, tuple[str, ...]] = {
     "schedules": ("id", "user_id", "agent_code", "created_at", "updated_at", "payload"),
     "hub_cards": ("id", "hub_id", "card_type", "created_at", "updated_at", "payload"),
     "operation_logs": ("id", "user_id", "agent_code", "action", "created_at", "payload"),
-    "agent_configs": (
-        "id", "user_id", "agent_code", "config_type",
-        "created_at", "updated_at", "payload",
-    ),
     "agent_credentials": (
         "id", "user_id", "agent_code", "credential_id", "created_at", "payload",
     ),
@@ -78,7 +72,6 @@ _COLUMNS: dict[str, tuple[str, ...]] = {
     "concurrency_limits": ("id", "user_id", "agent_code", "created_at", "updated_at", "payload"),
     "usage_records": ("id", "user_id", "agent_code", "created_at", "updated_at", "payload"),
     "uploads": ("id", "user_id", "created_at", "updated_at", "payload"),
-    "hub_favorites": ("id", "user_id", "created_at", "updated_at", "payload"),
 }
 
 
@@ -361,13 +354,6 @@ CREATE TABLE IF NOT EXISTS platform_operation_logs (
     action VARCHAR(100) NOT NULL, created_at DATETIME(6) NOT NULL,
     payload JSON NOT NULL, PRIMARY KEY (id), KEY ix_pol_created (created_at)
 );
-CREATE TABLE IF NOT EXISTS platform_agent_configs (
-    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
-    agent_code VARCHAR(255) NOT NULL, config_type VARCHAR(64) NOT NULL,
-    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL,
-    PRIMARY KEY (id), UNIQUE KEY uq_pac_agent_type (agent_code, config_type)
-);
 CREATE TABLE IF NOT EXISTS platform_agent_credentials (
     id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
     agent_code VARCHAR(255) NOT NULL, credential_id VARCHAR(255) NOT NULL,
@@ -428,11 +414,6 @@ CREATE TABLE IF NOT EXISTS platform_uploads (
     id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
     created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
     payload JSON NOT NULL, PRIMARY KEY (id)
-);
-CREATE TABLE IF NOT EXISTS platform_hub_favorites (
-    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
-    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id), UNIQUE KEY uq_phf_user (user_id)
 );
 """
 

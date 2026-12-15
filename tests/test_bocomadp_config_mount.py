@@ -34,7 +34,10 @@ class TestConfigMount(unittest.TestCase):
                     "skills": ["skill-a"],
                     "mcp_tools": ["mcp-a"],
                     "local_tools": ["lookup_customer"],
-                    "memory": {"injection_enabled": True},
+                    "config_json": {
+                        "memory": {"injection_enabled": True, "extraction_enabled": False},
+                        "knowledge": {"enabled": True, "space_codes": ["SP1"]},
+                    },
                 }
             ],
             [{"name": "skill-a", "skill_dir": "skill-a"}],
@@ -47,7 +50,14 @@ class TestConfigMount(unittest.TestCase):
         self.assertEqual(agent["skills"], ["skill-a"])
         self.assertEqual(agent["mcp_tools"], ["mcp-a"])
         self.assertEqual(agent["custom_tools"], ["lookup_customer"])
-        self.assertEqual(agent["memory"], {"injection_enabled": True})
+        self.assertEqual(
+            agent["memory"],
+            {"injection_enabled": True, "extraction_enabled": False},
+        )
+        self.assertEqual(
+            agent["knowledge"], {"enabled": True, "space_codes": ["SP1"]}
+        )
+        self.assertNotIn("config_json", agent)
         self.assertEqual(plan.skills[0]["name"], "skill-a")
 
     def test_render_agents_uses_sdk_envelope(self) -> None:

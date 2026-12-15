@@ -13,6 +13,7 @@ from ..ids import normalize_agent_code
 from ..products.credentials import (
     bind_scene,
     resolve_agent_scene_code,
+    unbind_scene,
 )
 from ..products.identity import current_user
 from ..products.market import attach_publish_state, delete_agent_with_review
@@ -25,6 +26,8 @@ from ..scenarios import (
 )
 from ..sdk.manage_client import ManageClient, ManageClientError
 from ..services.agent_service import AgentService, AgentServiceError
+from ..services.skill_service import SkillService
+from ..services.tool_service import ToolService
 from ..storage import new_repository
 from ..versions import AgentVersionService, AgentVersionServiceError
 
@@ -41,6 +44,14 @@ def _orchestration_service() -> OrchestrationService:
     return OrchestrationService(ManageClient(SdkAdapterSettings.from_env()))
 
 
+def _skill_service() -> SkillService:
+    return SkillService(ManageClient(SdkAdapterSettings.from_env()))
+
+
+def _tool_service() -> ToolService:
+    return ToolService(ManageClient(SdkAdapterSettings.from_env()))
+
+
 def _version_service() -> AgentVersionService:
     settings = PlatformSettings.from_env()
     return AgentVersionService(
@@ -54,6 +65,8 @@ def _as_http_error(exc: Exception) -> HTTPException:
         return HTTPException(status_code=502, detail=exc.detail)
     if isinstance(exc, AgentServiceError):
         return HTTPException(status_code=400, detail=str(exc))
+    if isinstance(exc, AgentVersionServiceError):
+        return HTTPException(status_code=502, detail=str(exc))
     raise exc
 
 
@@ -81,6 +94,14 @@ def _sdk_payload(payload: dict[str, Any], scene_code: str) -> dict[str, Any]:
     body = dict(payload)
     body["scene_code"] = "" if scene_code == UNSCOPED_SCENE else scene_code
     return body
+
+
+async def _copy_scene_code(body: dict[str, Any], source_code: str) -> str:
+    """复制默认继承来源场景；显式 scene_code 优先。"""
+    if "scene_code" in body:
+        return _scene_code(body)
+    source = await _service().get_agent(source_code)
+    return _scene_code({"scene_code": source.get("scene_code")})
 
 
 @router.get("")
@@ -132,6 +153,82 @@ async def get_agent(agent_code: str) -> dict[str, Any]:
         raise _as_http_error(exc) from exc
     await attach_publish_state([result])
     return result
+
+
+@router.get("/{agent_code}/profile")
+async def get_agent_profile(agent_code: str) -> dict[str, Any]:
+    """读取 SDK profile：基础配置 + 四块配置 + 技能/工具绑定。"""
+    try:
+        return await _service().get_profile(agent_code)
+    except (ManageClientError, AgentServiceError) as exc:
+        raise _as_http_error(exc) from exc
+
+
+@router.put("/{agent_code}/profile")
+async def update_agent_profile(
+    agent_code: str, payload: dict[str, Any]
+) -> dict[str, Any]:
+    """按 SDK profile 语义写配置块、技能或工具绑定。"""
+    try:
+        return await _service().update_profile(agent_code, payload)
+    except (ManageClientError, AgentServiceError) as exc:
+        raise _as_http_error(exc) from exc
+
+
+@router.get("/{agent_code}/skills")
+async def list_agent_skills(agent_code: str) -> dict[str, Any]:
+    profile = await _service().get_profile(agent_code)
+    items = profile["skills"]
+    return {"items": items, "total": len(items)}
+
+
+@router.post("/{agent_code}/skills", status_code=201)
+async def bind_agent_skill(agent_code: str, payload: dict[str, Any]) -> dict[str, Any]:
+    skill_code = str(payload.get("skill_code") or "").strip()
+    if not skill_code:
+        raise HTTPException(status_code=400, detail="skill_code is required")
+    try:
+        await _skill_service().bind(
+            agent_code, skill_code, payload.get("skill_name")
+        )
+    except ManageClientError as exc:
+        raise _as_http_error(exc) from exc
+    return {"agent_code": _agent_code(agent_code), "skill_code": skill_code}
+
+
+@router.delete("/{agent_code}/skills/{skill_code}", status_code=204)
+async def unbind_agent_skill(agent_code: str, skill_code: str) -> None:
+    try:
+        await _skill_service().unbind(agent_code, skill_code)
+    except ManageClientError as exc:
+        raise _as_http_error(exc) from exc
+
+
+@router.get("/{agent_code}/tools")
+async def list_agent_tools(agent_code: str) -> dict[str, Any]:
+    profile = await _service().get_profile(agent_code)
+    items = profile["tools"]
+    return {"items": items, "total": len(items)}
+
+
+@router.post("/{agent_code}/tools", status_code=201)
+async def bind_agent_tool(agent_code: str, payload: dict[str, Any]) -> dict[str, Any]:
+    tool_code = str(payload.get("tool_code") or "").strip()
+    if not tool_code:
+        raise HTTPException(status_code=400, detail="tool_code is required")
+    try:
+        await _tool_service().bind(agent_code, tool_code, tool_filter=payload.get("tool_filter"))
+    except ManageClientError as exc:
+        raise _as_http_error(exc) from exc
+    return {"agent_code": _agent_code(agent_code), "tool_code": tool_code}
+
+
+@router.delete("/{agent_code}/tools/{tool_code}", status_code=204)
+async def unbind_agent_tool(agent_code: str, tool_code: str) -> None:
+    try:
+        await _tool_service().unbind(agent_code, tool_code)
+    except ManageClientError as exc:
+        raise _as_http_error(exc) from exc
 
 
 @router.get("/{agent_code}/scene")
@@ -231,9 +328,23 @@ async def _create_agent(
 async def update_agent(
     agent_code: str, payload: dict[str, Any]
 ) -> dict[str, Any]:
+    agent_code = _agent_code(agent_code)
+    body = dict(payload)
+    scene_code = _scene_code(body) if "scene_code" in body else None
+    if scene_code is not None:
+        body = _sdk_payload(body, scene_code)
     try:
-        return await _service().update_agent(agent_code, payload)
-    except (ManageClientError, AgentServiceError) as exc:
+        result = await _service().update_agent(agent_code, body)
+        if scene_code is not None:
+            if scene_code == UNSCOPED_SCENE:
+                await unbind_scene(agent_code)
+            else:
+                await bind_scene(agent_code, scene_code)
+            await _version_service().record_sdk_state(
+                agent_code, scene_code=scene_code
+            )
+        return result
+    except (ManageClientError, AgentServiceError, AgentVersionServiceError) as exc:
         raise _as_http_error(exc) from exc
 
 
@@ -269,7 +380,7 @@ async def copy_agent_with_generated_code(
     """复制为新智能体；未显式指定 agent_code 时由平台按名称与目标场景生成。"""
     operator = _operator(request)
     body = payload or {}
-    scene_code = _scene_code(body)
+    scene_code = await _copy_scene_code(body, source_agent_code)
     name = str(body.get("name") or "").strip()
     if not name:
         raise HTTPException(status_code=400, detail="name is required")
@@ -334,7 +445,7 @@ async def copy_agent(
     未携带 scene_code 时副本归无归属作用域，任意场景均可绑定其版本。
     """
     body = payload or {}
-    scene_code = _scene_code(body)
+    scene_code = await _copy_scene_code(body, source_agent_code)
     new_code = _agent_code(new_agent_code)
     overrides = _sdk_payload(body, scene_code)
     overrides.pop("agent_code", None)

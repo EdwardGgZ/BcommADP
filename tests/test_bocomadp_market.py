@@ -529,14 +529,13 @@ class TestMarketReviewFlow(unittest.TestCase):
 
     def test_approve_delete_purges_agent_and_records(self) -> None:
         self._publish_and_approve("purge_agent")
-        config = {
-            "id": "cfg-1",
+        schedule = {
+            "id": "schedule-1",
             "user_id": "alice",
             "agent_code": "purge_agent",
-            "config_type": "ellm",
             "payload": {},
         }
-        asyncio.run(self.repo.insert("agent_configs", config))
+        asyncio.run(self.repo.insert("schedules", schedule))
         self.assertEqual(
             self._call(
                 "DELETE", "/platform/agents/purge_agent", headers={"X-User-ID": "alice"}
@@ -553,7 +552,7 @@ class TestMarketReviewFlow(unittest.TestCase):
         self.assertEqual(self.sdk.deleted, ["purge_agent"])
         self.assertEqual(asyncio.run(self.repo.list("market_agents")), [])
         self.assertEqual(asyncio.run(self.repo.list("market_reviews")), [])
-        self.assertEqual(asyncio.run(self.repo.list("agent_configs")), [])
+        self.assertEqual(asyncio.run(self.repo.list("schedules")), [])
 
     def test_unpublished_delete_is_direct(self) -> None:
         self.sdk.seed("plain_agent")

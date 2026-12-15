@@ -29,8 +29,19 @@ def agent_item_to_sdk_config(item: dict[str, Any]) -> dict[str, Any]:
         or item.get("local_tools")
         or [],
     }
-    for key in ("memory", "context", "hitl", "config_json"):
-        if key in item and item[key] is not None:
+    # SDK 文件模式只认顶层四块；config_json 是平台/DB 模式下的同一组配置，
+    # 展开成顶层键，避免写出 SDK 不读的嵌套 config_json。
+    config_blocks = ("memory", "context", "workspace", "knowledge")
+    for key in config_blocks:
+        value = (item.get("config_json") or {}).get(key)
+        if value is None:
+            value = item.get(key)
+        if value is not None:
+            config[key] = value
+    if item.get("hitl") is not None:
+        config["hitl"] = item["hitl"]
+    for key in ("model_name", "scene_code"):
+        if item.get(key):
             config[key] = item[key]
     return config
 

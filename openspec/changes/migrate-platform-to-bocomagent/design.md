@@ -237,6 +237,17 @@
 - **依据**：原平台 `routers/market.py` 发布审批、`market_review_store.py` 的 `(agent_id, review_type)` 复合键、`role_store.py` reviewer 白名单、`routers/agent.py` 删除分流与 `docs/智能体发布流程.md`。
 - **Alternatives**：发布即上架（跳过审核）——与原平台市场准入口径不符，否决；用 `scene_code` 控制市场可见性——原平台 `scene_code` 仅用于 ELLM 凭证参数且无场景码应属无归属状态，否决。
 
+### D29：配置链路向 SDK 1.3.1 收敛
+
+- **Decision**：平台对外配置字段、路由参数与前端变量统一使用 `agent_code`/`agentCode`；SDK 内部 `agentId`/`agent_id` MUST NOT 暴露为平台身份。Agent 配置写入只接受 SDK 可写的 `name/description/system_prompt/model_name/scene_code/local_tools/config_json/hitl/status/version/is_default/sort_order`，`config_json` 只允许 `memory/context/workspace/knowledge` 四块，并使用 SDK pydantic 模型校验。
+- **配置门面**：`GET/PUT /platform/agents/{agent_code}/profile` 与 `/skills`、`/tools` 绑定门面是前端唯一配置入口；平台不保留 `platform_agent_configs`、`memory_config`、`knowledge_compat`、`agent_configs` 等影子表，`react_config` 与跨检索配置链路删除。
+- **知识库**：SDK `KnowledgeAgentPolicy` 的 `space_codes` 是唯一选库字段；平台知识库 CRUD/文档管理继续保留，但前端不再写 `space_code_list/team_space_code_list/psnl_category_id_list`，也不恢复 `owner_user_code` 自定义绑定链路。
+- **会话与模型**：session 只使用 SDK `SessionCreate.title/agentCode`；模型与思考开关在 `POST /api/sessions/{id}/messages` 请求级传 `model/enableThinking`，凭证属于 provider/场景绑定，MUST NOT 写入 session 或聊天 payload。
+- **自定义技能上传**：SDK 无浏览器上传端点，但有 `POST /api/manage/skills` 通用资源写入（可写 `content/skill_dir/tools/resources/local_tools/oss_url`）。平台保留上传入口，只做 SKILL.md/zip 解析与校验，正文写 SDK `skill_config`，绑定走 profile；不恢复 AES Token、标签直写与平台技能副本。
+- **前端收敛**：删除未接真源的 mock 页面/菜单与重复弹窗组件；技能、工具、知识库、模型广场按 SDK 字段渲染；聊天面板模型选择统一为请求级语义。
+- **Rationale**：平台是 SDK 调用方而非再实现；影子真源与会话级模型配置会随 SDK 热更漂移，且 `agent_id` 别名会造成身份歧义。原平台合理产品能力应保留，但必须改挂到 SDK 真源或平台自有能力上。
+- **Alternatives**：为旧字段逐条加兼容映射——补丁式双真源，否决；删除全部原平台产品能力——造成功能倒退，否决。
+
 ## 任务推进
 
 任务逐条列在 `tasks.md`。进度以勾选状态为准；未勾选项 MUST NOT 视为完成。

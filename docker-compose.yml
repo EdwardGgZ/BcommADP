@@ -74,6 +74,10 @@ services:
       BOCOMADP_ADMIN_TOKEN: ${BOCOMADP_ADMIN_TOKEN:-}
       FAQ_ENABLED: ${FAQ_ENABLED:-true}
       FAQ_API_BASE_URL: ${FAQ_API_BASE_URL:-http://host.docker.internal:9400/searchKnowledgeStandard.do}
+      KNOWLEDGE_ENABLED: ${KNOWLEDGE_ENABLED:-true}
+      KNOWLEDGE_API_BASE_URL: ${KNOWLEDGE_API_BASE_URL:-http://host.docker.internal:9400/searchKnowledgeStandard.do}
+      KNOWLEDGE_USER_CODE: ${KNOWLEDGE_USER_CODE:-}
+      KNOWLEDGE_PARAMS: '${KNOWLEDGE_PARAMS:-{"caller":"TEST_FAQ","spaceCodeList":["SP0000001"],"searchType":"0","textTopN":1,"vectorTopN":1}}'
       ELLM_SCENE_CODE: ${ELLM_SCENE_CODE-P2024146}
       ELLM_MICRO_APP_ENABLE: ${ELLM_MICRO_APP_ENABLE:-false}
       ELLM_BASE_URL: ${ELLM_BASE_URL:-http://host.docker.internal:9200/v1}

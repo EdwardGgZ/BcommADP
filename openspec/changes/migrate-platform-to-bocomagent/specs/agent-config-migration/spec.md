@@ -186,3 +186,50 @@
 - **WHEN** 接入平台
 - **THEN** 这些配置 MUST 由场景后端持有并通过业务接口下发
 - **AND** 前端 `src/data.js` 的演示数据 MUST NOT 继续作为业务数据来源
+
+### Requirement: 配置链路单一真源
+
+平台面向前端的配置链路 MUST 以 SDK 1.3.1 为唯一真源：身份字段统一使用 `agent_code`/`agentCode`，`config_json` 只允许 `memory/context/workspace/knowledge`，技能与工具绑定经 `/platform/agents/{agent_code}/profile` 及对应绑定门面写入。平台 MUST NOT 保留影子配置表、旧字段名或 SDK 不存在的配置块。
+
+#### Scenario: Agent 配置写入边界
+
+- **GIVEN** 前端提交 Agent 基础字段、配置块或技能/工具绑定
+- **WHEN** 平台受理更新
+- **THEN** 未知字段与未知配置块 MUST 被拒绝
+- **AND** SDK camel/snake 字段 MUST 映射为平台 `agent_code` 契约，`agentId`/`agent_id` MUST NOT 出现在平台响应中
+- **AND** 技能与工具 MUST 以 SDK profile 的全量覆盖语义写回并触发热更
+
+#### Scenario: 知识库配置链路
+
+- **GIVEN** 用户为企业 Agent 选择知识库或调整检索参数
+- **WHEN** 保存配置
+- **THEN** 平台 MUST 只写 `config.knowledge.space_codes` 及 SDK `KnowledgeAgentPolicy` 允许的字段
+- **AND** `space_code_list`、`team_space_code_list`、`psnl_category_id_list`、`owner_user_code` 绑定链路 MUST NOT 再出现
+- **AND** 平台知识库管理/文档 CRUD 继续保留，但不作为第二份 Agent 选库配置
+
+#### Scenario: 会话与模型链路
+
+- **GIVEN** 前端创建会话并发送消息
+- **WHEN** 调用 SDK gateway 接口
+- **THEN** 创建会话 MUST 只传 `title` 与 `agentCode`
+- **AND** 模型与思考开关 MUST 在消息请求级以 `model`/`enableThinking` 传入
+- **AND** session payload 与聊天请求 MUST NOT 含 `chat_model_config`、`credential_id`、`default001`/`default002`
+
+### Requirement: 自定义技能包上传
+
+平台 MUST 保留自定义技能上传能力，但只承担解析与校验；技能正文与绑定真源 MUST 落在 SDK。
+
+#### Scenario: 上传 SKILL.md 或 zip
+
+- **GIVEN** 用户上传 UTF-8 `SKILL.md` 或包含 `SKILL.md` 的 zip 包
+- **WHEN** 平台受理上传
+- **THEN** 平台 MUST 从 frontmatter `name`/`description`、zip 目录名或文件名解析 `skill_code`
+- **AND** 平台 MUST 调用 SDK `POST /api/manage/skills` 写入 `skill_config.content`，由 SDK 触发热更
+- **AND** 平台 MUST NOT 保存技能正文副本或恢复 AES Token、标签直写链路
+
+#### Scenario: 上传后绑定
+
+- **GIVEN** 自定义技能已写入 SDK `skills` 资源
+- **WHEN** 用户把该技能绑定到 Agent
+- **THEN** 绑定 MUST 经 SDK profile 的 `skills` 写回
+- **AND** 已上传技能列表 MUST 从 SDK `/api/manage/skills` 读取

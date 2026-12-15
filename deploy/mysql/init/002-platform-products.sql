@@ -110,19 +110,6 @@ CREATE TABLE IF NOT EXISTS platform_operation_logs (
     KEY ix_pol_created (created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- per-agent 配置快照（cross-search-config / cross-search-refs / memory）
-CREATE TABLE IF NOT EXISTS platform_agent_configs (
-    id          VARCHAR(255) NOT NULL,
-    user_id     VARCHAR(255) NOT NULL,
-    agent_code  VARCHAR(255) NOT NULL,
-    config_type VARCHAR(64)  NOT NULL COMMENT 'cross_search_config|cross_search_refs|memory',
-    created_at  DATETIME(6)  NOT NULL,
-    updated_at  DATETIME(6)  NOT NULL,
-    payload     JSON         NOT NULL,
-    PRIMARY KEY (id),
-    UNIQUE KEY uq_pac_agent_type (agent_code, config_type)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
 -- Agent 与凭证绑定关系（独立于凭证本体，凭证可复用）
 CREATE TABLE IF NOT EXISTS platform_agent_credentials (
     id            VARCHAR(255) NOT NULL,

@@ -17,15 +17,11 @@ def build_manage_payloads(
     payloads: list[dict[str, Any]] = []
     for item in agent_items:
         agent_code = normalize_agent_code(item.get("agent_code") or item.get("id"))
+        # SDK config_json 只接受这四块；旧 react_config/context_config/invite_config
+        # 不是 SDK 契约，迁移时直接丢弃而不是改名塞进新结构。
         config_json = {
             key: item[key]
-            for key in (
-                "memory",
-                "context",
-                "react_config",
-                "context_config",
-                "invite_config",
-            )
+            for key in ("memory", "context", "workspace", "knowledge")
             if key in item and item[key] is not None
         }
         payload: dict[str, Any] = {

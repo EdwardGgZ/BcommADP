@@ -283,6 +283,39 @@ class TestAgentSceneRoutes(unittest.TestCase):
         self.assertEqual(agent_service.calls[0][2]["scene_code"], "")
         self.assertEqual(version_service.records, [("plain-agent", UNSCOPED_SCENE)])
 
+    def test_update_scene_syncs_sdk_and_credential_binding(self) -> None:
+        updated: list[dict[str, Any]] = []
+
+        class _UpdateService(_FakePlatformAgentService):
+            async def update_agent(
+                self, agent_code: str, payload: dict[str, Any]
+            ) -> dict[str, Any]:
+                updated.append(dict(payload))
+                return {"agent_code": agent_code, **payload}
+
+        async def run() -> httpx.Response:
+            with (
+                patch.object(agent_routes, "_service", return_value=_UpdateService()),
+                patch.object(agent_routes, "_version_service", return_value=_FakeVersionService()),
+                patch.object(agent_routes, "bind_scene", new_callable=AsyncMock) as bind,
+                patch.object(agent_routes, "unbind_scene", new_callable=AsyncMock) as unbind,
+            ):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=self._app()),
+                    base_url="http://test",
+                ) as client:
+                    response = await client.put(
+                        "/platform/agents/scened-agent",
+                        json={"scene_code": "P2024146"},
+                    )
+                bind.assert_awaited_once_with("scened-agent", "P2024146")
+                unbind.assert_not_awaited()
+            return response
+
+        response = asyncio.run(run())
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(updated[0]["scene_code"], "P2024146")
+
     def test_get_agent_scene_returns_resolved_scene_code(self) -> None:
         async def run() -> httpx.Response:
             with (
@@ -473,7 +506,7 @@ class TestAgentSceneRoutes(unittest.TestCase):
         self.assertIn("taken-agent", response.json()["detail"])
 
     def test_copy_honours_explicit_agent_code(self) -> None:
-        agent_service = _FakePlatformAgentService()
+        agent_service = _FakePlatformAgentService(existing={"source-agent"})
         version_service = _FakeVersionService()
 
         async def run() -> httpx.Response:
@@ -492,7 +525,7 @@ class TestAgentSceneRoutes(unittest.TestCase):
                     )
 
         self.assertEqual(asyncio.run(run()).status_code, 200)
-        self.assertEqual(agent_service.calls[0][2], "fixed-copy")
+        self.assertEqual(agent_service.calls[1][2], "fixed-copy")
 
 class TestSceneCredentialBinding(unittest.TestCase):
     def test_ensure_scene_credential_returns_created_id(self) -> None:

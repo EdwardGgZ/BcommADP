@@ -142,6 +142,14 @@
 - [x] 95 C 前端开发/市场/模板/编排编辑对齐：移除专家团/团队/交接组件与 API；开发列表按编排集合折叠成员；新增编排创建与编辑器；市场与模板类型仅单个智能体/编排；修复空数据列表响应键不一致导致的误报错。验收：`npm run build` 通过，浏览器验证空市场、空模板、开发列表、编排编辑与单智能体编辑链路无报错。
 - [x] 96 C 验证与规格同步：更新 `design.md` D9/D12/D13/D16/D28、提案、两份规格增量、任务清单与 `docs/03`；复跑后端单测与 `openspec validate --strict`。验收：后端全部单测通过，OpenSpec 严格校验通过。
 
+## 配置链路向 SDK 对齐（本轮增量）
+
+- [x] 97 B Agent 配置真源收敛：新增 SDK 配置策略适配器与 profile 门面，统一 `agent_code`/`agentCode`，删除 `platform_agent_configs`、`memory_config`、`knowledge_compat`、`agent_configs` 等影子链路与旧 memory 路由。验收：后端单测覆盖配置块白名单、字段映射与 profile 读写，`tests/test_sdk_boundary.py` 通过。
+- [x] 98 C 前端配置链路对齐：技能/工具/知识库/模型广场按 SDK profile、manage 资源和模型卡字段渲染；知识绑定统一 `space_codes`；删除旧技能上传占位、AES Token 跳转、跨检索配置与重复弹窗。验收：`npm run build` 通过，前端无旧契约引用。
+- [x] 99 C 会话模型链路对齐：四份聊天面板统一 `SessionCreate.title/agentCode` 与请求级 `model/enableThinking`，移除 session 级 `chat_model_config`、`credential_id/default001/default002` 写入，删除未被引用的 deerflow 面板副本。验收：前端构建通过，全局检索无旧字段。
+- [x] 100 B 自定义技能上传补回：平台接收 `SKILL.md`/zip 并写入 SDK `manage/skills`，绑定走 profile；已上传技能列表改读 `/api/manage/skills`；前端技能弹窗接入上传入口。验收：`tests/test_bocomadp_skill_upload.py` 覆盖 zip 解析、SDK 写入与错误映射，后端全量单测通过。
+- [x] 101 C 清理未接真源页面与规格同步：删除 `memoryStore`/`mcp` mock 页面及菜单，模型广场改用 SDK 模型卡字段；更新 `design.md` D29、规格增量与本清单。验收：后端 110 passed、前端构建通过、OpenSpec 严格校验通过。
+
 ## 关键阻塞
 
 - 12：控制台旧 API 适配完成前，前端只能展示静态页面，不能完整操作平台。

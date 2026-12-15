@@ -20,7 +20,8 @@ class TestMigration(unittest.TestCase):
                     "description": "描述",
                     "system_prompt": "提示词",
                     "custom_tools": ["lookup_customer"],
-                    "context_config": {"max_rounds": 5},
+                    "context": {"trigger_ratio": 0.8, "reserve_ratio": 0.1},
+                    "react_config": {"max_iters": 5},
                     "hitl": {"enabled": True},
                 }
             ]
@@ -30,7 +31,7 @@ class TestMigration(unittest.TestCase):
         self.assertEqual(payloads[0]["local_tools"], ["lookup_customer"])
         self.assertEqual(
             payloads[0]["config_json"],
-            {"context_config": {"max_rounds": 5}},
+            {"context": {"trigger_ratio": 0.8, "reserve_ratio": 0.1}},
         )
         self.assertEqual(payloads[0]["hitl"], {"enabled": True})
 

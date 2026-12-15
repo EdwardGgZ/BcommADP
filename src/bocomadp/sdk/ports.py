@@ -5,8 +5,8 @@
 
 端口分两类：
 - 远程能力（manage API 等）：已有 HTTP 实现，见 ``bocomadp.sdk.manage_client``；
-- 进程内能力（启动期配置、记忆策略、HITL 状态等）：只有框架同进程 API，
-  实现放在 ``bocomadp.adapters.bocomagent``。
+- 框架模型能力（配置策略校验、HITL 状态等）：依赖框架类型定义，实现放在
+  ``bocomadp.adapters.bocomagent``；配置数据本身一律经 manage API 读写。
 """
 
 from __future__ import annotations
@@ -34,22 +34,18 @@ class AgentDirectoryPort(Protocol):
 
 
 @runtime_checkable
-class MemoryPolicyPort(Protocol):
-    """记忆策略配置。
+class AgentConfigPort(Protocol):
+    """Agent 配置块校验：以 SDK 的策略模型为唯一真源。
 
-    框架未暴露 HTTP 路由，只能同进程读写；实现必须保证写后运行态立即生效。
+    平台对外只接受 SDK 认识的 ``memory / context / workspace / knowledge``
+    四块；写入前由适配器调用框架解析函数校验并归一化，避免无效配置入库后
+    在运行态才暴露。
     """
 
-    def get(self, agent_code: str) -> dict[str, Any] | None:
-        """读取单个 Agent 的记忆策略。"""
-        ...
-
-    def list(self) -> dict[str, dict[str, Any]]:
-        """读取全部策略，返回 ``{agent_code: policy}``。"""
-        ...
-
-    async def replace(self, policies: dict[str, dict[str, Any]]) -> None:
-        """整体替换策略集合并触发热更。"""
+    def validate(
+        self, config: dict[str, Any], *, agent_code: str = ""
+    ) -> dict[str, Any]:
+        """校验并归一化配置块；未知块或非法字段抛 ``ValueError``。"""
         ...
 
 

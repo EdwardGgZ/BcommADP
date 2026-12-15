@@ -1,9 +1,15 @@
-"""平台侧 Agent CRUD 服务，屏蔽 SDK manage 资源字段差异。"""
+"""平台侧 Agent CRUD 与 profile 服务，屏蔽 SDK manage 契约差异。
+
+SDK 是 Agent 配置的唯一真源：标量字段写 ``/agents/{code}``，配置块与技能/
+工具绑定写 ``/agents/{code}/profile``。平台只做字段与校验适配，不另存配置。
+"""
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
+from ..adapters.bocomagent import get_agent_config_policy
 from ..ids import from_agent_code, normalize_agent_code, to_agent_code
 from ..sdk.manage_client import ManageClient
 
@@ -31,24 +37,14 @@ _PLATFORM_TO_SDK: dict[str, str] = {
 
 _SDK_TO_PLATFORM = {sdk: platform for platform, sdk in _PLATFORM_TO_SDK.items()}
 
-# SDK manage 响应使用 camelCase；平台边界统一映射为 agent_code 等规范字段。
-_SDK_RESPONSE_TO_PLATFORM: dict[str, str] = {
-    "agentCode": "agent_code",
-    "agentName": "name",
-    "agentType": "agent_type",
-    "sceneCode": "scene_code",
-    "modelName": "model_name",
-    "systemPrompt": "system_prompt",
-    "localTools": "local_tools",
-    "configJson": "config_json",
-    "isDefault": "is_default",
-    "sortOrder": "sort_order",
-    "isDeleted": "is_deleted",
-    "createdTime": "created_time",
-    "updatedTime": "updated_time",
-}
+# 与 SDK manage/resources.py 的 _AGENT_WRITABLE 一致；不向 SDK 送它不认的列。
+_SDK_WRITABLE = frozenset(_PLATFORM_TO_SDK.values())
 
-# 只复制 Agent 配置字段；SDK 托管的 id / agentId / 时间戳不进入创建载荷。
+# SDK 内部 id 不是平台身份，平台对外只暴露 agent_code。
+_SDK_INTERNAL_KEYS = frozenset({"id", "agentId", "appId"})
+
+_CAMEL_BOUNDARY = re.compile(r"(?<!^)(?=[A-Z])")
+
 _COPYABLE_AGENT_FIELDS: tuple[str, ...] = (
     "name",
     "agent_type",
@@ -64,6 +60,25 @@ _COPYABLE_AGENT_FIELDS: tuple[str, ...] = (
     "is_default",
     "sort_order",
 )
+
+
+def _snake_key(key: str) -> str:
+    return _CAMEL_BOUNDARY.sub("_", key).lower()
+
+
+def _to_platform_keys(value: Any) -> Any:
+    """SDK 驼峰契约 → 平台字段契约，并丢弃 SDK 内部身份列。"""
+    if isinstance(value, dict):
+        result: dict[str, Any] = {}
+        for key, item in value.items():
+            if key in _SDK_INTERNAL_KEYS:
+                continue
+            snake = _snake_key(key)
+            result[_SDK_TO_PLATFORM.get(snake, snake)] = _to_platform_keys(item)
+        return result
+    if isinstance(value, list):
+        return [_to_platform_keys(item) for item in value]
+    return value
 
 
 class AgentService:
@@ -94,25 +109,64 @@ class AgentService:
 
     def to_platform(self, item: dict[str, Any]) -> dict[str, Any]:
         """SDK 资源字段转平台规范字段。"""
-        platform_item: dict[str, Any] = {}
-        for key, value in item.items():
-            canonical = _SDK_RESPONSE_TO_PLATFORM.get(
-                key, _SDK_TO_PLATFORM.get(key, key)
-            )
-            platform_item[canonical] = value
+        platform_item = _to_platform_keys(item)
         code = platform_item.get("agent_code")
         if code:
             platform_item["agent_code"] = from_agent_code(str(code))
         return platform_item
 
     def to_sdk(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """平台字段转 SDK 资源字段。"""
+        """平台字段转 SDK 资源字段；未知字段在边界直接拒绝。"""
         body: dict[str, Any] = {}
         for key, value in payload.items():
             if key == "agent_code":
                 continue
-            body[_PLATFORM_TO_SDK.get(key, key)] = value
+            sdk_key = _PLATFORM_TO_SDK.get(key)
+            if sdk_key is None or sdk_key not in _SDK_WRITABLE:
+                raise AgentServiceError(f"SDK 不支持的 Agent 字段: {key}")
+            body[sdk_key] = value
+        if "config_json" in body:
+            raw = body["config_json"]
+            if raw is None:
+                raw = {}
+            try:
+                body["config_json"] = get_agent_config_policy().validate(
+                    raw, agent_code=str(payload.get("agent_code") or "")
+                )
+            except ValueError as exc:
+                raise AgentServiceError(str(exc)) from exc
         return body
+
+    @staticmethod
+    def _skill_codes(skills: Any) -> list[str]:
+        if not isinstance(skills, list):
+            raise AgentServiceError("skills 必须是字符串数组")
+        codes: list[str] = []
+        for item in skills:
+            if isinstance(item, str) and item.strip():
+                codes.append(item.strip())
+            elif isinstance(item, dict) and isinstance(item.get("skill_code"), str):
+                codes.append(item["skill_code"].strip())
+            else:
+                raise AgentServiceError("skills 项必须是 skill_code 或 {skill_code: ...}")
+        return codes
+
+    @staticmethod
+    def _tool_entries(tools: Any) -> list[Any]:
+        if not isinstance(tools, list):
+            raise AgentServiceError("tools 必须是数组")
+        entries: list[Any] = []
+        for item in tools:
+            if isinstance(item, str) and item.strip():
+                entries.append(item.strip())
+                continue
+            if not isinstance(item, dict) or not isinstance(item.get("tool_code"), str):
+                raise AgentServiceError("tools 项必须是 tool_code 或 {tool_code, tool_filter}")
+            entry: dict[str, Any] = {"tool_code": item["tool_code"].strip()}
+            if "tool_filter" in item:
+                entry["tool_filter"] = item["tool_filter"]
+            entries.append(entry)
+        return entries
 
     async def list_agents(
         self,
@@ -153,6 +207,38 @@ class AgentService:
             normalized, self.to_sdk(payload)
         )
         return self.to_platform(self._unwrap_item(result))
+
+    async def get_profile(self, agent_code: str) -> dict[str, Any]:
+        result = await self.client.get_profile(normalize_agent_code(agent_code))
+        if not isinstance(result, dict):
+            raise AgentServiceError("unexpected manage profile response")
+        return _to_platform_keys(result)
+
+    async def update_profile(
+        self, agent_code: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """按 SDK profile 的语义写配置块/技能/工具，未出现的键保持不变。"""
+        body: dict[str, Any] = {}
+        for key, value in payload.items():
+            if key == "config":
+                try:
+                    body["config"] = get_agent_config_policy().validate(
+                        value, agent_code=agent_code
+                    )
+                except ValueError as exc:
+                    raise AgentServiceError(str(exc)) from exc
+            elif key == "skills":
+                body["skills"] = self._skill_codes(value)
+            elif key == "tools":
+                body["tools"] = self._tool_entries(value)
+            else:
+                raise AgentServiceError(f"SDK profile 不支持的字段: {key}")
+        result = await self.client.update_profile(
+            normalize_agent_code(agent_code), body
+        )
+        if not isinstance(result, dict):
+            raise AgentServiceError("unexpected manage profile response")
+        return _to_platform_keys(result)
 
     async def delete_agent(self, agent_code: str) -> Any:
         return await self.client.delete_agent(normalize_agent_code(agent_code))

@@ -94,13 +94,18 @@ class ManageClient:
         )
 
     async def create_resource(
-        self, resource: str, payload: dict[str, Any]
+        self,
+        resource: str,
+        payload: dict[str, Any],
+        *,
+        operator: str | None = None,
     ) -> Any:
         """通用资源创建。"""
         return await self._request(
             "POST",
             f"{self.settings.manage_prefix}/{resource}",
             payload=payload,
+            operator=operator,
         )
 
     async def get_resource(self, resource: str, *codes: str) -> Any:

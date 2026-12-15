@@ -176,7 +176,6 @@ async def attach_publish_state(items: list[dict[str, Any]]) -> None:
 _AGENT_SCOPED_DOMAINS: tuple[str, ...] = (
     "market_agents",
     "market_reviews",
-    "agent_configs",
     "agent_credentials",
     "schedules",
     "concurrency_limits",

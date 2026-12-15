@@ -1,91 +1,85 @@
-"""平台侧 SkillHub 补充能力（SDK 有 list/content/download，缺令牌/标签/收藏）。
+"""平台侧 SkillHub 补充能力。
 
-已有的列表/详情/下载走 SDK `/api/skill/jiaoxin/*`；本模块只补 SDK 没有的
-aes-token、标签、收藏/星标、ensure 与技能上传。
+SkillHub 的列表/详情/下载与 skill_config 均由 SDK 承接；本模块只做两件平台侧的事：
+把一批已安装技能装配到 Agent，以及接收用户上传的技能包后转成 SDK skill_config。
+平台不保存技能正文副本，技能真源始终是 SDK manage 的 skills 资源。
 """
 
 from __future__ import annotations
 
+import io
+import re
+import zipfile
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 
-from .store import get_product_repository, new_id, now_iso
+from ..config import SdkAdapterSettings
+from ..sdk.manage_client import ManageClient, ManageClientError
 
 router = APIRouter(prefix="/api", tags=["platform-skillhub"])
-FAVORITES = "hub_favorites"
-UPLOADS = "uploads"
+
+SKILL_CODE_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,99}$")
 
 
-@router.get("/workspace/skillhub/aes-token")
-async def get_aes_token(userCode: str = "admin") -> dict[str, Any]:
-    """AES token 由上游技能市场签发；本地部署返回占位，不伪造凭证。"""
-    return {"token": "", "userCode": userCode, "available": False}
+def _frontmatter(text: str) -> dict[str, str]:
+    if not text.startswith("---"):
+        return {}
+    end = text.find("\n---", 3)
+    if end < 0:
+        return {}
+    meta: dict[str, str] = {}
+    for line in text[3:end].splitlines():
+        if ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        key = key.strip().lower()
+        value = value.strip().strip("\"'")
+        if key and value:
+            meta[key] = value
+    return meta
 
 
-@router.get("/workspace/skills/labels")
-async def list_skill_labels() -> dict[str, Any]:
-    """SDK SkillHub 无标签管理端点；从已落地技能聚合标签。"""
-    records = await get_product_repository().list("skills")
-    labels: set[str] = set()
-    for record in records:
-        labels.update((record.get("payload") or {}).get("labels") or [])
-    return {
-        "items": [
-            {"slug": label, "name": label, "displayName": label}
-            for label in sorted(labels)
-        ]
-    }
+def _strip_frontmatter(text: str) -> str:
+    if not text.startswith("---"):
+        return text
+    end = text.find("\n---", 3)
+    if end < 0:
+        return text
+    return text[end + 4:].lstrip("\r\n")
 
 
-@router.put("/workspace/skill/star/{skill_id}")
-async def star_skill(skill_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-    repo = get_product_repository()
-    user_id = str(payload.get("user_id") or "admin")
-    records = await repo.list(FAVORITES, filters={"user_id": user_id})
-    for record in records:
-        favorites = set((record.get("payload") or {}).get("skills") or [])
-        favorites.add(skill_id)
-        await repo.update(FAVORITES, record["id"], {"payload": {"skills": sorted(favorites)}})
-        return {"skill_id": skill_id, "starred": True}
-    await repo.insert(FAVORITES, {
-        "id": new_id(),
-        "user_id": user_id,
-        "payload": {"skills": [skill_id]},
-        "created_at": now_iso(),
-        "updated_at": now_iso(),
-    })
-    return {"skill_id": skill_id, "starred": True}
-
-
-@router.delete("/workspace/skill/star/{skill_id}", status_code=204)
-async def unstar_skill(skill_id: str, user_id: str = "admin") -> None:
-    repo = get_product_repository()
-    for record in await repo.list(FAVORITES, filters={"user_id": user_id}):
-        favorites = set((record.get("payload") or {}).get("skills") or [])
-        favorites.discard(skill_id)
-        await repo.update(FAVORITES, record["id"], {"payload": {"skills": sorted(favorites)}})
-
-
-@router.get("/workspace/skills/starred")
-async def list_starred_skills(user_id: str = "admin") -> dict[str, Any]:
-    records = await get_product_repository().list(FAVORITES, filters={"user_id": user_id})
-    skills: list[str] = []
-    for record in records:
-        skills.extend((record.get("payload") or {}).get("skills") or [])
-    return {"items": skills, "total": len(skills)}
+def _extract_skill_md(filename: str, raw: bytes) -> tuple[str, str]:
+    name = filename.lower()
+    if name.endswith(".zip"):
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+                candidates = [
+                    item for item in archive.namelist()
+                    if Path(item).name == "SKILL.md" and not item.endswith("/")
+                ]
+                if not candidates:
+                    raise HTTPException(status_code=400, detail="技能包中缺少 SKILL.md")
+                target = sorted(candidates, key=lambda item: (item.count("/"), len(item)))[0]
+                markdown = archive.read(target).decode("utf-8")
+                folder = Path(target).parent.name if "/" in target else ""
+                return markdown, folder
+        except (zipfile.BadZipFile, UnicodeDecodeError) as exc:
+            raise HTTPException(status_code=400, detail="技能包格式无效") from exc
+    try:
+        return raw.decode("utf-8"), ""
+    except UnicodeDecodeError as exc:
+        raise HTTPException(status_code=400, detail="技能文件必须为 UTF-8 文本或 zip 包") from exc
 
 
 @router.post("/workspace/skill/ensure")
 async def ensure_skill(payload: dict[str, Any]) -> dict[str, Any]:
-    """把一批技能装配到指定 agent：读一次 profile、一次写回。
+    """把一批已安装技能装配到指定 agent：读一次 profile、一次写回。
 
     请求体：``{"agent_code": "...", "skill_codes": ["..."]}``；技能装配沿用
     SDK manage 的 profile 全量覆盖语义，写后由 SDK 热更新。
     """
-    from ..sdk.manage_client import ManageClient, ManageClientError
-    from ..config import SdkAdapterSettings
-
     agent_code = str(payload.get("agent_code") or "").strip()
     raw_codes = payload.get("skill_codes") or []
     if isinstance(raw_codes, str):
@@ -105,30 +99,49 @@ async def ensure_skill(payload: dict[str, Any]) -> dict[str, Any]:
 
 @router.post("/workspace/skill/upload", status_code=201)
 async def upload_skill(
-    agent_code: str = Form(...),
-    session_id: str = Form(""),
     file: UploadFile = File(...),
+    skill_code: str = Form(""),
+    skill_name: str = Form(""),
+    description: str = Form(""),
+    user_code: str = Form("admin"),
 ) -> dict[str, Any]:
-    """技能包上传：落盘并登记为平台技能，供 SDK 装配时读取。"""
-    from pathlib import Path
+    """接收 SKILL.md 或技能 zip，转成 SDK skill_config。
 
-    blob_root = Path("./runtime/blobs/skills") / (session_id or "global")
-    blob_root.mkdir(parents=True, exist_ok=True)
-    target = blob_root / (file.filename or "skill.zip")
-    content = await file.read()
-    target.write_bytes(content)
-    record = {
-        "id": new_id(),
-        "user_id": "admin",
-        "name": file.filename or "skill",
-        "payload": {
-            "filename": file.filename,
-            "path": str(target),
-            "size": len(content),
-            "agent_code": agent_code,
-        },
-        "created_at": now_iso(),
-        "updated_at": now_iso(),
+    SKILL.md frontmatter 的 ``name``/``description`` 可作为缺省；上传入口只负责
+    解析与校验，正文写入 SDK manage 的 ``skills`` 资源，绑定仍走 profile。
+    """
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="技能文件为空")
+    markdown, folder = _extract_skill_md(file.filename or "", raw)
+    meta = _frontmatter(markdown)
+    code = (skill_code or meta.get("name") or folder or Path(file.filename or "skill").stem).strip()
+    if not SKILL_CODE_RE.fullmatch(code):
+        raise HTTPException(
+            status_code=400,
+            detail="skill_code 必须以字母、数字或下划线开头，仅含字母、数字、下划线、短横线，最长 100 位",
+        )
+    name = (skill_name or meta.get("name") or code).strip()
+    desc = (description or meta.get("description") or "").strip()
+    try:
+        client = ManageClient(SdkAdapterSettings.from_env())
+        await client.create_resource(
+            "skills",
+            {
+                "skill_code": code,
+                "skill_name": name,
+                "description": desc,
+                "source": "manual",
+                "content": _strip_frontmatter(markdown),
+            },
+            operator=user_code,
+        )
+    except ManageClientError as exc:
+        status = 409 if exc.status_code == 409 else 502
+        raise HTTPException(status_code=status, detail=exc.detail) from exc
+    return {
+        "skill_code": code,
+        "skill_name": name,
+        "description": desc,
+        "source": "manual",
     }
-    await get_product_repository().insert(UPLOADS, record)
-    return {"skill_id": record["id"], "filename": file.filename}

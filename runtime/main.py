@@ -28,9 +28,7 @@ from bocomadp.capabilities import router as capabilities_router  # noqa: E402
 from bocomadp.products.credentials import router as credentials_router  # noqa: E402
 from bocomadp.products.knowledge import router as knowledge_router  # noqa: E402
 from bocomadp.products.identity import router as identity_router  # noqa: E402
-from bocomadp.products.knowledge_compat import router as knowledge_compat_router  # noqa: E402
 from bocomadp.products.market import router as market_router  # noqa: E402
-from bocomadp.products.memory_config import router as memory_config_router  # noqa: E402
 from bocomadp.products.operations import router as operations_router  # noqa: E402
 from bocomadp.products.schedules import router as schedules_router  # noqa: E402
 from bocomadp.products.skillhub import router as skillhub_router  # noqa: E402
@@ -56,8 +54,6 @@ app.include_router(credentials_router)
 app.include_router(knowledge_router)
 app.include_router(identity_router)
 app.include_router(market_router)
-app.include_router(knowledge_compat_router)
-app.include_router(memory_config_router)
 app.include_router(tools_router)
 app.include_router(schedules_router)
 app.include_router(operations_router)
