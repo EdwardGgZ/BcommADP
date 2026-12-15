@@ -60,7 +60,7 @@ class MonitorService:
         *,
         start: date,
         end: date,
-        agent_id: str | None,
+        agent_code: str | None,
     ) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
         result = await self.client.list_sdk_sessions(limit=1000)
         sessions = [dict(item) for item in result if isinstance(item, dict)]
@@ -69,7 +69,7 @@ class MonitorService:
             day = date.fromisoformat(self._day(session.get("createdAt")))
             if not start <= day <= end:
                 continue
-            if agent_id is not None and session.get("agentCode") != agent_id:
+            if agent_code is not None and session.get("agentCode") != agent_code:
                 continue
             selected.append(session)
 
@@ -86,7 +86,7 @@ class MonitorService:
         *,
         start: date | None = None,
         end: date | None = None,
-        agent_id: str | None = None,
+        agent_code: str | None = None,
         days: int = 30,
         now: datetime | None = None,
     ) -> dict[str, Any]:
@@ -101,7 +101,7 @@ class MonitorService:
             if isinstance(item, dict)
         ]
         sessions, _ = await self._collect(
-            start=first, end=last, agent_id=agent_id
+            start=first, end=last, agent_code=agent_code
         )
         return {
             "total_agents": len(agents),
@@ -123,7 +123,7 @@ class MonitorService:
         *,
         start: date | None = None,
         end: date | None = None,
-        agent_id: str | None = None,
+        agent_code: str | None = None,
         days: int = 30,
         now: datetime | None = None,
     ) -> dict[str, Any]:
@@ -132,7 +132,7 @@ class MonitorService:
             start=start, end=end, days=days, now=current
         )
         sessions, messages = await self._collect(
-            start=first, end=last, agent_id=agent_id
+            start=first, end=last, agent_code=agent_code
         )
         by_day: dict[str, dict[str, Any]] = defaultdict(
             lambda: {

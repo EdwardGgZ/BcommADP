@@ -6,14 +6,20 @@ import asyncio
 import json
 import unittest
 from typing import Any
+from unittest.mock import AsyncMock, patch
 
 import httpx
+from fastapi import FastAPI
 
 from bocomadp import (
     AgentService,
     ManageClient,
+    ManageClientError,
     SdkAdapterSettings,
 )
+from bocomadp.products import credentials as product_credentials
+from bocomadp.routers import agent as agent_routes
+from bocomadp.scenarios import PUBLIC_SCENE
 
 
 SETTINGS = SdkAdapterSettings(base_url="http://sdk.test")
@@ -51,7 +57,7 @@ class TestAgentService(unittest.TestCase):
                         "system_prompt": "提示词",
                     },
                 )
-                self.assertEqual(result["agent_id"], "agent-1")
+                self.assertEqual(result["agent_code"], "agent-1")
                 self.assertEqual(result["name"], "测试助手")
                 self.assertEqual(result["description"], "描述")
 
@@ -88,7 +94,7 @@ class TestAgentService(unittest.TestCase):
                 service = AgentService(ManageClient(SETTINGS, http_client))
                 result = await service.list_agents()
                 self.assertEqual(result["total"], 2)
-                self.assertEqual(result["items"][0]["agent_id"], "a-1")
+                self.assertEqual(result["items"][0]["agent_code"], "a-1")
                 self.assertEqual(result["items"][1]["name"], "助手二")
 
         asyncio.run(run())
@@ -102,10 +108,13 @@ class TestAgentService(unittest.TestCase):
                 return httpx.Response(
                     200,
                     json={
-                        "agent_code": "source",
-                        "agent_name": "原助手",
+                        "id": 7,
+                        "agentCode": "source",
+                        "agentId": "20261202120000" + "c" * 18,
+                        "agentName": "原助手",
                         "description": "原描述",
-                        "system_prompt": "原提示词",
+                        "systemPrompt": "原提示词",
+                        "sceneCode": "P2024146",
                     },
                 )
 
@@ -134,7 +143,7 @@ class TestAgentService(unittest.TestCase):
                     "copied",
                     {"name": "复制助手"},
                 )
-                self.assertEqual(result["agent_id"], "copied")
+                self.assertEqual(result["agent_code"], "copied")
                 self.assertEqual(result["name"], "复制助手")
                 self.assertEqual(result["description"], "原描述")
 
@@ -144,6 +153,368 @@ class TestAgentService(unittest.TestCase):
         self.assertEqual(calls[1][0], "post")
         self.assertEqual(calls[1][1]["agent_code"], "copied")
         self.assertEqual(calls[1][1]["agent_name"], "复制助手")
+        self.assertEqual(calls[1][1]["description"], "原描述")
+        self.assertEqual(calls[1][1]["scene_code"], "P2024146")
+        self.assertNotIn("id", calls[1][1])
+
+
+class _FakePlatformAgentService:
+    def __init__(self, existing: set[str] | None = None) -> None:
+        self.calls: list[tuple[Any, ...]] = []
+        self.existing = existing or set()
+
+    async def get_agent(self, agent_code: str) -> dict[str, Any]:
+        self.calls.append(("get", agent_code))
+        if agent_code not in self.existing:
+            raise ManageClientError(404, "agent_not_found")
+        return {"agent_code": agent_code}
+
+    async def create_agent(self, agent_code: str, payload: dict[str, Any]) -> dict[str, Any]:
+        self.calls.append(("create", agent_code, dict(payload)))
+        return {"agent_code": agent_code, "agent_name": payload.get("name", "")}
+
+    async def copy_agent(
+        self,
+        source_agent_id: str,
+        new_agent_id: str,
+        overrides: dict[str, Any],
+    ) -> dict[str, Any]:
+        self.calls.append(("copy", source_agent_id, new_agent_id, dict(overrides)))
+        return {"agent_code": new_agent_id, "agent_name": overrides.get("name", "")}
+
+
+class _FakeVersionService:
+    def __init__(self) -> None:
+        self.records: list[tuple[str, str]] = []
+
+    async def record_sdk_state(
+        self, agent_code: str, scene_code: str, **_: Any
+    ) -> dict[str, str]:
+        self.records.append((agent_code, scene_code))
+        return {"version_no": "v20261215.1"}
+
+
+class TestAgentSceneRoutes(unittest.TestCase):
+    def _app(self) -> FastAPI:
+        app = FastAPI()
+        app.include_router(agent_routes.router)
+        return app
+
+    def test_create_with_scene_binds_and_records_first_version(self) -> None:
+        agent_service = _FakePlatformAgentService()
+        version_service = _FakeVersionService()
+
+        async def run() -> httpx.Response:
+            with (
+                patch.object(agent_routes, "_service", return_value=agent_service),
+                patch.object(agent_routes, "_version_service", return_value=version_service),
+                patch.object(agent_routes, "bind_scene", new_callable=AsyncMock) as bind,
+            ):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=self._app()),
+                    base_url="http://test",
+                ) as client:
+                    response = await client.post(
+                        "/platform/agents/scened-agent",
+                        json={"name": "场景助手", "scene_code": "P2024146"},
+                    )
+                bind.assert_awaited_once_with("scened-agent", "P2024146")
+            return response
+
+        response = asyncio.run(run())
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(agent_service.calls[0][2]["scene_code"], "P2024146")
+        self.assertEqual(version_service.records, [("scened-agent", "P2024146")])
+
+    def test_copy_to_scene_creates_fresh_version_without_touching_source(self) -> None:
+        agent_service = _FakePlatformAgentService()
+        version_service = _FakeVersionService()
+
+        async def run() -> httpx.Response:
+            with (
+                patch.object(agent_routes, "_service", return_value=agent_service),
+                patch.object(agent_routes, "_version_service", return_value=version_service),
+                patch.object(agent_routes, "bind_scene", new_callable=AsyncMock) as bind,
+            ):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=self._app()),
+                    base_url="http://test",
+                ) as client:
+                    response = await client.post(
+                        "/platform/agents/source-agent/copy/copied-agent",
+                        json={"name": "复制助手", "scene_code": "P2024147"},
+                    )
+                bind.assert_awaited_once_with("copied-agent", "P2024147")
+            return response
+
+        response = asyncio.run(run())
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(agent_service.calls[0][1], "source-agent")
+        self.assertEqual(agent_service.calls[0][2], "copied-agent")
+        self.assertEqual(agent_service.calls[0][3]["scene_code"], "P2024147")
+        self.assertEqual(version_service.records, [("copied-agent", "P2024147")])
+
+    def test_public_create_has_no_scene_credential(self) -> None:
+        agent_service = _FakePlatformAgentService()
+        version_service = _FakeVersionService()
+
+        async def run() -> httpx.Response:
+            with (
+                patch.object(agent_routes, "_service", return_value=agent_service),
+                patch.object(agent_routes, "_version_service", return_value=version_service),
+                patch.object(agent_routes, "bind_scene", new_callable=AsyncMock) as bind,
+            ):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=self._app()),
+                    base_url="http://test",
+                ) as client:
+                    response = await client.post(
+                        "/platform/agents/plain-agent", json={"name": "普通助手"}
+                    )
+                bind.assert_not_awaited()
+            return response
+
+        response = asyncio.run(run())
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(agent_service.calls[0][2]["scene_code"], "")
+        self.assertEqual(version_service.records, [("plain-agent", PUBLIC_SCENE)])
+
+    def test_get_agent_scene_returns_resolved_scene_code(self) -> None:
+        async def run() -> httpx.Response:
+            with (
+                patch.object(
+                    agent_routes,
+                    "resolve_agent_scene_code",
+                    new=AsyncMock(return_value="P2024146"),
+                ),
+            ):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=self._app()),
+                    base_url="http://test",
+                ) as client:
+                    return await client.get("/platform/agents/scened-agent/scene")
+
+        response = asyncio.run(run())
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(),
+            {"agent_code": "scened-agent", "scene_code": "P2024146"},
+        )
+
+
+    def test_create_generates_agent_code_from_scene_and_name(self) -> None:
+        agent_service = _FakePlatformAgentService()
+        version_service = _FakeVersionService()
+
+        async def run() -> httpx.Response:
+            with (
+                patch.object(agent_routes, "_service", return_value=agent_service),
+                patch.object(agent_routes, "_version_service", return_value=version_service),
+                patch.object(agent_routes, "bind_scene", new_callable=AsyncMock) as bind,
+            ):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=self._app()),
+                    base_url="http://test",
+                ) as client:
+                    response = await client.post(
+                        "/platform/agents",
+                        json={"name": "Writer Agent", "scene_code": "P2024146"},
+                    )
+                bind.assert_awaited_once_with("P2024146_writer_agent", "P2024146")
+            return response
+
+        response = asyncio.run(run())
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(agent_service.calls[0][1], "P2024146_writer_agent")
+        self.assertEqual(version_service.records, [("P2024146_writer_agent", "P2024146")])
+
+    def test_create_without_name_is_rejected_when_generating(self) -> None:
+        async def run() -> httpx.Response:
+            with patch.object(
+                agent_routes, "_service", return_value=_FakePlatformAgentService()
+            ):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=self._app()),
+                    base_url="http://test",
+                ) as client:
+                    return await client.post("/platform/agents", json={})
+
+        self.assertEqual(asyncio.run(run()).status_code, 400)
+
+    def test_explicit_agent_code_wins_over_generation(self) -> None:
+        agent_service = _FakePlatformAgentService()
+        version_service = _FakeVersionService()
+
+        async def run() -> httpx.Response:
+            with (
+                patch.object(agent_routes, "_service", return_value=agent_service),
+                patch.object(agent_routes, "_version_service", return_value=version_service),
+                patch.object(agent_routes, "bind_scene", new_callable=AsyncMock),
+            ):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=self._app()),
+                    base_url="http://test",
+                ) as client:
+                    return await client.post(
+                        "/platform/agents",
+                        json={"name": "固定标识", "agent_code": "fixed-agent"},
+                    )
+
+        self.assertEqual(asyncio.run(run()).status_code, 200)
+        self.assertEqual(agent_service.calls[0][1], "fixed-agent")
+
+    def test_copy_generates_agent_code_for_target_scene(self) -> None:
+        agent_service = _FakePlatformAgentService()
+        version_service = _FakeVersionService()
+
+        async def run() -> httpx.Response:
+            with (
+                patch.object(agent_routes, "_service", return_value=agent_service),
+                patch.object(agent_routes, "_version_service", return_value=version_service),
+                patch.object(agent_routes, "bind_scene", new_callable=AsyncMock) as bind,
+            ):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=self._app()),
+                    base_url="http://test",
+                ) as client:
+                    response = await client.post(
+                        "/platform/agents/source-agent/copy",
+                        json={"name": "Copy Agent", "scene_code": "P2024147"},
+                    )
+                bind.assert_awaited_once_with("P2024147_copy_agent", "P2024147")
+            return response
+
+        response = asyncio.run(run())
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(agent_service.calls[0][2], "P2024147_copy_agent")
+        self.assertEqual(version_service.records, [("P2024147_copy_agent", "P2024147")])
+
+    def test_illegal_explicit_code_returns_400_before_sdk_call(self) -> None:
+        agent_service = _FakePlatformAgentService()
+
+        async def run() -> httpx.Response:
+            with patch.object(agent_routes, "_service", return_value=agent_service):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=self._app()),
+                    base_url="http://test",
+                ) as client:
+                    return await client.post(
+                        "/platform/agents",
+                        json={"name": "非法标识", "agent_code": "bad code"},
+                    )
+
+        response = asyncio.run(run())
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(agent_service.calls, [])
+
+    def test_availability_reports_free_and_taken_codes(self) -> None:
+        taken = {"leave_assistant"}
+
+        async def run(code: str) -> dict[str, Any]:
+            with patch.object(
+                agent_routes,
+                "_service",
+                return_value=_FakePlatformAgentService(existing=taken),
+            ):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=self._app()),
+                    base_url="http://test",
+                ) as client:
+                    response = await client.get(
+                        "/platform/agents/availability", params={"agent_code": code}
+                    )
+                    self.assertEqual(response.status_code, 200)
+                    return response.json()
+
+        self.assertTrue(asyncio.run(run("new_agent"))["available"])
+        self.assertFalse(asyncio.run(run("leave_assistant"))["available"])
+
+    def test_availability_rejects_illegal_code(self) -> None:
+        async def run() -> httpx.Response:
+            with patch.object(agent_routes, "_service", return_value=_FakePlatformAgentService()):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=self._app()),
+                    base_url="http://test",
+                ) as client:
+                    return await client.get(
+                        "/platform/agents/availability", params={"agent_code": "bad code"}
+                    )
+
+        self.assertEqual(asyncio.run(run()).status_code, 400)
+
+    def test_explicit_code_conflict_returns_409(self) -> None:
+        class _ConflictService(_FakePlatformAgentService):
+            async def create_agent(self, agent_code: str, payload: dict[str, Any]) -> dict[str, Any]:
+                raise ManageClientError(409, "duplicate agent_code")
+
+        async def run() -> httpx.Response:
+            with (
+                patch.object(agent_routes, "_service", return_value=_ConflictService()),
+                patch.object(agent_routes, "_version_service", return_value=_FakeVersionService()),
+                patch.object(agent_routes, "bind_scene", new_callable=AsyncMock),
+            ):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=self._app()),
+                    base_url="http://test",
+                ) as client:
+                    return await client.post(
+                        "/platform/agents",
+                        json={"name": "冲突验证", "agent_code": "taken-agent"},
+                    )
+
+        response = asyncio.run(run())
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("taken-agent", response.json()["detail"])
+
+    def test_copy_honours_explicit_agent_code(self) -> None:
+        agent_service = _FakePlatformAgentService()
+        version_service = _FakeVersionService()
+
+        async def run() -> httpx.Response:
+            with (
+                patch.object(agent_routes, "_service", return_value=agent_service),
+                patch.object(agent_routes, "_version_service", return_value=version_service),
+                patch.object(agent_routes, "bind_scene", new_callable=AsyncMock),
+            ):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=self._app()),
+                    base_url="http://test",
+                ) as client:
+                    return await client.post(
+                        "/platform/agents/source-agent/copy",
+                        json={"name": "副本", "agent_code": "fixed-copy"},
+                    )
+
+        self.assertEqual(asyncio.run(run()).status_code, 200)
+        self.assertEqual(agent_service.calls[0][2], "fixed-copy")
+
+class TestSceneCredentialBinding(unittest.TestCase):
+    def test_ensure_scene_credential_returns_created_id(self) -> None:
+        class EmptyRepository:
+            async def list(self, domain: str, filters: Any = None) -> list[dict[str, Any]]:
+                return []
+
+        async def run() -> str:
+            with (
+                patch.object(
+                    product_credentials,
+                    "get_product_repository",
+                    return_value=EmptyRepository(),
+                ),
+                patch.object(
+                    product_credentials,
+                    "create_credential",
+                    new_callable=AsyncMock,
+                    return_value={"credential_id": "cred-1"},
+                ) as create,
+            ):
+                credential_id = await product_credentials.ensure_scene_credential(
+                    "P2024146"
+                )
+                create.assert_awaited_once()
+            return credential_id
+
+        self.assertEqual(asyncio.run(run()), "cred-1")
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..ids import normalize_agent_id
+from ..ids import normalize_agent_code
 from ..sdk.manage_client import ManageClient
 
 
@@ -28,23 +28,23 @@ class ToolService:
 
     async def bind(
         self,
-        agent_id: str,
+        agent_code: str,
         tool_code: str,
         tool_name: str | None = None,
         tool_filter: dict[str, Any] | None = None,
     ) -> Any:
         return await self.client.bind_tool_via_profile(
-            normalize_agent_id(agent_id),
+            normalize_agent_code(agent_code),
             tool_code,
             tool_filter,
         )
 
-    async def unbind(self, agent_id: str, tool_code: str) -> Any:
+    async def unbind(self, agent_code: str, tool_code: str) -> Any:
         return await self.client.unbind_tool_via_profile(
-            normalize_agent_id(agent_id), tool_code
+            normalize_agent_code(agent_code), tool_code
         )
 
-    async def list_bound(self, agent_id: str) -> Any:
+    async def list_bound(self, agent_code: str) -> Any:
         return await self.client.list_resources(
-            "agent-tools", keyword=normalize_agent_id(agent_id)
+            "agent-tools", keyword=normalize_agent_code(agent_code)
         )

@@ -40,12 +40,12 @@ class MemoryPolicyPort(Protocol):
     框架未暴露 HTTP 路由，只能同进程读写；实现必须保证写后运行态立即生效。
     """
 
-    def get(self, agent_id: str) -> dict[str, Any] | None:
+    def get(self, agent_code: str) -> dict[str, Any] | None:
         """读取单个 Agent 的记忆策略。"""
         ...
 
     def list(self) -> dict[str, dict[str, Any]]:
-        """读取全部策略，返回 ``{agent_id: policy}``。"""
+        """读取全部策略，返回 ``{agent_code: policy}``。"""
         ...
 
     async def replace(self, policies: dict[str, dict[str, Any]]) -> None:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..ids import normalize_agent_id
+from ..ids import normalize_agent_code
 from ..sdk.manage_client import ManageClient
 
 
@@ -23,20 +23,20 @@ class SkillService:
 
     async def bind(
         self,
-        agent_id: str,
+        agent_code: str,
         skill_code: str,
         skill_name: str | None = None,
     ) -> Any:
         return await self.client.bind_skill_via_profile(
-            normalize_agent_id(agent_id), skill_code, skill_name
+            normalize_agent_code(agent_code), skill_code, skill_name
         )
 
-    async def unbind(self, agent_id: str, skill_code: str) -> Any:
+    async def unbind(self, agent_code: str, skill_code: str) -> Any:
         return await self.client.unbind_skill_via_profile(
-            normalize_agent_id(agent_id), skill_code
+            normalize_agent_code(agent_code), skill_code
         )
 
-    async def list_bound(self, agent_id: str) -> Any:
+    async def list_bound(self, agent_code: str) -> Any:
         return await self.client.list_resources(
-            "agent-skills", keyword=normalize_agent_id(agent_id)
+            "agent-skills", keyword=normalize_agent_code(agent_code)
         )

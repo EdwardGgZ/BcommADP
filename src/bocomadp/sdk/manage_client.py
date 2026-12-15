@@ -21,7 +21,7 @@ class ManageClientError(RuntimeError):
 
 
 class ManageClient:
-    """把平台 agent_id 映射为 SDK agent_code 后调用 manage API。"""
+    """把平台 agent_code 映射为 SDK agent_code 后调用 manage API。"""
 
     def __init__(
         self,
@@ -125,7 +125,7 @@ class ManageClient:
 
     async def bind_skill(
         self,
-        agent_id: str,
+        agent_code: str,
         skill_code: str,
         skill_name: str | None = None,
     ) -> Any:
@@ -133,28 +133,28 @@ class ManageClient:
         return await self.create_resource(
             "agent-skills",
             {
-                "agent_code": to_agent_code(agent_id),
+                "agent_code": to_agent_code(agent_code),
                 "skill_code": skill_code,
                 "skill_name": skill_name or skill_code,
             },
         )
 
-    async def unbind_skill(self, agent_id: str, skill_code: str) -> Any:
+    async def unbind_skill(self, agent_code: str, skill_code: str) -> Any:
         """解除 Agent 技能绑定。"""
         return await self.delete_resource(
-            "agent-skills", to_agent_code(agent_id), skill_code
+            "agent-skills", to_agent_code(agent_code), skill_code
         )
 
     async def bind_tool(
         self,
-        agent_id: str,
+        agent_code: str,
         tool_code: str,
         tool_name: str | None = None,
         tool_filter: dict[str, Any] | None = None,
     ) -> Any:
         """给 Agent 绑定 MCP 工具。"""
         payload: dict[str, Any] = {
-            "agent_code": to_agent_code(agent_id),
+            "agent_code": to_agent_code(agent_code),
             "tool_code": tool_code,
             "tool_name": tool_name or tool_code,
         }
@@ -162,10 +162,10 @@ class ManageClient:
             payload["tool_filter"] = tool_filter
         return await self.create_resource("agent-tools", payload)
 
-    async def unbind_tool(self, agent_id: str, tool_code: str) -> Any:
+    async def unbind_tool(self, agent_code: str, tool_code: str) -> Any:
         """解除 Agent MCP 工具绑定。"""
         return await self.delete_resource(
-            "agent-tools", to_agent_code(agent_id), tool_code
+            "agent-tools", to_agent_code(agent_code), tool_code
         )
 
     async def list_agents(
@@ -184,10 +184,10 @@ class ManageClient:
         )
 
     async def create_agent(
-        self, agent_id: str, payload: dict[str, Any]
+        self, agent_code: str, payload: dict[str, Any]
     ) -> Any:
-        """按平台 agent_id 创建 SDK Agent。"""
-        agent_code = to_agent_code(agent_id)
+        """按平台 agent_code 创建 SDK Agent。"""
+        agent_code = to_agent_code(agent_code)
         body = dict(payload)
         body["agent_code"] = agent_code
         return await self._request(
@@ -196,56 +196,56 @@ class ManageClient:
             payload=body,
         )
 
-    async def get_agent(self, agent_id: str) -> Any:
+    async def get_agent(self, agent_code: str) -> Any:
         """读取 Agent 基础配置。"""
-        agent_code = to_agent_code(agent_id)
+        agent_code = to_agent_code(agent_code)
         return await self._request(
             "GET", f"{self.settings.manage_prefix}/agents/{agent_code}"
         )
 
     async def update_agent(
-        self, agent_id: str, payload: dict[str, Any]
+        self, agent_code: str, payload: dict[str, Any]
     ) -> Any:
         """更新 Agent 基础配置。"""
-        agent_code = to_agent_code(agent_id)
+        agent_code = to_agent_code(agent_code)
         return await self._request(
             "PUT",
             f"{self.settings.manage_prefix}/agents/{agent_code}",
             payload=payload,
         )
 
-    async def get_profile(self, agent_id: str) -> Any:
+    async def get_profile(self, agent_code: str) -> Any:
         """读取 Agent profile 聚合配置。"""
-        agent_code = to_agent_code(agent_id)
+        agent_code = to_agent_code(agent_code)
         return await self._request(
             "GET",
             f"{self.settings.manage_prefix}/agents/{agent_code}/profile",
         )
 
     async def update_profile(
-        self, agent_id: str, payload: dict[str, Any]
+        self, agent_code: str, payload: dict[str, Any]
     ) -> Any:
         """更新 Agent profile 聚合配置。"""
-        agent_code = to_agent_code(agent_id)
+        agent_code = to_agent_code(agent_code)
         return await self._request(
             "PUT",
             f"{self.settings.manage_prefix}/agents/{agent_code}/profile",
             payload=payload,
         )
 
-    async def delete_agent(self, agent_id: str) -> Any:
+    async def delete_agent(self, agent_code: str) -> Any:
         """删除 Agent。"""
-        agent_code = to_agent_code(agent_id)
+        agent_code = to_agent_code(agent_code)
         return await self._request(
             "DELETE", f"{self.settings.manage_prefix}/agents/{agent_code}"
         )
 
-    async def export_agents(self, agent_ids: list[str]) -> Any:
+    async def export_agents(self, agent_codes: list[str]) -> Any:
         """导出包含 skills/tools 绑定的完整配置包。"""
         return await self._request(
             "POST",
             f"{self.settings.manage_prefix}/agents/export",
-            payload={"agentCodes": [to_agent_code(i) for i in agent_ids]},
+            payload={"agentCodes": [to_agent_code(code) for code in agent_codes]},
         )
 
     async def import_agents(self, package: dict[str, Any]) -> Any:
@@ -382,48 +382,59 @@ class ManageClient:
         return normalized
 
     async def bind_skill_via_profile(
-        self, agent_id: str, skill_code: str, skill_name: str | None = None
+        self, agent_code: str, skill_code: str, skill_name: str | None = None
     ) -> Any:
         """通过 profile 全量覆盖技能绑定（SDK 写后自动热更）。"""
-        profile = await self.get_profile(agent_id)
+        profile = await self.get_profile(agent_code)
         skills = self._skill_codes(profile.get("skills") or [])
         if skill_code not in skills:
             skills.append(skill_code)
-        return await self.update_profile(agent_id, {"skills": skills})
+        return await self.update_profile(agent_code, {"skills": skills})
 
-    async def unbind_skill_via_profile(self, agent_id: str, skill_code: str) -> Any:
-        profile = await self.get_profile(agent_id)
+    async def bind_skills_via_profile(
+        self, agent_code: str, skill_codes: list[str]
+    ) -> Any:
+        """一次读写把多个技能绑定到同一 agent。"""
+        profile = await self.get_profile(agent_code)
+        skills = self._skill_codes(profile.get("skills") or [])
+        for skill_code in skill_codes:
+            if skill_code and skill_code not in skills:
+                skills.append(skill_code)
+        return await self.update_profile(agent_code, {"skills": skills})
+
+    async def unbind_skill_via_profile(self, agent_code: str, skill_code: str) -> Any:
+        profile = await self.get_profile(agent_code)
         skills = [
             s for s in self._skill_codes(profile.get("skills") or [])
             if s != skill_code
         ]
-        return await self.update_profile(agent_id, {"skills": skills})
+        return await self.update_profile(agent_code, {"skills": skills})
 
     async def bind_tool_via_profile(
         self,
-        agent_id: str,
+        agent_code: str,
         tool_code: str,
         tool_filter: dict[str, Any] | None = None,
     ) -> Any:
         """通过 profile 全量覆盖工具绑定（SDK 写后自动热更）。"""
-        profile = await self.get_profile(agent_id)
+        profile = await self.get_profile(agent_code)
         tools = self._normalize_tools(profile.get("tools") or [])
         for index, item in enumerate(tools):
             code = item if isinstance(item, str) else item.get("tool_code")
             if code == tool_code:
                 if tool_filter:
                     tools[index] = {"tool_code": tool_code, "tool_filter": tool_filter}
-                return await self.update_profile(agent_id, {"tools": tools})
+                return await self.update_profile(agent_code, {"tools": tools})
         tools.append(
             {"tool_code": tool_code, "tool_filter": tool_filter}
             if tool_filter else tool_code
         )
-        return await self.update_profile(agent_id, {"tools": tools})
+        return await self.update_profile(agent_code, {"tools": tools})
 
-    async def unbind_tool_via_profile(self, agent_id: str, tool_code: str) -> Any:
-        profile = await self.get_profile(agent_id)
+    async def unbind_tool_via_profile(self, agent_code: str, tool_code: str) -> Any:
+        profile = await self.get_profile(agent_code)
         tools = [
             item for item in self._normalize_tools(profile.get("tools") or [])
             if (item if isinstance(item, str) else item.get("tool_code")) != tool_code
         ]
-        return await self.update_profile(agent_id, {"tools": tools})
+        return await self.update_profile(agent_code, {"tools": tools})

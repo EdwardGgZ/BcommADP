@@ -22,12 +22,12 @@ def _service() -> MonitorService:
 async def overview(
     start: date | None = Query(default=None),
     end: date | None = Query(default=None),
-    agent_id: str | None = Query(default=None),
+    agent_code: str | None = Query(default=None),
     days: int = Query(default=30, ge=1, le=365),
 ) -> dict:
     return envelope(
         await _service().overview(
-            start=start, end=end, agent_id=agent_id, days=days
+            start=start, end=end, agent_code=agent_code, days=days
         )
     )
 
@@ -36,11 +36,11 @@ async def overview(
 async def trend(
     start: date | None = Query(default=None),
     end: date | None = Query(default=None),
-    agent_id: str | None = Query(default=None),
+    agent_code: str | None = Query(default=None),
     days: int = Query(default=30, ge=1, le=365),
 ) -> dict:
     return envelope(
         await _service().trend(
-            start=start, end=end, agent_id=agent_id, days=days
+            start=start, end=end, agent_code=agent_code, days=days
         )
     )
