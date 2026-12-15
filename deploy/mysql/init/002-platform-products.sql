@@ -75,13 +75,13 @@ CREATE TABLE IF NOT EXISTS platform_skills (
 CREATE TABLE IF NOT EXISTS platform_schedules (
     id          VARCHAR(255) NOT NULL,
     user_id     VARCHAR(255) NOT NULL,
-    agent_id    VARCHAR(255) NOT NULL,
+    agent_code  VARCHAR(255) NOT NULL,
     created_at  DATETIME(6)  NOT NULL,
     updated_at  DATETIME(6)  NOT NULL,
     payload     JSON         NOT NULL,
     PRIMARY KEY (id),
     KEY ix_psched_user (user_id),
-    KEY ix_psched_agent (agent_id)
+    KEY ix_psched_agent (agent_code)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Hub 卡片快照（本地卡片目录，替代外部 GitHub/ClawHub）
@@ -100,13 +100,13 @@ CREATE TABLE IF NOT EXISTS platform_hub_cards (
 CREATE TABLE IF NOT EXISTS platform_operation_logs (
     id          VARCHAR(255) NOT NULL,
     user_id     VARCHAR(255) NOT NULL,
-    agent_id    VARCHAR(255) NULL,
+    agent_code  VARCHAR(255) NULL,
     action      VARCHAR(100) NOT NULL,
     created_at  DATETIME(6)  NOT NULL,
     payload     JSON         NOT NULL,
     PRIMARY KEY (id),
     KEY ix_pol_user (user_id),
-    KEY ix_pol_agent (agent_id),
+    KEY ix_pol_agent (agent_code),
     KEY ix_pol_created (created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -114,23 +114,23 @@ CREATE TABLE IF NOT EXISTS platform_operation_logs (
 CREATE TABLE IF NOT EXISTS platform_agent_configs (
     id          VARCHAR(255) NOT NULL,
     user_id     VARCHAR(255) NOT NULL,
-    agent_id    VARCHAR(255) NOT NULL,
+    agent_code  VARCHAR(255) NOT NULL,
     config_type VARCHAR(64)  NOT NULL COMMENT 'cross_search_config|cross_search_refs|memory',
     created_at  DATETIME(6)  NOT NULL,
     updated_at  DATETIME(6)  NOT NULL,
     payload     JSON         NOT NULL,
     PRIMARY KEY (id),
-    UNIQUE KEY uq_pac_agent_type (agent_id, config_type)
+    UNIQUE KEY uq_pac_agent_type (agent_code, config_type)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Agent 与凭证绑定关系（独立于凭证本体，凭证可复用）
 CREATE TABLE IF NOT EXISTS platform_agent_credentials (
     id            VARCHAR(255) NOT NULL,
     user_id       VARCHAR(255) NOT NULL,
-    agent_id      VARCHAR(255) NOT NULL,
+    agent_code  VARCHAR(255) NOT NULL,
     credential_id VARCHAR(255) NOT NULL,
     created_at    DATETIME(6)  NOT NULL,
     payload       JSON         NOT NULL,
     PRIMARY KEY (id),
-    UNIQUE KEY uq_pac_agent_cred (agent_id, credential_id)
+    UNIQUE KEY uq_pac_agent_cred (agent_code, credential_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

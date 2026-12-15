@@ -60,27 +60,27 @@ _COLUMNS: dict[str, tuple[str, ...]] = {
     ),
     "mcps": ("id", "user_id", "name", "created_at", "updated_at", "payload"),
     "skills": ("id", "user_id", "name", "created_at", "updated_at", "payload"),
-    "schedules": ("id", "user_id", "agent_id", "created_at", "updated_at", "payload"),
+    "schedules": ("id", "user_id", "agent_code", "created_at", "updated_at", "payload"),
     "hub_cards": ("id", "hub_id", "card_type", "created_at", "updated_at", "payload"),
-    "operation_logs": ("id", "user_id", "agent_id", "action", "created_at", "payload"),
+    "operation_logs": ("id", "user_id", "agent_code", "action", "created_at", "payload"),
     "agent_configs": (
-        "id", "user_id", "agent_id", "config_type",
+        "id", "user_id", "agent_code", "config_type",
         "created_at", "updated_at", "payload",
     ),
     "agent_credentials": (
-        "id", "user_id", "agent_id", "credential_id", "created_at", "payload",
+        "id", "user_id", "agent_code", "credential_id", "created_at", "payload",
     ),
     "users": ("id", "user_id", "created_at", "updated_at", "payload"),
     "roles": ("id", "user_id", "created_at", "updated_at", "payload"),
-    "market_agents": ("id", "user_id", "agent_id", "status", "created_at", "updated_at", "payload"),
-    "market_reviews": ("id", "user_id", "agent_id", "status", "created_at", "updated_at", "payload"),
+    "market_agents": ("id", "user_id", "agent_code", "status", "created_at", "updated_at", "payload"),
+    "market_reviews": ("id", "user_id", "agent_code", "status", "created_at", "updated_at", "payload"),
     "reviewers": ("id", "user_id", "created_at", "updated_at", "payload"),
     "templates": ("id", "user_id", "created_at", "updated_at", "payload"),
     "template_categories": ("id", "user_id", "created_at", "updated_at", "payload"),
-    "teams": ("id", "user_id", "agent_id", "created_at", "updated_at", "payload"),
-    "team_members": ("id", "user_id", "agent_id", "created_at", "updated_at", "payload"),
-    "concurrency_limits": ("id", "user_id", "agent_id", "created_at", "updated_at", "payload"),
-    "usage_records": ("id", "user_id", "agent_id", "created_at", "updated_at", "payload"),
+    "teams": ("id", "user_id", "agent_code", "created_at", "updated_at", "payload"),
+    "team_members": ("id", "user_id", "agent_code", "created_at", "updated_at", "payload"),
+    "concurrency_limits": ("id", "user_id", "agent_code", "created_at", "updated_at", "payload"),
+    "usage_records": ("id", "user_id", "agent_code", "created_at", "updated_at", "payload"),
     "uploads": ("id", "user_id", "created_at", "updated_at", "payload"),
     "hub_favorites": ("id", "user_id", "created_at", "updated_at", "payload"),
 }
@@ -196,7 +196,7 @@ class MySqlProductRepository:
             "id": record["id"],
             "user_id": record.get("user_id", ""),
             "name": record.get("name", ""),
-            "agent_id": record.get("agent_id", ""),
+            "agent_code": record.get("agent_code", ""),
             "knowledge_base_id": record.get("knowledge_base_id", ""),
             "status": record.get("status", "pending"),
             "hub_id": record.get("hub_id", ""),
@@ -292,7 +292,7 @@ def _json(value: Any) -> str:
 def _payload(record: dict[str, Any]) -> dict[str, Any]:
     """提升到列以外的字段进 payload。"""
     lifted = {
-        "id", "user_id", "name", "agent_id", "knowledge_base_id",
+        "id", "user_id", "name", "agent_code", "knowledge_base_id",
         "status", "hub_id", "card_type", "action", "created_at", "updated_at",
         "config_type", "credential_id",
     }
@@ -350,7 +350,7 @@ CREATE TABLE IF NOT EXISTS platform_skills (
     payload JSON NOT NULL, PRIMARY KEY (id), UNIQUE KEY uq_pskill_user_name (user_id, name)
 );
 CREATE TABLE IF NOT EXISTS platform_schedules (
-    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL, agent_id VARCHAR(255) NOT NULL,
+    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL, agent_code VARCHAR(255) NOT NULL,
     created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
     payload JSON NOT NULL, PRIMARY KEY (id), KEY ix_psched_user (user_id)
 );
@@ -360,22 +360,22 @@ CREATE TABLE IF NOT EXISTS platform_hub_cards (
     payload JSON NOT NULL, PRIMARY KEY (id), KEY ix_phub_type (hub_id, card_type)
 );
 CREATE TABLE IF NOT EXISTS platform_operation_logs (
-    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL, agent_id VARCHAR(255),
+    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL, agent_code VARCHAR(255),
     action VARCHAR(100) NOT NULL, created_at DATETIME(6) NOT NULL,
     payload JSON NOT NULL, PRIMARY KEY (id), KEY ix_pol_created (created_at)
 );
 CREATE TABLE IF NOT EXISTS platform_agent_configs (
     id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
-    agent_id VARCHAR(255) NOT NULL, config_type VARCHAR(64) NOT NULL,
+    agent_code VARCHAR(255) NOT NULL, config_type VARCHAR(64) NOT NULL,
     created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
     payload JSON NOT NULL,
-    PRIMARY KEY (id), UNIQUE KEY uq_pac_agent_type (agent_id, config_type)
+    PRIMARY KEY (id), UNIQUE KEY uq_pac_agent_type (agent_code, config_type)
 );
 CREATE TABLE IF NOT EXISTS platform_agent_credentials (
     id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
-    agent_id VARCHAR(255) NOT NULL, credential_id VARCHAR(255) NOT NULL,
+    agent_code VARCHAR(255) NOT NULL, credential_id VARCHAR(255) NOT NULL,
     created_at DATETIME(6) NOT NULL, payload JSON NOT NULL,
-    PRIMARY KEY (id), UNIQUE KEY uq_pac_agent_cred (agent_id, credential_id)
+    PRIMARY KEY (id), UNIQUE KEY uq_pac_agent_cred (agent_code, credential_id)
 );
 CREATE TABLE IF NOT EXISTS platform_users (
     id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
@@ -389,15 +389,15 @@ CREATE TABLE IF NOT EXISTS platform_roles (
 );
 CREATE TABLE IF NOT EXISTS platform_market_agents (
     id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
-    agent_id VARCHAR(255) NOT NULL, status VARCHAR(32) NOT NULL DEFAULT 'draft',
+    agent_code VARCHAR(255) NOT NULL, status VARCHAR(32) NOT NULL DEFAULT 'draft',
     created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id), UNIQUE KEY uq_pma_agent (agent_id)
+    payload JSON NOT NULL, PRIMARY KEY (id), UNIQUE KEY uq_pma_agent (agent_code)
 );
 CREATE TABLE IF NOT EXISTS platform_market_reviews (
     id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
-    agent_id VARCHAR(255) NOT NULL, status VARCHAR(32) NOT NULL DEFAULT 'pending',
+    agent_code VARCHAR(255) NOT NULL, status VARCHAR(32) NOT NULL DEFAULT 'pending',
     created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id), KEY ix_pmr_agent (agent_id)
+    payload JSON NOT NULL, PRIMARY KEY (id), KEY ix_pmr_agent (agent_code)
 );
 CREATE TABLE IF NOT EXISTS platform_reviewers (
     id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
@@ -416,27 +416,27 @@ CREATE TABLE IF NOT EXISTS platform_template_categories (
 );
 CREATE TABLE IF NOT EXISTS platform_teams (
     id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
-    agent_id VARCHAR(255) NOT NULL,
+    agent_code VARCHAR(255) NOT NULL,
     created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id), UNIQUE KEY uq_pteam_agent (agent_id)
+    payload JSON NOT NULL, PRIMARY KEY (id), UNIQUE KEY uq_pteam_agent (agent_code)
 );
 CREATE TABLE IF NOT EXISTS platform_team_members (
     id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
-    agent_id VARCHAR(255) NOT NULL,
+    agent_code VARCHAR(255) NOT NULL,
     created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id), KEY ix_ptm_agent (agent_id)
+    payload JSON NOT NULL, PRIMARY KEY (id), KEY ix_ptm_agent (agent_code)
 );
 CREATE TABLE IF NOT EXISTS platform_concurrency_limits (
     id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
-    agent_id VARCHAR(255) NOT NULL,
+    agent_code VARCHAR(255) NOT NULL,
     created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id), UNIQUE KEY uq_pcl_agent (agent_id)
+    payload JSON NOT NULL, PRIMARY KEY (id), UNIQUE KEY uq_pcl_agent (agent_code)
 );
 CREATE TABLE IF NOT EXISTS platform_usage_records (
     id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
-    agent_id VARCHAR(255) NOT NULL,
+    agent_code VARCHAR(255) NOT NULL,
     created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id), KEY ix_pur_agent (agent_id), KEY ix_pur_created (created_at)
+    payload JSON NOT NULL, PRIMARY KEY (id), KEY ix_pur_agent (agent_code), KEY ix_pur_created (created_at)
 );
 CREATE TABLE IF NOT EXISTS platform_uploads (
     id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,

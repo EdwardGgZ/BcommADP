@@ -109,41 +109,6 @@ class MySqlRepository:
             for statement in _TABLES.split(";"):
                 if statement.strip():
                     await conn.execute(text(statement))
-            await self._ensure_scene_binding_pk(conn)
-
-    @staticmethod
-    async def _ensure_scene_binding_pk(conn: Any) -> None:
-        """把旧的单列主键升级为 (scene_code, agent_code)，幂等。
-
-        历史部署的 platform_scene_binding 主键只有 scene_code，一个场景
-        只能持有一个绑定；这里按实际主键列判断，仅旧结构才重建主键。
-        """
-        from sqlalchemy import text
-
-        result = await conn.execute(
-            text(
-                """
-                SELECT COLUMN_NAME
-                FROM information_schema.STATISTICS
-                WHERE TABLE_SCHEMA = DATABASE()
-                  AND TABLE_NAME = 'platform_scene_binding'
-                  AND INDEX_NAME = 'PRIMARY'
-                ORDER BY SEQ_IN_INDEX
-                """
-            )
-        )
-        columns = [row[0] for row in result]
-        if columns == ["scene_code", "agent_code"]:
-            return
-        await conn.execute(
-            text(
-                """
-                ALTER TABLE platform_scene_binding
-                    DROP PRIMARY KEY,
-                    ADD PRIMARY KEY (scene_code, agent_code)
-                """
-            )
-        )
 
     def _sql(self) -> Any:
         from sqlalchemy import text
