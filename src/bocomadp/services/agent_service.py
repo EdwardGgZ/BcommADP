@@ -51,6 +51,7 @@ _SDK_RESPONSE_TO_PLATFORM: dict[str, str] = {
 # 只复制 Agent 配置字段；SDK 托管的 id / agentId / 时间戳不进入创建载荷。
 _COPYABLE_AGENT_FIELDS: tuple[str, ...] = (
     "name",
+    "agent_type",
     "description",
     "system_prompt",
     "model_name",

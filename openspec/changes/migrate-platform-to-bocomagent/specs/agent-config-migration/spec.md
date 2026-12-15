@@ -124,6 +124,8 @@
 - **WHEN** 管理端操作模板或市场条目
 - **THEN** 元数据 MUST 存业务侧自建表，Agent 本体 MUST 经 `/api/manage/*` 创建
 - **AND** MUST NOT 依赖 SDK 调试管理台的产品化能力
+- **AND** 模板 MUST 支持单个智能体、专家团、多智能体组合三种类型；模板收录 MUST 仅 reviewer 可操作
+- **AND** 使用模板 MUST 整组复制到当前用户的无归属开发空间，专家团复制成员与团队关系，MUST NOT 复制技能、工具绑定与凭证
 
 #### Scenario: 对话式工厂与复制
 

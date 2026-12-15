@@ -231,7 +231,8 @@
 - **审批**：审批人来自 `platform_reviewers`（一行一个工号，冷启动种子 `admin`，末位保护至少保留一人）；`GET /api/agent/market/my-role` 以 `X-User-ID` 优先判定角色；非 reviewer 调用审批及名单接口 403。通过后市场行置 `published`；驳回必须填写理由，市场行置 `rejected`；已办结重复审批 409；审批通过不修改 SDK 运行态 `status`。
 - **市场可见性**：`GET /api/agent/market` 默认仅返回 `published`，管理侧查状态传 `status=all`；`GET /platform/agents` 与 `GET /platform/agents/{agent_code}` 直接回传 `publish_status`（`not_submitted/pending/approved/rejected`）、`publish_info`、`review_reason` 与在途删除状态 `delete_status=pending`。
 - **删除审批**：`DELETE /platform/agents/{agent_code}` 按状态分流——未上架直删并清理平台关联记录；发布审批中 409；已上架（或发布审批已通过）写入 `review_type=delete` 待审并由审批人决定，通过后真删 SDK 智能体并清理平台记录，驳回保留智能体。
-- **前端入口**：复制面向市场使用者，文案为「复制」，入口放在「智能体市场」卡片（平台精品/个人创建），副本先落入当前用户的无归属作用域智能体开发空间，场景归属由用户在开发页按需配置；「智能体开发」只保留查看、调试、发布与删除。
+- **前端入口**：市场卡片对 reviewer 展示「收录」打开模板收录弹窗（支持单个智能体、专家团、多智能体组合），普通用户只保留「对话」；「智能体开发」只保留查看、调试、发布与删除。
+- **模板收录与复用**：模板引用来源智能体而非快照，类型区分 `agent`（单个智能体）、`expert_team`（专家团，含主控与成员）、`multi_agent`（多智能体组合包）；收录仅 reviewer 可操作，后端校验类型与来源并去重。模板页「使用模板」经 `POST /api/agent/template/{id}/use` 整组复制到当前用户的无归属开发空间：专家团复制主控、成员与团队配置并重映射引用，多智能体逐项复制，全部副本生成新 `agent_code` 并记录首版本；MUST NOT 复制技能、工具绑定与凭证，避免绕过 SkillHub/工具的用户权限。
 - **依据**：原平台 `routers/market.py` 发布审批、`market_review_store.py` 的 `(agent_id, review_type)` 复合键、`role_store.py` reviewer 白名单、`routers/agent.py` 删除分流与 `docs/智能体发布流程.md`。
 - **Alternatives**：发布即上架（跳过审核）——与原平台市场准入口径不符，否决；用 `scene_code` 控制市场可见性——原平台 `scene_code` 仅用于 ELLM 凭证参数且无场景码应属无归属状态，否决。
 
