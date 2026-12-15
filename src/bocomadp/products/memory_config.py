@@ -15,27 +15,27 @@ from ..adapters.bocomagent import get_memory_policy
 router = APIRouter(prefix="/api/memory/config", tags=["platform-memory"])
 
 
-@router.get("/{agent_id}")
-async def get_memory_config(agent_id: str) -> Any:
-    policy = get_memory_policy().get(agent_id)
+@router.get("/{agent_code}")
+async def get_memory_config(agent_code: str) -> Any:
+    policy = get_memory_policy().get(agent_code)
     return policy if policy is not None else {"enabled": False}
 
 
-@router.put("/{agent_id}")
-async def put_memory_config(agent_id: str, payload: dict[str, Any]) -> Any:
+@router.put("/{agent_code}")
+async def put_memory_config(agent_code: str, payload: dict[str, Any]) -> Any:
     data: dict[str, Any] = payload["data"] if "data" in payload else payload
     store = get_memory_policy()
     policies = store.list()
-    policies[agent_id] = data
+    policies[agent_code] = data
     await store.replace(policies)
     return data
 
 
-@router.delete("/{agent_id}", status_code=204)
-async def delete_memory_config(agent_id: str) -> None:
+@router.delete("/{agent_code}", status_code=204)
+async def delete_memory_config(agent_code: str) -> None:
     store = get_memory_policy()
     policies = store.list()
-    policies.pop(agent_id, None)
+    policies.pop(agent_code, None)
     await store.replace(policies)
 
 
@@ -47,6 +47,6 @@ async def list_memory_configs() -> dict[str, Any]:
 
 @router.put("")
 async def put_all_memory_configs(payload: dict[str, Any]) -> dict[str, Any]:
-    """全局配置：payload 为 {agent_id: policy} 映射。"""
+    """全局配置：payload 为 {agent_code: policy} 映射。"""
     await get_memory_policy().replace(payload)
     return payload

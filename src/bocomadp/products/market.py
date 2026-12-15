@@ -1,7 +1,7 @@
 """平台侧智能体市场/审批/模板（SDK 无此能力，借鉴原平台 market/template）。
 
 发布→审核→上架的状态流与模板 CRUD 由平台承载；智能体本体仍存于 SDK，
-市场记录仅引用 agent_id，不复制配置。
+市场记录仅引用 agent_code，不复制配置。
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ def _view(record: dict[str, Any]) -> dict[str, Any]:
     payload = dict(record.get("payload") or {})
     return {
         "id": record["id"],
-        "agent_id": record.get("agent_id", ""),
+        "agent_code": record.get("agent_code", ""),
         "status": record.get("status", "draft"),
         "created_at": record.get("created_at"),
         "updated_at": record.get("updated_at"),
@@ -37,7 +37,7 @@ def _review_view(record: dict[str, Any]) -> dict[str, Any]:
     payload = dict(record.get("payload") or {})
     return {
         "id": record["id"],
-        "agent_id": record.get("agent_id", ""),
+        "agent_code": record.get("agent_code", ""),
         "status": record.get("status", "pending"),
         "created_at": record.get("created_at"),
         **payload,
@@ -81,10 +81,10 @@ async def market_tags() -> dict[str, Any]:
 
 # ── 发布与审核 ──────────────────────────────────────────────────
 
-@router.post("/agent/market/{agent_id}/publish")
-async def publish_agent(agent_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+@router.post("/agent/market/{agent_code}/publish")
+async def publish_agent(agent_code: str, payload: dict[str, Any]) -> dict[str, Any]:
     repo = get_product_repository()
-    records = await repo.list(MARKET, filters={"agent_id": agent_id})
+    records = await repo.list(MARKET, filters={"agent_code": agent_code})
     data = {
         "name": payload.get("name", ""),
         "description": payload.get("description", ""),
@@ -100,7 +100,7 @@ async def publish_agent(agent_id: str, payload: dict[str, Any]) -> dict[str, Any
         record = {
             "id": new_id(),
             "user_id": data["user_id"],
-            "agent_id": agent_id,
+            "agent_code": agent_code,
             "status": "reviewing",
             "payload": data,
             "created_at": now_iso(),
@@ -110,7 +110,7 @@ async def publish_agent(agent_id: str, payload: dict[str, Any]) -> dict[str, Any
     review = {
         "id": new_id(),
         "user_id": data["user_id"],
-        "agent_id": agent_id,
+        "agent_code": agent_code,
         "status": "pending",
         "payload": {"reviewer": "", "comment": ""},
         "created_at": now_iso(),
@@ -144,9 +144,9 @@ async def review_counts() -> dict[str, Any]:
     return {"status_counts": counts}
 
 
-@router.get("/agent/market/reviews/{agent_id}")
-async def get_review(agent_id: str) -> dict[str, Any]:
-    records = await get_product_repository().list(REVIEWS, filters={"agent_id": agent_id})
+@router.get("/agent/market/reviews/{agent_code}")
+async def get_review(agent_code: str) -> dict[str, Any]:
+    records = await get_product_repository().list(REVIEWS, filters={"agent_code": agent_code})
     if not records:
         raise HTTPException(status_code=404, detail="review not found")
     return _review_view(records[0])
@@ -158,7 +158,7 @@ async def _decide(review_id: str, decision: str) -> dict[str, Any]:
     if review is None:
         raise HTTPException(status_code=404, detail="review not found")
     await repo.update(REVIEWS, review_id, {"status": decision, "updated_at": now_iso()})
-    markets = await repo.list(MARKET, filters={"agent_id": review["agent_id"]})
+    markets = await repo.list(MARKET, filters={"agent_code": review["agent_code"]})
     if markets:
         await repo.update(
             MARKET,
@@ -168,7 +168,7 @@ async def _decide(review_id: str, decision: str) -> dict[str, Any]:
     if decision == "approved":
         try:
             await ManageClient(SdkAdapterSettings.from_env()).update_agent(
-                review["agent_id"], {"status": 1}
+                review["agent_code"], {"status": 1}
             )
         except ManageClientError as exc:
             raise HTTPException(status_code=502, detail=exc.detail) from exc
@@ -185,12 +185,12 @@ async def reject_review(review_id: str) -> dict[str, Any]:
     return await _decide(review_id, "rejected")
 
 
-@router.put("/agent/market/{agent_id}")
+@router.put("/agent/market/{agent_code}")
 async def update_market_agent(
-    agent_id: str, payload: dict[str, Any]
+    agent_code: str, payload: dict[str, Any]
 ) -> dict[str, Any]:
     repo = get_product_repository()
-    records = await repo.list(MARKET, filters={"agent_id": agent_id})
+    records = await repo.list(MARKET, filters={"agent_code": agent_code})
     if not records:
         raise HTTPException(status_code=404, detail="market agent not found")
     updated = await repo.update(
@@ -200,10 +200,10 @@ async def update_market_agent(
     return _view(updated or records[0])
 
 
-@router.delete("/agent/market/{agent_id}", status_code=204)
-async def unpublish_agent(agent_id: str) -> None:
+@router.delete("/agent/market/{agent_code}", status_code=204)
+async def unpublish_agent(agent_code: str) -> None:
     repo = get_product_repository()
-    for record in await repo.list(MARKET, filters={"agent_id": agent_id}):
+    for record in await repo.list(MARKET, filters={"agent_code": agent_code}):
         await repo.delete(MARKET, record["id"])
 
 

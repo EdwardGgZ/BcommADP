@@ -78,26 +78,34 @@ async def list_starred_skills(user_id: str = "admin") -> dict[str, Any]:
 
 @router.post("/workspace/skill/ensure")
 async def ensure_skill(payload: dict[str, Any]) -> dict[str, Any]:
-    """确保技能已落地到 agent；复用 SDK manage 的 from-hub 装配语义。"""
+    """把一批技能装配到指定 agent：读一次 profile、一次写回。
+
+    请求体：``{"agent_code": "...", "skill_codes": ["..."]}``；技能装配沿用
+    SDK manage 的 profile 全量覆盖语义，写后由 SDK 热更新。
+    """
     from ..sdk.manage_client import ManageClient, ManageClientError
     from ..config import SdkAdapterSettings
 
-    skill_code = str(payload.get("skill_code") or payload.get("skillCode") or "")
-    agent_code = str(payload.get("agent_code") or payload.get("agentCode") or "")
-    if not skill_code:
-        raise HTTPException(status_code=400, detail="missing skill_code")
+    agent_code = str(payload.get("agent_code") or "").strip()
+    raw_codes = payload.get("skill_codes") or []
+    if isinstance(raw_codes, str):
+        raw_codes = [raw_codes]
+    skill_codes = [str(code).strip() for code in raw_codes if str(code).strip()]
+    if not agent_code:
+        raise HTTPException(status_code=400, detail="missing agent_code")
+    if not skill_codes:
+        raise HTTPException(status_code=400, detail="missing skill_codes")
     try:
         client = ManageClient(SdkAdapterSettings.from_env())
-        if agent_code:
-            await client.bind_skill_via_profile(agent_code, skill_code)
-        return {"skill_code": skill_code, "agent_code": agent_code, "ready": True}
+        await client.bind_skills_via_profile(agent_code, skill_codes)
     except ManageClientError as exc:
         raise HTTPException(status_code=502, detail=exc.detail) from exc
+    return {"agent_code": agent_code, "skill_codes": skill_codes, "ready": True}
 
 
 @router.post("/workspace/skill/upload", status_code=201)
 async def upload_skill(
-    agent_id: str = Form(...),
+    agent_code: str = Form(...),
     session_id: str = Form(""),
     file: UploadFile = File(...),
 ) -> dict[str, Any]:
@@ -117,7 +125,7 @@ async def upload_skill(
             "filename": file.filename,
             "path": str(target),
             "size": len(content),
-            "agent_id": agent_id,
+            "agent_code": agent_code,
         },
         "created_at": now_iso(),
         "updated_at": now_iso(),

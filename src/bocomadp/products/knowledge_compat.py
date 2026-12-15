@@ -17,27 +17,27 @@ CONFIG = "cross_search_config"
 REFS = "cross_search_refs"
 
 
-@router.get("/{agent_id}/cross-search-config")
-async def get_cross_search_config(agent_id: str) -> Any:
+@router.get("/{agent_code}/cross-search-config")
+async def get_cross_search_config(agent_code: str) -> Any:
     return await get_config(
-        agent_id, CONFIG, {"knowledge_bases": [], "enabled": False}
+        agent_code, CONFIG, {"knowledge_bases": [], "enabled": False}
     )
 
 
-@router.put("/{agent_id}/cross-search-config")
+@router.put("/{agent_code}/cross-search-config")
 async def put_cross_search_config(
-    agent_id: str, payload: dict[str, Any]
+    agent_code: str, payload: dict[str, Any]
 ) -> Any:
-    return await put_config(agent_id, CONFIG, payload)
+    return await put_config(agent_code, CONFIG, payload)
 
 
-@router.get("/{agent_id}/cross-search-refs")
-async def get_cross_search_refs(agent_id: str) -> Any:
-    return await get_config(agent_id, REFS, {"references": []})
+@router.get("/{agent_code}/cross-search-refs")
+async def get_cross_search_refs(agent_code: str) -> Any:
+    return await get_config(agent_code, REFS, {"references": []})
 
 
-@router.put("/{agent_id}/cross-search-refs")
+@router.put("/{agent_code}/cross-search-refs")
 async def put_cross_search_refs(
-    agent_id: str, payload: dict[str, Any]
+    agent_code: str, payload: dict[str, Any]
 ) -> Any:
-    return await put_config(agent_id, REFS, payload)
+    return await put_config(agent_code, REFS, payload)

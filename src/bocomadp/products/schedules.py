@@ -71,7 +71,7 @@ async def _fire(schedule_id: str) -> None:
                 response = await client.post(
                     f"{settings.base_url}{settings.api_prefix}/sessions",
                     json={
-                        "agentCode": record.get("agent_id") or "",
+                        "agentCode": record.get("agent_code") or "",
                         "title": data.get("name") or "定时任务",
                     },
                 )
@@ -89,7 +89,7 @@ async def _fire(schedule_id: str) -> None:
                 f"{settings.base_url}{settings.api_prefix}/sessions/{session_id}/messages",
                 json={
                     "content": data.get("prompt") or data.get("name") or "执行定时任务",
-                    "agent": record.get("agent_id") or None,
+                    "agent": record.get("agent_code") or None,
                 },
             )
             if response.is_error:
@@ -138,7 +138,7 @@ async def create_schedule(payload: dict[str, Any]) -> dict[str, Any]:
     record = {
         "id": new_id(),
         "user_id": str(payload.get("user_id") or "admin"),
-        "agent_id": str(payload.get("agent_id") or ""),
+        "agent_code": str(payload.get("agent_code") or ""),
         "data": {
             "name": payload["name"],
             "description": payload.get("description", ""),

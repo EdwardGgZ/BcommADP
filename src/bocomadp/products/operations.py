@@ -27,7 +27,7 @@ def _client() -> ManageClient:
     return ManageClient(SdkAdapterSettings.from_env())
 
 
-def record_log(action: str, *, agent_id: str = "", **fields: Any) -> None:
+def record_log(action: str, *, agent_code: str = "", **fields: Any) -> None:
     """同步记录操作日志（fire-and-forget，失败不影响主流程）。"""
     try:
         import asyncio
@@ -38,7 +38,7 @@ def record_log(action: str, *, agent_id: str = "", **fields: Any) -> None:
                 {
                     "id": new_id(),
                     "user_id": "admin",
-                    "agent_id": agent_id,
+                    "agent_code": agent_code,
                     "action": action,
                     "created_at": now_iso(),
                     "updated_at": now_iso(),
@@ -52,9 +52,9 @@ def record_log(action: str, *, agent_id: str = "", **fields: Any) -> None:
 
 @router.get("/agent/operation-logs")
 async def list_operation_logs(
-    limit: int = 20, offset: int = 0, agent_id: str | None = None
+    limit: int = 20, offset: int = 0, agent_code: str | None = None
 ) -> dict[str, Any]:
-    filters = {"agent_id": agent_id} if agent_id else None
+    filters = {"agent_code": agent_code} if agent_code else None
     items = await get_product_repository().list(LOG, filters=filters)
     return {"items": items[offset:offset + limit], "total": len(items)}
 
@@ -62,7 +62,7 @@ async def list_operation_logs(
 # ── Workspace 文件（AI 产物）───────────────────────────────────
 
 @router.get("/workspace/files")
-async def list_workspace_files(agent_id: str = "", session_id: str = "") -> dict[str, Any]:
+async def list_workspace_files(agent_code: str = "", session_id: str = "") -> dict[str, Any]:
     if get_backend("workspace") == "sdk":
         if not session_id:
             return {"items": [], "total": 0}
@@ -76,7 +76,7 @@ async def list_workspace_files(agent_id: str = "", session_id: str = "") -> dict
             "items": result.get("items") or result.get("outputs") or [],
             "total": result.get("total", len(result.get("items") or result.get("outputs") or [])),
         }
-    directory = WORKSPACE_ROOT / agent_id / session_id
+    directory = WORKSPACE_ROOT / agent_code / session_id
     if not directory.exists():
         return {"items": [], "total": 0}
     files = [
@@ -88,7 +88,7 @@ async def list_workspace_files(agent_id: str = "", session_id: str = "") -> dict
 
 @router.get("/workspace/files/download")
 async def download_workspace_file(
-    agent_id: str = "", session_id: str = "", path: str = ""
+    agent_code: str = "", session_id: str = "", path: str = ""
 ) -> Any:
     if get_backend("workspace") == "sdk":
         if not session_id or not path:
@@ -99,7 +99,7 @@ async def download_workspace_file(
         except ManageClientError as exc:
             raise HTTPException(status_code=502, detail=exc.detail) from exc
     safe = Path(path).name
-    target = WORKSPACE_ROOT / agent_id / session_id / safe
+    target = WORKSPACE_ROOT / agent_code / session_id / safe
     if not target.exists():
         raise HTTPException(status_code=404, detail="file not found")
     return FileResponse(target, filename=safe)
@@ -107,7 +107,7 @@ async def download_workspace_file(
 
 @router.get("/files/upload/download")
 async def download_uploaded_file(
-    agent_id: str = "", session_id: str = "", filename: str = ""
+    agent_code: str = "", session_id: str = "", filename: str = ""
 ) -> FileResponse:
     from .knowledge import BLOB_ROOT
 
