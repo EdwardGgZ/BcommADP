@@ -12,9 +12,9 @@
 - 控制台接入：恢复原架构通用控制台到 `web/`，nginx 将 `/api` 代理到平台容器并支持 SSE 长连接。
 - 平台服务适配：`ManageClient` 封装 `/api/manage/*`；`AgentService` 完成 CRUD 与复制；`SkillService` / `ToolService` 完成技能与 MCP 工具列表、绑定、解绑；对外 `agent_code` 映射 SDK `agent_code`。
 - 配置挂载与存量迁移：`ConfigMountPlan` 渲染 `agents.yml`、`skills.yml`、`middlewares.yml`、`remote_expose.yml` 与 `.env.bocomadp`；旧 Agent JSON 导出转为 SDK 配置目录与 manage 创建载荷。
-- 编排映射：workflow 交接关系 target 校验；链式 → `PIPELINE_SEQUENTIAL`，分支 → `GRAPH`，free_handoff → `SUPERVISOR` / `MSGHUB`；debate 本期不做。
+- 编排与一句话创建：平台编排以 SDK 意图（`intent_node` + `intent_skill_mapping`）为唯一真源，不新增编排表；可配置执行 7 种模式（`ROUTING` / `PIPELINE_SEQUENTIAL` / `PIPELINE_PARALLEL` / `PIPELINE_LOOP` / `MSGHUB` / `DEBATE` / `TODO_LIST`），`SINGLE_AGENT` 视为单智能体，`SUPERVISOR` / `GRAPH` 需启动期预装配、不通过配置创建。一句话创建工具 `create_agent_app` 自动或显式选择单智能体/编排模式并回滚失败创建；旧团队路由、团队表与旧模板类型移除且不保留兼容层，被编排引用智能体删除返回 409。
 - 关键口径收敛：管理端走内网网关 + `X-Admin-Token`，不接 GUWP；业务 API 保留开放访问语义，GUWP 身份仅用于审计与用量；`local_tools` 默认可用，`tool_permission` 只约束 MCP/企业/高风险工具；SkillHub 仅作下载源；用户级记忆灰度本期不做；AG-UI 作为平台内部标准协议。
-- 能力覆盖取舍：按 SDK 已有程度分三档——A 档直接复用 SDK 运行态主链路，B 档由平台封装 SDK 半成品与扩展点，C 档逐项决定保留自建（模板/市场/工厂、调度、知识库、token 预算、审计、凭证、模型一致性）或明确放弃（TTS、渠道、图片理解、用户级记忆灰度、debate、原 A2A 协议）；跨实例调用复用 SDK `/agents/invoke` + `remote_expose.yml` 白名单。
+- 能力覆盖取舍：按 SDK 已有程度分三档——A 档直接复用 SDK 运行态主链路，B 档由平台封装 SDK 半成品与扩展点，C 档逐项决定保留自建（模板/市场/工厂、编排适配、调度、知识库、token 预算、审计、凭证、模型一致性）或明确放弃（TTS、渠道、图片理解、用户级记忆灰度、原 A2A 协议）；跨实例调用复用 SDK `/agents/invoke` + `remote_expose.yml` 白名单。
 - 场景框架与场景实现隔离：平台只提供 `src/bocomadp/scenarios/` 通用框架（注册、契约、事件映射、状态机、身份映射），具体场景落 `src/bocomadp/scenarios_builtin/<scene_code>/` 或独立包；深度研究只是第一个示例，其 `/api/v1/research/*`、`plan/step` 事件与状态机 MUST NOT 写进框架层。
 - 职责边界：场景前后端独立开发、独立部署；智能体的创建/配置/执行/治理统一走平台，场景只引用固定 `agent_code`，不自建 Agent 管理体系或身份/事件/报告存储。
 - 场景智能体 ID 申请（平台新增）：按 ELLM `scene_code` 申请专用智能体并建立场景到固定 `agent_code` 的幂等绑定；平台版本归属、SDK Agent 场景字段与 ELLM 凭证共用同一场景码，未归属智能体使用显式 `unscoped` 无归属作用域。原平台无此机制，属新增能力。
@@ -45,4 +45,4 @@
 - **API**：会话与消息切为 `/api/sessions` + `/api/sessions/{id}/messages` + `/stream`；管理端走 `/api/manage/*` + `X-Admin-Token`；平台管理路由独立挂载，不改 whl 路由。
 - **基础设施**：`docker compose` 一键启动 MySQL、Redis、platform、console；生产通过环境变量切换行内基础设施，代码不变。
 - **兼容性**：上游调用方与场景前端需按新契约适配；TTS、渠道 Channel、行内真实基础设施与微应用通道联调不在本期范围。
-- **风险**：真实 whl 容器启动是首要阻塞；`SUPERVISOR` / `GRAPH` 需后端预装配；控制台旧 API 兼容层尚未完成；C 档保留项需逐条落地，放弃项需防止隐含实现。
+- **风险**：真实 whl 容器启动是首要阻塞；`SUPERVISOR` / `GRAPH` 需后端预装配且不纳入配置化编排；控制台旧 API 兼容层尚未完成；C 档保留项需逐条落地，放弃项需防止隐含实现。

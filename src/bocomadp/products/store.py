@@ -41,8 +41,6 @@ TABLES: dict[str, str] = {
     "reviewers": "platform_reviewers",
     "templates": "platform_templates",
     "template_categories": "platform_template_categories",
-    "teams": "platform_teams",
-    "team_members": "platform_team_members",
     "concurrency_limits": "platform_concurrency_limits",
     "usage_records": "platform_usage_records",
     "uploads": "platform_uploads",
@@ -77,8 +75,6 @@ _COLUMNS: dict[str, tuple[str, ...]] = {
     "reviewers": ("id", "user_id", "created_at", "updated_at", "payload"),
     "templates": ("id", "user_id", "created_at", "updated_at", "payload"),
     "template_categories": ("id", "user_id", "created_at", "updated_at", "payload"),
-    "teams": ("id", "user_id", "agent_code", "created_at", "updated_at", "payload"),
-    "team_members": ("id", "user_id", "agent_code", "created_at", "updated_at", "payload"),
     "concurrency_limits": ("id", "user_id", "agent_code", "created_at", "updated_at", "payload"),
     "usage_records": ("id", "user_id", "agent_code", "created_at", "updated_at", "payload"),
     "uploads": ("id", "user_id", "created_at", "updated_at", "payload"),
@@ -415,18 +411,6 @@ CREATE TABLE IF NOT EXISTS platform_template_categories (
     id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
     created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
     payload JSON NOT NULL, PRIMARY KEY (id)
-);
-CREATE TABLE IF NOT EXISTS platform_teams (
-    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
-    agent_code VARCHAR(255) NOT NULL,
-    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id), UNIQUE KEY uq_pteam_agent (agent_code)
-);
-CREATE TABLE IF NOT EXISTS platform_team_members (
-    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
-    agent_code VARCHAR(255) NOT NULL,
-    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id), KEY ix_ptm_agent (agent_code)
 );
 CREATE TABLE IF NOT EXISTS platform_concurrency_limits (
     id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,

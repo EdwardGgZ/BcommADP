@@ -16,11 +16,18 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 
 from ..config import SdkAdapterSettings
+from ..ids import InvalidAgentCodeError, normalize_agent_code
 from ..scenarios import UNSCOPED_SCENE, generated_agent_code
 from ..sdk.manage_client import ManageClient, ManageClientError
 from ..services.agent_service import AgentService, AgentServiceError
 from .credentials import record_first_version
 from .identity import current_user, require_reviewer
+from .orchestration import (
+    EXECUTABLE_PATTERNS,
+    OrchestrationError,
+    OrchestrationService,
+    _manage_detail,
+)
 from .store import get_product_repository, new_id, now_iso
 
 router = APIRouter(prefix="/api", tags=["platform-market"])
@@ -172,8 +179,6 @@ _AGENT_SCOPED_DOMAINS: tuple[str, ...] = (
     "agent_configs",
     "agent_credentials",
     "schedules",
-    "teams",
-    "team_members",
     "concurrency_limits",
 )
 
@@ -184,9 +189,41 @@ async def purge_agent_records(agent_code: str) -> None:
     for domain in _AGENT_SCOPED_DOMAINS:
         for record in await repo.list(domain, filters={"agent_code": agent_code}):
             await repo.delete(domain, record["id"])
-    for record in await repo.list("team_members"):
-        if (record.get("payload") or {}).get("member_agent_code") == agent_code:
-            await repo.delete("team_members", record["id"])
+
+
+
+def _manage_client() -> ManageClient:
+    return ManageClient(SdkAdapterSettings.from_env())
+
+
+def _orchestration_service() -> OrchestrationService:
+    return OrchestrationService(_manage_client(), _service())
+
+
+def _orchestration_http_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, OrchestrationError):
+        return HTTPException(status_code=exc.status_code, detail=exc.detail)
+    if isinstance(exc, ManageClientError):
+        status = exc.status_code if exc.status_code in (400, 404, 409) else 502
+        return HTTPException(status_code=status, detail=_manage_detail(exc.detail))
+    if isinstance(exc, AgentServiceError):
+        return HTTPException(status_code=400, detail=str(exc))
+    return HTTPException(status_code=502, detail=str(exc))
+
+
+async def _ensure_not_in_orchestration(agent_code: str) -> None:
+    try:
+        refs = await _orchestration_service().find_agent_references(agent_code)
+    except (OrchestrationError, ManageClientError, AgentServiceError) as exc:
+        raise _orchestration_http_error(exc) from exc
+    if refs:
+        names = "、".join(
+            f"{item['name']}({item['intent_type']})" for item in refs
+        )
+        raise HTTPException(
+            status_code=409,
+            detail=f"智能体被编排引用，不能删除：{names}",
+        )
 
 
 async def delete_agent_with_review(agent_code: str, *, operator: str) -> None:
@@ -199,6 +236,7 @@ async def delete_agent_with_review(agent_code: str, *, operator: str) -> None:
     """
     service = _service()
     await _load_agent(agent_code, service=service)
+    await _ensure_not_in_orchestration(agent_code)
     repo = get_product_repository()
     reviews = await repo.list(REVIEWS, filters={"agent_code": agent_code})
     delete_review = next(
@@ -539,6 +577,7 @@ async def _decide(
             })
     elif decision == STATUS_APPROVED:
         # 删除审批通过才真删：先删 SDK 智能体，再清市场与审批等平台记录
+        await _ensure_not_in_orchestration(agent_code)
         try:
             await _service().delete_agent(agent_code)
         except ManageClientError as exc:
@@ -605,120 +644,45 @@ async def unpublish_agent(agent_code: str) -> None:
 # ── 模板 ────────────────────────────────────────────────────────
 
 TEMPLATE_TYPE_AGENT = "agent"
-TEMPLATE_TYPE_TEAM = "expert_team"
-TEMPLATE_TYPE_MULTI = "multi_agent"
-TEMPLATE_TYPES = (
-    TEMPLATE_TYPE_AGENT,
-    TEMPLATE_TYPE_TEAM,
-    TEMPLATE_TYPE_MULTI,
+TEMPLATE_TYPE_ORCHESTRATION = "orchestration"
+TEMPLATE_TYPES = (TEMPLATE_TYPE_AGENT, TEMPLATE_TYPE_ORCHESTRATION)
+_TEMPLATE_METADATA_FIELDS = (
+    "name",
+    "description",
+    "category",
+    "enabled",
+    "sort_order",
 )
-TEAM_AGENT_TYPE = "专家团"
+_MEMBER_SNAPSHOT_FIELDS = (
+    "name",
+    "agent_type",
+    "description",
+    "system_prompt",
+    "model_name",
+    "local_tools",
+    "config_json",
+    "hitl",
+    "status",
+    "version",
+    "is_default",
+    "sort_order",
+)
 
 
-async def _is_team_source(
-    repo: Any, agent_code: str, agent: dict[str, Any]
-) -> bool:
-    if str(agent.get("agent_type") or "").strip() == TEAM_AGENT_TYPE:
-        return True
-    if await repo.list("team_members", filters={"agent_code": agent_code}):
-        return True
-    for record in await repo.list("teams", filters={"agent_code": agent_code}):
-        payload = record.get("payload") or {}
-        handoff = payload.get("handoff") or {}
-        if payload.get("members") or handoff.get("steps"):
-            return True
-    return False
-
-
-async def _normalize_template(
-    repo: Any,
-    service: AgentService,
+def _template_metadata(
     payload: dict[str, Any],
     *,
-    existing_id: str | None = None,
+    fallback_name: str,
+    fallback_description: str,
 ) -> dict[str, Any]:
-    """校验并规范化模板记录（类型、来源智能体唯一性、重复收录）。"""
-    ttype = str(payload.get("template_type") or TEMPLATE_TYPE_AGENT).strip()
-    if ttype not in TEMPLATE_TYPES:
-        raise HTTPException(
-            status_code=422,
-            detail="模板类型仅支持 agent / expert_team / multi_agent",
-        )
-    raw_codes = payload.get("agent_codes")
-    if not isinstance(raw_codes, list) or not raw_codes:
-        source = str(payload.get("source_agent_code") or "").strip()
-        raw_codes = [source] if source else []
-    codes: list[str] = []
-    for raw in raw_codes:
-        code = str(raw or "").strip()
-        if code and code not in codes:
-            codes.append(code)
-    if not codes:
-        raise HTTPException(status_code=422, detail="请选择要收录的智能体")
-
-    agents: dict[str, dict[str, Any]] = {}
-    for code in codes:
-        agents[code] = await _load_agent(code, service)
-
-    if ttype in (TEMPLATE_TYPE_AGENT, TEMPLATE_TYPE_TEAM) and len(codes) != 1:
-        raise HTTPException(
-            status_code=422,
-            detail="单个智能体/专家团模板只能指定一个来源智能体",
-        )
-    if ttype == TEMPLATE_TYPE_TEAM:
-        leader = codes[0]
-        if not await _is_team_source(repo, leader, agents[leader]):
-            raise HTTPException(
-                status_code=422,
-                detail="该智能体不是专家团，无法按专家团模板收录",
-            )
-        member_codes = [leader]
-        for row in await repo.list("team_members", filters={"agent_code": leader}):
-            member_code = str(
-                (row.get("payload") or {}).get("member_agent_code") or ""
-            )
-            if member_code and member_code not in member_codes:
-                member_codes.append(member_code)
-        codes = member_codes
-    elif ttype == TEMPLATE_TYPE_AGENT:
-        if await _is_team_source(repo, codes[0], agents[codes[0]]):
-            raise HTTPException(
-                status_code=422,
-                detail="专家团请使用专家团模板类型收录",
-            )
-    else:
-        if len(codes) < 2:
-            raise HTTPException(
-                status_code=422, detail="多智能体模板至少选择两个智能体"
-            )
-        for code in codes:
-            if await _is_team_source(repo, code, agents[code]):
-                raise HTTPException(
-                    status_code=422,
-                    detail=f"多智能体模板不支持包含专家团：{code}",
-                )
-
-    for row in await repo.list(TEMPLATES):
-        if row["id"] == existing_id:
-            continue
-        data = row.get("payload") or {}
-        if data.get("template_type") != ttype:
-            continue
-        if ttype == TEMPLATE_TYPE_MULTI:
-            if sorted(data.get("agent_codes") or []) == sorted(codes):
-                raise HTTPException(
-                    status_code=409, detail="相同智能体组合已收录为模板"
-                )
-        elif str(data.get("source_agent_code") or "") == codes[0]:
-            raise HTTPException(status_code=409, detail="该智能体已收录为模板")
-
-    primary = agents[codes[0]]
     name = str(payload.get("name") or payload.get("title") or "").strip()
     if not name:
-        name = str(primary.get("name") or codes[0])
-    description = str(payload.get("description") or "").strip()
-    if not description:
-        description = str(primary.get("description") or "")
+        name = fallback_name.strip()
+    if not name:
+        raise HTTPException(status_code=422, detail="模板名称不能为空")
+    description = str(
+        payload.get("description") or fallback_description or ""
+    ).strip()
     try:
         sort_order = int(payload.get("sort_order") or 0)
     except (TypeError, ValueError) as exc:
@@ -727,25 +691,139 @@ async def _normalize_template(
         "name": name,
         "description": description,
         "category": str(payload.get("category") or "").strip(),
-        "template_type": ttype,
-        "source_agent_code": codes[0],
-        "agent_codes": codes,
         "enabled": bool(payload.get("enabled", True)),
         "sort_order": sort_order,
     }
 
 
-def _remap_agent_refs(value: Any, mapping: dict[str, str]) -> Any:
-    if isinstance(value, str):
-        return mapping.get(value, value)
-    if isinstance(value, list):
-        return [_remap_agent_refs(item, mapping) for item in value]
-    if isinstance(value, dict):
+async def _find_duplicate_template(
+    repo: Any,
+    *,
+    template_type: str,
+    field: str,
+    value: str,
+    existing_id: str | None,
+) -> None:
+    for row in await repo.list(TEMPLATES):
+        if row["id"] == existing_id:
+            continue
+        data = row.get("payload") or {}
+        if data.get("template_type") != template_type:
+            continue
+        if str(data.get(field) or "") == value:
+            raise HTTPException(
+                status_code=409, detail="该来源已收录为同类型模板"
+            )
+
+
+async def _normalize_template(
+    repo: Any,
+    service: AgentService,
+    orch_service: OrchestrationService,
+    payload: dict[str, Any],
+    *,
+    existing_id: str | None = None,
+) -> dict[str, Any]:
+    """校验并构造模板记录：单智能体模板或编排模板。"""
+    ttype = str(payload.get("template_type") or TEMPLATE_TYPE_AGENT).strip()
+    if ttype not in TEMPLATE_TYPES:
+        raise HTTPException(
+            status_code=422,
+            detail="模板类型仅支持 agent / orchestration",
+        )
+
+    if ttype == TEMPLATE_TYPE_AGENT:
+        try:
+            source = normalize_agent_code(payload.get("source_agent_code"))
+        except InvalidAgentCodeError as exc:
+            raise HTTPException(status_code=422, detail=f"来源智能体非法：{exc}") from exc
+        agent = await _load_agent(source, service)
+        try:
+            refs = await orch_service.find_agent_references(source)
+        except (OrchestrationError, ManageClientError, AgentServiceError) as exc:
+            raise _orchestration_http_error(exc) from exc
+        if refs:
+            raise HTTPException(
+                status_code=422,
+                detail="该智能体是编排参与方，请使用编排模板收录",
+            )
+        await _find_duplicate_template(
+            repo,
+            template_type=ttype,
+            field="source_agent_code",
+            value=source,
+            existing_id=existing_id,
+        )
+        meta = _template_metadata(
+            payload,
+            fallback_name=str(agent.get("name") or source),
+            fallback_description=str(agent.get("description") or ""),
+        )
         return {
-            key: _remap_agent_refs(item, mapping)
-            for key, item in value.items()
+            **meta,
+            "template_type": ttype,
+            "source_agent_code": source,
+            "agent_codes": [source],
         }
-    return value
+
+    intent_type = str(payload.get("intent_type") or "").strip()
+    if not intent_type:
+        raise HTTPException(status_code=422, detail="请选择要收录的编排")
+    try:
+        view = await orch_service.get_orchestration(intent_type)
+    except (OrchestrationError, ManageClientError, AgentServiceError) as exc:
+        raise _orchestration_http_error(exc) from exc
+    if view["pattern_type"] not in EXECUTABLE_PATTERNS:
+        raise HTTPException(
+            status_code=422,
+            detail="该编排模式依赖预装配实例，不支持模板化",
+        )
+    await _find_duplicate_template(
+        repo,
+        template_type=ttype,
+        field="intent_type",
+        value=intent_type,
+        existing_id=existing_id,
+    )
+    member_codes: list[str] = []
+    if view.get("agent"):
+        member_codes.append(str(view["agent"]))
+    for code in view.get("sub_agent_names") or []:
+        if code not in member_codes:
+            member_codes.append(str(code))
+    members: list[dict[str, Any]] = []
+    for code in member_codes:
+        agent = await _load_agent(code, service)
+        profile = {
+            key: agent[key]
+            for key in _MEMBER_SNAPSHOT_FIELDS
+            if key in agent
+        }
+        profile["name"] = str(agent.get("name") or code)
+        members.append({"source_agent_code": code, "profile": profile})
+    meta = _template_metadata(
+        payload,
+        fallback_name=str(view.get("name") or intent_type),
+        fallback_description=str(view.get("description") or ""),
+    )
+    return {
+        **meta,
+        "template_type": ttype,
+        "intent_type": intent_type,
+        "intent": {
+            "intent_name": str(view.get("name") or intent_type),
+            "category": str(view.get("category") or ""),
+            "description": str(view.get("description") or ""),
+            "typical_questions": list(view.get("typical_questions") or []),
+            "pattern_type": view["pattern_type"],
+            "sub_agent_names": list(view.get("sub_agent_names") or []),
+            "max_rounds": view.get("max_rounds"),
+            "status": view.get("status", 1),
+            "sort_order": view.get("sort_order", 0),
+        },
+        "mapping_agent": view.get("agent") or None,
+        "members": members,
+    }
 
 
 def _template_agent_summary(
@@ -756,7 +834,6 @@ def _template_agent_summary(
         "agent_code": agent_code,
         "name": str(view.get("name") or agent_code),
         "description": str(view.get("description") or ""),
-        "is_team": str(view.get("agent_type") or "") == TEAM_AGENT_TYPE,
     }
 
 
@@ -793,6 +870,63 @@ async def _copy_template_agent(
     )
 
 
+async def _create_agent_from_snapshot(
+    service: AgentService,
+    profile: dict[str, Any],
+    *,
+    operator: str,
+) -> tuple[str, dict[str, Any]]:
+    payload = {
+        key: profile[key]
+        for key in _MEMBER_SNAPSHOT_FIELDS
+        if key in profile
+    }
+    base_name = str(payload.get("name") or "智能体")
+    new_name = f"{base_name}-副本"
+    payload["name"] = new_name
+    payload["description"] = str(payload.get("description") or "")
+    payload.setdefault("agent_type", "NORMAL")
+    payload["scene_code"] = ""
+    initial = generated_agent_code(new_name, UNSCOPED_SCENE)
+    candidate = initial
+    for attempt in range(4):
+        if attempt > 0:
+            candidate = f"{UNSCOPED_SCENE}_{secrets.token_hex(4)}"
+        try:
+            result = await service.create_agent(
+                candidate, payload, operator=operator
+            )
+        except ManageClientError as exc:
+            if exc.status_code == 409 and attempt < 3:
+                continue
+            raise HTTPException(status_code=502, detail=exc.detail) from exc
+        except AgentServiceError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        await record_first_version(candidate)
+        return candidate, result
+    raise HTTPException(
+        status_code=409, detail=f"agent_code 生成冲突：{initial}"
+    )
+
+
+async def _rollback_template_use(
+    service: AgentService,
+    orch_service: OrchestrationService,
+    agent_codes: list[str],
+    intent_type: str | None,
+) -> None:
+    if intent_type:
+        try:
+            await orch_service.delete_orchestration(intent_type)
+        except Exception:  # noqa: BLE001 - 回滚尽力而为
+            pass
+    for code in reversed(agent_codes):
+        try:
+            await service.delete_agent(code)
+        except Exception:  # noqa: BLE001 - 回滚尽力而为
+            pass
+
+
 @router.get("/agent/template")
 async def list_templates(
     pageNum: int = 1, pageSize: int = 20, category: str | None = None
@@ -814,7 +948,7 @@ async def list_template_agents(
     pageSize: int = 10,
     category: str | None = None,
 ) -> dict[str, Any]:
-    """模板页卡片数据：联查 SDK 智能体名称/描述并附带模板类型。"""
+    """模板页卡片数据：单智能体联查 SDK，编排模板读取快照元数据。"""
     repo = get_product_repository()
     records = await repo.list(TEMPLATES)
     service = _service()
@@ -837,33 +971,62 @@ async def list_template_agents(
     start = (page - 1) * size
     agents: list[dict[str, Any]] = []
     for record, payload in entries[start:start + size]:
-        source_code = str(
-            payload.get("source_agent_code")
-            or (payload.get("agent_codes") or [""])[0]
-            or ""
-        )
+        ttype = str(payload.get("template_type") or TEMPLATE_TYPE_AGENT)
+        if ttype == TEMPLATE_TYPE_ORCHESTRATION:
+            intent = payload.get("intent") or {}
+            members = payload.get("members") or []
+            codes = [
+                str(item.get("source_agent_code") or "")
+                for item in members
+                if item.get("source_agent_code")
+            ]
+            name = str(
+                payload.get("name")
+                or intent.get("intent_name")
+                or payload.get("intent_type")
+                or ""
+            )
+            description = str(
+                payload.get("description") or intent.get("description") or ""
+            )
+            agents.append({
+                "id": record["id"],
+                "template_id": record["id"],
+                "template_type": ttype,
+                "intent_type": payload.get("intent_type", ""),
+                "pattern_type": intent.get("pattern_type", ""),
+                "agent_codes": codes,
+                "member_count": len(codes),
+                "name": name,
+                "description": description,
+                "category": payload.get("category", ""),
+                "enabled": payload.get("enabled", True),
+                "data": {
+                    "name": name,
+                    "description": description,
+                    "pattern_type": intent.get("pattern_type", ""),
+                },
+                "created_at": record.get("created_at"),
+                "updated_at": record.get("updated_at"),
+            })
+            continue
+        source_code = str(payload.get("source_agent_code") or "")
         try:
             agent = await service.get_agent(source_code) if source_code else {}
         except (ManageClientError, AgentServiceError):
             agent = {}
-        ttype = str(payload.get("template_type") or TEMPLATE_TYPE_AGENT)
-        name = str(
-            payload.get("name")
-            or agent.get("name")
-            or source_code
-        )
+        name = str(payload.get("name") or agent.get("name") or source_code)
         description = str(payload.get("description") or agent.get("description") or "")
         agents.append({
             "id": record["id"],
             "template_id": record["id"],
             "agent_code": source_code,
             "source_agent_code": source_code,
-            "agent_codes": payload.get("agent_codes") or ([source_code] if source_code else []),
+            "agent_codes": [source_code] if source_code else [],
             "template_type": ttype,
             "name": name,
             "description": description,
             "category": payload.get("category", ""),
-            "is_team": ttype == TEMPLATE_TYPE_TEAM,
             "enabled": payload.get("enabled", True),
             "data": {"name": name, "description": description},
             "created_at": record.get("created_at"),
@@ -900,10 +1063,12 @@ async def get_template(template_id: str) -> dict[str, Any]:
 async def create_template(
     payload: dict[str, Any], request: Request
 ) -> dict[str, Any]:
-    """收录智能体为模板（仅 reviewer）；支持单智能体/专家团/多智能体组合。"""
+    """收录模板（仅 reviewer）：单智能体模板或编排模板。"""
     operator = await require_reviewer(request)
     repo = get_product_repository()
-    normalized = await _normalize_template(repo, _service(), payload)
+    normalized = await _normalize_template(
+        repo, _service(), _orchestration_service(), payload
+    )
     record = {
         "id": new_id(),
         "user_id": operator,
@@ -924,17 +1089,29 @@ async def update_template(
     record = await repo.get(TEMPLATES, template_id)
     if record is None:
         raise HTTPException(status_code=404, detail="template not found")
-    merged = dict(record.get("payload") or {})
-    for key in (
-        "name", "description", "category", "template_type",
-        "source_agent_code", "agent_codes", "enabled", "sort_order",
+    if any(
+        key in payload
+        for key in ("template_type", "source_agent_code", "intent_type", "agent_codes")
     ):
+        raise HTTPException(
+            status_code=422, detail="不支持修改模板类型或来源"
+        )
+    merged = dict(record.get("payload") or {})
+    for key in _TEMPLATE_METADATA_FIELDS:
         if key in payload:
             merged[key] = payload[key]
-    normalized = await _normalize_template(
-        repo, _service(), merged, existing_id=template_id
-    )
-    updated = await repo.update(TEMPLATES, template_id, {"payload": normalized})
+    if "name" in payload:
+        merged["name"] = str(payload.get("name") or "").strip()
+        if not merged["name"]:
+            raise HTTPException(status_code=422, detail="模板名称不能为空")
+    if "sort_order" in payload:
+        try:
+            merged["sort_order"] = int(payload.get("sort_order") or 0)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail="sort_order 必须为整数") from exc
+    if "enabled" in payload:
+        merged["enabled"] = bool(payload["enabled"])
+    updated = await repo.update(TEMPLATES, template_id, {"payload": merged})
     return _view(updated or record)
 
 
@@ -949,10 +1126,11 @@ async def delete_template(template_id: str, request: Request) -> None:
 async def use_template(
     template_id: str, request: Request
 ) -> dict[str, Any]:
-    """使用模板：整组复制到当前用户的无归属开发空间。
+    """使用模板：复制到当前用户的无归属开发空间。
 
-    只复制智能体基础配置与团队/组合关系，不复制技能、工具绑定与凭证，
-    避免绕过 SkillHub/工具的用户权限。
+    单智能体模板复制其基础配置；编排模板为快照中的成员生成新
+    ``agent_code``，并重建意图与 sub_agent_names 映射。技能关联、工具
+    关联与凭证不随模板复制。
     """
     operator = current_user(request)
     repo = get_product_repository()
@@ -963,106 +1141,105 @@ async def use_template(
     if payload.get("enabled") is False:
         raise HTTPException(status_code=404, detail="模板已下架")
     ttype = str(payload.get("template_type") or TEMPLATE_TYPE_AGENT)
-    source_codes = [
-        str(code) for code in (payload.get("agent_codes") or [])
-        if str(code).strip()
-    ]
-    primary_source = str(payload.get("source_agent_code") or "").strip()
-    if not primary_source and source_codes:
-        primary_source = source_codes[0]
-    if not primary_source:
-        raise HTTPException(status_code=422, detail="模板缺少来源智能体")
-
     service = _service()
-    copied: list[dict[str, Any]] = []
     if ttype == TEMPLATE_TYPE_AGENT:
+        source_code = str(payload.get("source_agent_code") or "").strip()
+        if not source_code:
+            raise HTTPException(status_code=422, detail="模板缺少来源智能体")
         new_code, view = await _copy_template_agent(
-            service, primary_source, operator=operator
+            service, source_code, operator=operator
         )
-        copied.append(_template_agent_summary(new_code, view))
-        primary_code = new_code
-    elif ttype == TEMPLATE_TYPE_TEAM:
-        leader_code, leader_view = await _copy_template_agent(
-            service, primary_source, operator=operator
-        )
-        mapping = {primary_source: leader_code}
-        copied.append(_template_agent_summary(leader_code, leader_view))
-        member_rows = await repo.list(
-            "team_members", filters={"agent_code": primary_source}
-        )
-        copied_members: list[tuple[str, dict[str, Any]]] = []
-        for row in member_rows:
-            row_payload = dict(row.get("payload") or {})
-            member_source = str(row_payload.get("member_agent_code") or "")
-            if not member_source or member_source == primary_source:
-                continue
-            if member_source not in mapping:
-                member_code, member_view = await _copy_template_agent(
-                    service, member_source, operator=operator
-                )
-                mapping[member_source] = member_code
-                copied.append(_template_agent_summary(member_code, member_view))
-            copied_members.append((member_source, row_payload))
-        teams = await repo.list("teams", filters={"agent_code": primary_source})
-        team_payload = (
-            dict(teams[0].get("payload") or {})
-            if teams
-            else {
-                "mode": "normal",
-                "members": [],
-                "handoff": {"steps": [], "enabled": False},
-            }
-        )
-        team_payload = _remap_agent_refs(team_payload, mapping)
-        await repo.insert("teams", {
-            "id": new_id(),
-            "user_id": operator,
-            "agent_code": leader_code,
-            "payload": team_payload,
-            "created_at": now_iso(),
-            "updated_at": now_iso(),
-        })
-        for member_source, row_payload in copied_members:
-            row_payload["member_agent_code"] = mapping[member_source]
-            await repo.insert("team_members", {
-                "id": new_id(),
-                "user_id": operator,
-                "agent_code": leader_code,
-                "payload": row_payload,
-                "created_at": now_iso(),
-                "updated_at": now_iso(),
-            })
-        primary_code = leader_code
-    else:
-        if not source_codes:
-            source_codes = [primary_source]
-        for source_code in source_codes:
-            new_code, view = await _copy_template_agent(
-                service, source_code, operator=operator
-            )
-            copied.append(_template_agent_summary(new_code, view))
-        primary_code = copied[0]["agent_code"]
+        copied = [_template_agent_summary(new_code, view)]
+        primary = copied[0]
+        primary_data = {
+            "name": primary["name"],
+            "description": primary["description"],
+        }
+        for key in (
+            "system_prompt", "model_name", "agent_type", "scene_code",
+            "local_tools", "config_json", "hitl",
+        ):
+            if key in primary:
+                primary_data[key] = primary[key]
+        return {
+            "success": True,
+            "id": new_code,
+            "agent_code": new_code,
+            "template_type": ttype,
+            "data": primary_data,
+            "agents": copied,
+            "agent_codes": [new_code],
+        }
 
-    primary = next(
-        item for item in copied if item["agent_code"] == primary_code
-    )
-    primary_data = {
-        "name": primary["name"],
-        "description": primary["description"],
-    }
-    for key in (
-        "system_prompt", "model_name", "agent_type", "scene_code",
-        "local_tools", "config_json", "hitl",
-    ):
-        if key in primary:
-            primary_data[key] = primary[key]
+    if ttype != TEMPLATE_TYPE_ORCHESTRATION:
+        raise HTTPException(status_code=422, detail="模板类型非法")
+    members = payload.get("members") or []
+    intent = payload.get("intent") or {}
+    if not members or not intent:
+        raise HTTPException(status_code=422, detail="编排模板快照不完整")
+    source_sub_agents = list(intent.get("sub_agent_names") or [])
+    orch_service = _orchestration_service()
+    mapping: dict[str, str] = {}
+    copied_agents: list[dict[str, Any]] = []
+    created_codes: list[str] = []
+    created_intent: str | None = None
+    try:
+        for member in members:
+            source_code = str(member.get("source_agent_code") or "")
+            profile = dict(member.get("profile") or {})
+            if not source_code or not profile:
+                raise HTTPException(status_code=422, detail="编排模板成员快照不完整")
+            new_code, view = await _create_agent_from_snapshot(
+                service, profile, operator=operator
+            )
+            mapping[source_code] = new_code
+            created_codes.append(new_code)
+            copied_agents.append(_template_agent_summary(new_code, view))
+        new_sub_agents = [mapping[code] for code in source_sub_agents]
+        mapping_source = str(payload.get("mapping_agent") or "").strip()
+        new_main = mapping.get(mapping_source) if mapping_source else None
+        if mapping_source and not new_main:
+            raise HTTPException(status_code=422, detail="编排模板主智能体快照缺失")
+        if not new_main and new_sub_agents:
+            new_main = new_sub_agents[0]
+        original_name = str(intent.get("intent_name") or "编排")
+        created = await orch_service.create_orchestration(
+            {
+                "name": f"{original_name}-副本",
+                "category": intent.get("category", ""),
+                "description": intent.get("description", ""),
+                "typical_questions": intent.get("typical_questions", []),
+                "pattern_type": intent.get("pattern_type"),
+                "sub_agent_names": new_sub_agents,
+                "max_rounds": intent.get("max_rounds"),
+                "agent": new_main,
+                "status": intent.get("status", 1),
+                "sort_order": intent.get("sort_order", 0),
+            },
+            operator=operator,
+        )
+        created_intent = created["intent_type"]
+    except HTTPException:
+        await _rollback_template_use(
+            service, orch_service, created_codes, created_intent
+        )
+        raise
+    except (OrchestrationError, ManageClientError, AgentServiceError) as exc:
+        await _rollback_template_use(
+            service, orch_service, created_codes, created_intent
+        )
+        raise _orchestration_http_error(exc) from exc
     return {
         "success": True,
-        "id": primary_code,
-        "agent_code": primary_code,
-        "template_type": ttype,
-        "is_team": ttype == TEMPLATE_TYPE_TEAM,
-        "data": primary_data,
-        "agents": copied,
-        "agent_codes": [item["agent_code"] for item in copied],
+        "id": created["intent_type"],
+        "intent_type": created["intent_type"],
+        "template_type": TEMPLATE_TYPE_ORCHESTRATION,
+        "orchestration": created,
+        "data": {
+            "name": created["name"],
+            "description": created["description"],
+            "pattern_type": created["pattern_type"],
+        },
+        "agents": copied_agents,
+        "agent_codes": created_codes,
     }

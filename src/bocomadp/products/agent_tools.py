@@ -54,6 +54,12 @@ async def knowledge_search(
 
 async def register_platform_tools(agent_codes: list[str] | None = None) -> None:
     """把平台运行期工具注册进框架；agent_codes 为空时只登记不绑定。"""
+    from .agent_factory import (
+        CREATE_AGENT_APP_SCHEMA,
+        TOOL_NAME as CREATE_APP_TOOL_NAME,
+        create_agent_app,
+    )
+
     await get_runtime_tools().register(
         TOOL_NAME,
         knowledge_search,
@@ -61,4 +67,15 @@ async def register_platform_tools(agent_codes: list[str] | None = None) -> None:
         json_schema=KNOWLEDGE_SEARCH_SCHEMA,
         agent_codes=agent_codes,
     )
-    logger.info("已注册 SDK 平台工具 %s，绑定 agent=%s", TOOL_NAME, agent_codes)
+    await get_runtime_tools().register(
+        CREATE_APP_TOOL_NAME,
+        create_agent_app,
+        description=(
+            "按一句话需求创建智能体或编排应用：单成员创建单智能体，"
+            "多成员自动或按 pattern_type 选择 SDK 可执行编排模式，"
+            "并自动创建成员智能体与意图映射"
+        ),
+        json_schema=CREATE_AGENT_APP_SCHEMA,
+        agent_codes=["_agent-creator"],
+    )
+    logger.info("已注册 SDK 平台工具 %s / %s", TOOL_NAME, CREATE_APP_TOOL_NAME)

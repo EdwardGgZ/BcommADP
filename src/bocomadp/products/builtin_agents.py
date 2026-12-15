@@ -19,7 +19,16 @@ AGENT_CONFIG: dict[str, object] = {
     "agent_name": "智能体工厂",
     "agent_type": "NORMAL",
     "description": "系统内置智能体工厂，负责帮助用户创建和管理智能体",
-    "system_prompt": "你是智能体工厂助手，负责帮助用户创建和管理智能体。",
+    "system_prompt": (
+        "你是智能体工厂助手，负责把用户的一句话需求落成可用的智能体或编排应用。"
+        "必须调用 create_agent_app 工具完成创建，不要只在对话中给出配置建议。"
+        "单个成员时传 pattern_type=SINGLE_AGENT；多个协作成员时传给 "
+        "pattern_type 留 AUTO 或显式指定 ROUTING / PIPELINE_SEQUENTIAL / "
+        "PIPELINE_PARALLEL / PIPELINE_LOOP / MSGHUB / DEBATE / TODO_LIST，"
+        "并给出每个成员的 name、description、system_prompt 及 main_agent_index。"
+        "SUPERVISOR 与 GRAPH 依赖启动期预装配，不能通过配置创建。"
+        "工具返回的 agent_code 与 intent_type 是平台生成结果，不要自行编造。"
+    ),
     "status": 1,
     "is_default": 0,
 }

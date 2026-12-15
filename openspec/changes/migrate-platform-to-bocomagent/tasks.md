@@ -23,8 +23,8 @@
 - [ ] 14 B Agent 模板、市场、专用工厂产品化：业务侧自建表 + manage CRUD；工厂工具用普通 Agent + `@tool` 实现；Agent 复制基于 SDK `/agents/export`、`/agents/import` 封装产品化语义。验收：模板列表、从模板创建、发布审批、对话式创建、复制可演示。
 - [x] 15 A 实现配置挂载层：`ConfigMountPlan`、渲染器、安装器；生成 `agents.yml`、`skills.yml`、`middlewares.yml`、`remote_expose.yml` 与 `.env.bocomadp`。验收：单测覆盖字段映射、文件写入与幂等。
 - [x] 16 B 实现存量 Agent 迁移模块与 CLI：旧 JSON 导出转 SDK 配置目录与 manage 创建载荷。验收：单测覆盖构建载荷与端到端输出。
-- [x] 17 C 实现编排映射服务：workflow 交接关系 target 校验；链式映射 `PIPELINE_SEQUENTIAL`，分支映射 `GRAPH`，free_handoff 映射 `SUPERVISOR`/`MSGHUB`。验收：单测覆盖线性、分支、自由交接与非法 target。
-- [x] 18 全体 确认编排边界：`SUPERVISOR`/`GRAPH` 后端可用，不因调试 UI 隐藏而降级；debate 本期不做；SDK 作为执行底座，不强制业务语义 SDK 化。验收：`docs/03-迁移开发待讨论事项.md` 第 12 条已记录。
+- [x] 17 C 实现平台编排适配服务：以 SDK `intent_node` + `intent_skill_mapping` 为唯一真源，不新增编排表；支持 7 种可配置模式 CRUD、参与方/主控存在性校验、`max_rounds` 限制与引用删除 409；旧 `team` 模块、表、路由删除且无兼容层。验收：单测覆盖创建/更新/删除/模式校验/预装配模式拒绝/引用保护。
+- [x] 18 全体 确认编排边界：`ROUTING`/`PIPELINE_SEQUENTIAL`/`PIPELINE_PARALLEL`/`PIPELINE_LOOP`/`MSGHUB`/`DEBATE`/`TODO_LIST` 为可配置执行模式；`SINGLE_AGENT` 为单智能体；`SUPERVISOR`/`GRAPH` 需启动期预装配、平台拒绝配置化创建；旧专家团/团队概念移除。验收：`docs/03-迁移开发待讨论事项.md` 第 12 条与 `design.md` D9 已更新。
 - [ ] 19 C 同输入回放验收：Agent 回复、工具调用序列、事件序列与权限行为对齐。验收：核心场景回放通过，差异清单闭环。
 - [ ] 20 C RAG / FAQ / 召回恢复：`mock_faq` 短路、`ENTITY_RECALL_PROVIDER` 类路径插件与 `custom_recall` 目录资产恢复、命中率与延迟基线；区分外部 FAQ 地址 / 本地短路 / 不可用降级三种模式。验收：召回场景满足迁移前基线。
 - [ ] 21 A 工作区、记忆与权限端到端验证：Agent 级 memory 开关、local tools 恒可用、MCP/企业工具走 `tool_permission`，含总开关启用与关闭回滚；确认 workspace 隔离策略取值与 PER_AGENT 共享边界。验收：跨用户不可见，权限拒绝与放行行为正确。
@@ -55,7 +55,7 @@
 - [ ] 43 C 代码级扩展点映射表：产出 `tools/custom/`、`middlewares/custom/`、`mcp/custom/` 到 SDK `CUSTOM_TOOLS_DIR`、`middlewares.yml`、`StartupStep`、类路径插件的映射清单。验收：文档落地且配置真源检查引用该表。
 - [ ] 44 C 会话标题生成器插件验收：启用 `SESSION_TITLE_PROVIDER_FILE`，验证超时与降级到框架默认生成器。验收：自定义标题生成、超时降级路径均可复现。
 - [ ] 45 C 模型连通性验证脚本：用 `scripts/model_examples/run_tests.py` 作为手工门禁，覆盖模型切换与 ELLM 地址变更。验收：脚本可 `--list` 并输出非零失败码，不纳入 CI 主门禁。
-- [ ] 46 全体 明确放弃项登记：TTS、IM 渠道 Channel、图片理解/OCR、真实微应用通道联调、用户级记忆灰度、debate、原 A2A 协议在 `design.md` Non-Goals 中逐项确认。验收：无任务再隐含这些能力。
+- [x] 46 全体 明确放弃项登记：TTS、IM 渠道 Channel、图片理解/OCR、真实微应用通道联调、用户级记忆灰度、原 A2A 协议在 `design.md` Non-Goals 中逐项确认；`DEBATE` 已由 SDK 支持并纳入可配置模式，不列入放弃项。验收：无任务再隐含这些能力。
 
 ## 场景适配框架（平台通用，框架层）
 
@@ -133,7 +133,14 @@
 - [x] 90 A 选填 `agent_code` 与唯一性校验：创建/复制弹窗新增「智能体标识（选填）」，前端按平台正则先行校验并调 `GET /platform/agents/availability` 做占用检查，接口异常时放行；后端创建/复制显式给码时先做格式校验（非法 400），SDK 判定重复时返回 409 并带冲突标识。验收：重复标识在弹窗内提示「该智能体标识已被占用，请更换」，留空创建由平台生成 code 并跳转编辑器，显式重复创建返回 409。
 
 - [x] 91 A 市场发布审核与审批人链路（对齐原平台）：发布仅 owner 可提交且四项档案必填；提交进入 `publish/pending` 并隐藏市场；reviewer 通过后上架、驳回必填理由；市场默认仅展示 `published`；`GET /platform/agents` 回传发布状态与档案；已上架删除走 `delete/pending` 审批，通过后真删并清理平台记录；审批人名单落 `platform_reviewers`（种子 `admin`、末位保护），支持 `/my-role` 与 reviewer CRUD。验收：单测覆盖 owner/必填/审批/驳回/删除分流/角色 403，接口与浏览器实测通过。
-- [x] 92 B 市场收录与多类型模板复用：「智能体开发」仅保留查看/调试/删除；「智能体市场」卡片仅 reviewer 可见「收录」，弹窗支持单个智能体、专家团、多智能体组合三类模板及名称/分类/说明；模板记录引用来源 `agent_code` 与展示元数据；模板页按「使用模板」整组复制到当前用户的无归属开发空间（专家团复制成员与团队配置并重映射引用，多智能体逐项复制，技能/工具/凭证不随模板复制），同时修正市场条目 `id` 为 `agent_code`。验收：后端单测 102 项全部通过，前端构建、OpenSpec 校验与浏览器收录/使用链路验证通过。
+- [x] 92 B 市场收录与多类型模板复用：「智能体市场」卡片仅 reviewer 可见「收录」，弹窗仅支持单个智能体（`agent`）与编排（`orchestration`）两类模板；单智能体模板拒绝被编排引用的成员，编排模板保存意图与成员基础配置快照（不含技能/工具绑定/凭证）；模板页「使用模板」复制到当前用户的无归属开发空间，编排模板生成新 `agent_code` 并重建意图映射与回滚；「智能体开发」按编排集合折叠成员、删除编排不删成员、引用成员删除返回 409；市场/模板/编排空列表返回 200 空集合且前端不报错。验收：后端单测与前端构建通过，OpenSpec 校验与浏览器空市场/模板/开发/编排编辑链路验证通过。
+
+## SDK 意图编排与模板市场对齐（本轮增量）
+
+- [x] 93 B 一句话创建工厂 `create_agent_app`：单智能体与 7 种可执行编排模式自动/显式选择，成员创建并记录首版本，编排写 SDK 意图与映射，失败逆序回滚；预装配模式与多余/缺失成员明确拒绝。验收：单测覆盖自动选择、单智能体、显式模式、拒绝预装配与失败回滚。
+- [x] 94 B 市场与模板改为单智能体/编排两类：编排模板快照成员基础配置并重建映射，模板使用时生成新 `agent_code` 并记录首版本，失败回滚；MUST NOT 复制技能、工具绑定与凭证；修复单智能体模板卡片 `agent_codes` 返回值。验收：`tests/test_bocomadp_market.py` 覆盖收录、去重、拒绝、使用与回滚。
+- [x] 95 C 前端开发/市场/模板/编排编辑对齐：移除专家团/团队/交接组件与 API；开发列表按编排集合折叠成员；新增编排创建与编辑器；市场与模板类型仅单个智能体/编排；修复空数据列表响应键不一致导致的误报错。验收：`npm run build` 通过，浏览器验证空市场、空模板、开发列表、编排编辑与单智能体编辑链路无报错。
+- [x] 96 C 验证与规格同步：更新 `design.md` D9/D12/D13/D16/D28、提案、两份规格增量、任务清单与 `docs/03`；复跑后端单测与 `openspec validate --strict`。验收：后端全部单测通过，OpenSpec 严格校验通过。
 
 ## 关键阻塞
 
@@ -148,4 +155,4 @@
 
 ## 本期明确放弃
 
-- TTS、IM 渠道 Channel、图片理解/OCR、真实微应用通道联调、用户级记忆灰度、debate 编排、原平台自研 A2A 协议（由 SDK `/agents/invoke` + `remote_expose.yml` 替代）。依据见 `design.md` D15、D16。
+- TTS、IM 渠道 Channel、图片理解/OCR、真实微应用通道联调、用户级记忆灰度、原平台自研 A2A 协议（由 SDK `/agents/invoke` + `remote_expose.yml` 替代）；`DEBATE` 已纳入可配置编排模式，不列入放弃项。依据见 `design.md` D15、D16。

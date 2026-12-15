@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
@@ -15,6 +16,7 @@ from ..products.credentials import (
 )
 from ..products.identity import current_user
 from ..products.market import attach_publish_state, delete_agent_with_review
+from ..products.orchestration import OrchestrationError, OrchestrationService
 from ..scenarios import (
     NamingError,
     UNSCOPED_SCENE,
@@ -28,9 +30,15 @@ from ..versions import AgentVersionService, AgentVersionServiceError
 
 router = APIRouter(prefix="/platform/agents", tags=["platform-agents"])
 
+logger = logging.getLogger("bocomadp.agent_routes")
+
 
 def _service() -> AgentService:
     return AgentService(ManageClient(SdkAdapterSettings.from_env()))
+
+
+def _orchestration_service() -> OrchestrationService:
+    return OrchestrationService(ManageClient(SdkAdapterSettings.from_env()))
 
 
 def _version_service() -> AgentVersionService:
@@ -87,7 +95,17 @@ async def list_agents(
         )
     except (ManageClientError, AgentServiceError) as exc:
         raise _as_http_error(exc) from exc
-    await attach_publish_state(result.get("items", []))
+    items = result.get("items", [])
+    try:
+        member_index = await _orchestration_service().member_index()
+    except (ManageClientError, OrchestrationError) as exc:
+        logger.warning("读取编排引用失败，跳过成员标记: %s", exc)
+        member_index = {}
+    for item in items:
+        refs = member_index.get(str(item.get("agent_code") or ""), [])
+        item["is_orchestration_member"] = bool(refs)
+        item["orchestration_intents"] = refs
+    await attach_publish_state(items)
     return result
 
 

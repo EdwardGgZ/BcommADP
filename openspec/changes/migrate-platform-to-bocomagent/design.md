@@ -9,7 +9,7 @@
 - SDK 以 whl 形态消费，whl 内路由、中间件、装配时序与 6 张管理态表结构不可改；平台差异经 `src/bocomadp/`、`runtime/` 与允许的配置目录承接。
 - 配置采用 `CONFIG_SOURCE=database` + `CONFIG_SEED_FROM_FILES=true`；database 模式下 `agent` 字段已可下发，历史 `_convert_mng_configs` 缺口不再作为回退理由。
 - 管理态 6 张表由框架创建并独占写入；平台管理 API 只读写 SDK 配置表与业务侧自建表。
-- 编排后端支持 `SUPERVISOR` / `GRAPH`，前端隐藏只是调试 UI；自有前端可展示，但后端仍需预装配主控或图。debate 本期不做。
+- 编排以 SDK 意图（`intent_node` + `intent_skill_mapping`）为唯一真源；平台可配置创建/编辑 7 种可执行模式（`ROUTING` / `PIPELINE_SEQUENTIAL` / `PIPELINE_PARALLEL` / `PIPELINE_LOOP` / `MSGHUB` / `DEBATE` / `TODO_LIST`），`SINGLE_AGENT` 视为单智能体，`SUPERVISOR` / `GRAPH` 需启动期预装配、不通过配置创建。
 - 本地运行形态为 `docker compose` 四服务（MySQL、Redis、platform、console），不依赖 `mock/start.sh --all` 六服务作为启动前提；FAQ/ELLM 等 mock 通过独立 compose profile 按需启用，不进入默认基线。
 - SDK 已可直接承接运行态主链路（Agent CRUD/执行、会话消息/SSE/cancel、AG-UI、HITL、工具/MCP、10 种编排、workspace、模型列表、OTel trace、GUWP 业务身份）；原平台的产品化管理能力大半不在 whl 内，需逐项决定平台自建或放弃。
 - 任务清单按条目推进。
@@ -29,7 +29,7 @@
 1. 不复制或修改 SDK whl 内源码，不 fork 框架。
 2. 不保留旧 AgentScope 平台代码与仓库历史。
 3. 本期不接行内 OceanBase/GUWP/ELLM/对象存储/记忆服务（只留切换清单）。
-4. 本期不做 TTS、渠道 Channel、真实微应用通道联调、用户级记忆灰度、debate 编排。
+4. 本期不做 TTS、渠道 Channel、真实微应用通道联调、用户级记忆灰度。
 5. 不按日期或阶段组织任务，按 OpenSpec 任务条目逐条推进。
 
 ## Decisions
@@ -84,9 +84,9 @@
 
 ### D9：编排映射
 
-- **Decision**：线性 workflow → `PIPELINE_SEQUENTIAL`，分支 → `GRAPH`，广播 → `PIPELINE_PARALLEL` / `MSGHUB`，free_handoff / 专家团有主控 → `SUPERVISOR` 否则 `MSGHUB`；target 校验留在平台层；debate 本期不做。
-- **Rationale**：SDK 作为执行底座，不强制业务语义 SDK 化；`SUPERVISOR` / `GRAPH` 后端可用，自有前端可展示。
-- **Alternatives**：因调试 UI 隐藏而降级 `PIPELINE_PARALLEL`——丢失主从语义，否决。
+- **Decision**：平台编排直接以 SDK `intent_node`（`pattern_type` / `sub_agent_names` / `max_rounds`）与 `intent_skill_mapping`（主控 `agent`）为唯一真源，不新增编排表；平台经 `/platform/orchestrations` 做字段转换、校验与 CRUD。可配置执行的模式限定为 `ROUTING`、`PIPELINE_SEQUENTIAL`、`PIPELINE_PARALLEL`、`PIPELINE_LOOP`、`MSGHUB`、`DEBATE`、`TODO_LIST`；`MSGHUB` / `DEBATE` 至少 2 个参与方，`TODO_LIST` 必须指定主控，`max_rounds` 仅 `MSGHUB` / `DEBATE`；`SINGLE_AGENT` 是单智能体不是编排；`SUPERVISOR` / `GRAPH` 依赖启动期预装配实例，平台拒绝通过配置创建或编辑。一句话创建工具 `create_agent_app` 在单智能体与 7 种可执行模式间按显式声明或确定性规则自动选择，成员经 manage 创建并记录首版本，失败逆序回滚。旧团队路由、旧团队表、`team` 模块与旧模板类型全部删除且不提供兼容层；被编排引用的智能体删除前校验并返回 409。
+- **Rationale**：SDK 意图本身即执行与热更真源，平台只做产品化适配可避免双轨配置漂移；限定 7 种模式保证所有配置都能经 manage 落库执行，不必改 whl 或预装配实例。
+- **Alternatives**：保留旧团队表并同步映射到 SDK 意图——双真源且冲突不可收敛，否决；把 `SUPERVISOR` / `GRAPH` 做成配置化模式——需要启动期预装配，超出允许扩展点，否决；保留旧 `/api/agents/{code}/team/*` 兼容路由——与彻底移除专家团概念冲突，否决。
 
 ### D10：容器化部署
 
@@ -104,14 +104,14 @@
 
 - **Decision**：按 SDK 已有程度分三档处理。A 档（SDK 已有等价能力）平台只透出与适配，不重建第二套；B 档（SDK 有半成品/调试级能力或仅扩展点）平台封装增强，不改 whl；C 档（SDK 没有、原平台有）逐项明确自建或放弃，不允许悬空。
 - **A 档**：Agent CRUD/执行、会话消息/SSE/cancel/续跑、AG-UI、技能绑定、本地工具/MCP、10 种编排、workspace 沙箱、模型列表/卡、OTel trace/BizLogger、GUWP 业务身份、跨实例 REST/MCP 调用。证据见 `bocom-agentscope/src/manage/router.py:693+`、`gateway/routes/messages.py:288-320,2034-2062,3043-3124`、`executor/strategy/pattern_type.py:11-58`、`gateway/routes/agent_invoke.py:76-170`。
-- **B 档**：Agent 复制/导出导入、SkillHub 安装卸载、`tool_permission`、FAQ 短路/实体召回、文档与图片上传、凭证管理、记忆、专家团、审计。
+- **B 档**：Agent 复制/导出导入、SkillHub 安装卸载、`tool_permission`、FAQ 短路/实体召回、文档与图片上传、凭证管理、记忆、编排配置适配（SDK 意图）、审计。
 - **C 档**：逐项取舍见 D13–D18。
 - **Rationale**：先判断 SDK 能否承接，再决定平台是否自建，避免重复实现与范围膨胀。
 - **Alternatives**：按原平台模块逐一迁移——会把 whl 已有能力复制成双轨，否决。
 
 ### D13：产品化 Agent 能力保留
 
-- **Decision**：Agent 模板、市场、发布审批、对话式工厂保留，平台侧自建；以 `/api/manage/*` 为 CRUD 底座，模板/市场元数据用业务侧自建表，工厂工具用普通 Agent + `@tool` 实现；Agent 复制用 SDK `/agents/export`、`/agents/import` 作为配置级基础，平台封装产品化语义。
+- **Decision**：Agent 模板、市场、发布审批、对话式工厂保留，平台侧自建；以 `/api/manage/*` 为 CRUD 底座，模板/市场元数据用业务侧自建表，模板类型仅 `agent`（单个智能体）与 `orchestration`（编排）；工厂工具用普通 Agent + `@tool` 实现；Agent 复制通过读取源 profile 并创建新 `agent_code` 封装，编排模板按快照重建成员与意图映射。模板收录与使用规则见 D28。
 - **Rationale**：`manage/resources.py:108-188` 资源白名单无 `agent_template`、`market`、`factory`；这四项是原平台必要产品能力，SDK 调试管理台无法替代。
 - **Alternatives**：完全依赖 SDK 管理台——缺失模板/市场/工厂，否决。
 
@@ -129,7 +129,7 @@
 
 ### D16：明确放弃的能力
 
-- **Decision**：TTS、IM 渠道 Channel（飞书/钉钉/Discord）、图片理解/OCR、真实微应用通道联调、用户级记忆灰度、debate 编排本期不做；原 A2A 协议按 D15 由 SDK 跨实例能力替代，不单独实现。
+- **Decision**：TTS、IM 渠道 Channel（飞书/钉钉/Discord）、图片理解/OCR、真实微应用通道联调、用户级记忆灰度本期不做；原 A2A 协议按 D15 由 SDK 跨实例能力替代，不单独实现。
 - **Rationale**：SDK 无 TTS/Channel 模块（`Agent.md:73`），`model_registry.py:13-14` 明确无多模态运行链路；这些在 AGENTS.md 与本变更 Non-Goals 中已为范围外。
 - **Alternatives**：本期自研——超出交付范围，否决。
 
@@ -231,8 +231,9 @@
 - **审批**：审批人来自 `platform_reviewers`（一行一个工号，冷启动种子 `admin`，末位保护至少保留一人）；`GET /api/agent/market/my-role` 以 `X-User-ID` 优先判定角色；非 reviewer 调用审批及名单接口 403。通过后市场行置 `published`；驳回必须填写理由，市场行置 `rejected`；已办结重复审批 409；审批通过不修改 SDK 运行态 `status`。
 - **市场可见性**：`GET /api/agent/market` 默认仅返回 `published`，管理侧查状态传 `status=all`；`GET /platform/agents` 与 `GET /platform/agents/{agent_code}` 直接回传 `publish_status`（`not_submitted/pending/approved/rejected`）、`publish_info`、`review_reason` 与在途删除状态 `delete_status=pending`。
 - **删除审批**：`DELETE /platform/agents/{agent_code}` 按状态分流——未上架直删并清理平台关联记录；发布审批中 409；已上架（或发布审批已通过）写入 `review_type=delete` 待审并由审批人决定，通过后真删 SDK 智能体并清理平台记录，驳回保留智能体。
-- **前端入口**：市场卡片对 reviewer 展示「收录」打开模板收录弹窗（支持单个智能体、专家团、多智能体组合），普通用户只保留「对话」；「智能体开发」只保留查看、调试、发布与删除。
-- **模板收录与复用**：模板引用来源智能体而非快照，类型区分 `agent`（单个智能体）、`expert_team`（专家团，含主控与成员）、`multi_agent`（多智能体组合包）；收录仅 reviewer 可操作，后端校验类型与来源并去重。模板页「使用模板」经 `POST /api/agent/template/{id}/use` 整组复制到当前用户的无归属开发空间：专家团复制主控、成员与团队配置并重映射引用，多智能体逐项复制，全部副本生成新 `agent_code` 并记录首版本；MUST NOT 复制技能、工具绑定与凭证，避免绕过 SkillHub/工具的用户权限。
+- **前端入口**：市场卡片对 reviewer 展示「收录」打开模板收录弹窗，模板类型仅「单个智能体（`agent`）」与「编排（`orchestration`）」；普通用户只保留「对话」。「智能体开发」按编排集合折叠展示被引用成员（成员不再单列），保留查看、编辑、调试、发布与删除能力；删除编排只删意图不删成员，被编排引用的智能体删除返回 409。
+- **模板收录与复用**：收录仅 reviewer 可操作，单智能体模板引用 `source_agent_code` 并拒绝已被编排引用的成员（422）；编排模板选择已有编排 intent，保存意图元数据与成员基础配置快照（`name/agent_type/description/system_prompt/model_name/local_tools/config_json/hitl` 等，MUST NOT 含技能、工具绑定与凭证）并记录主控映射。模板页「使用模板」经 `POST /api/agent/template/{id}/use` 复制到当前用户的无归属开发空间：单智能体模板按来源配置创建新 `agent_code`；编排模板按快照为每个成员创建新 `agent_code`、重建意图与 `sub_agent_names`/主控映射，全部新建项记录首版本，失败回滚已创建项；MUST NOT 复制技能、工具绑定与凭证；已下架模板使用返回 404。
+- **空数据契约**：市场、模板、编排及审核列表在无记录时 MUST 返回 200 与空集合（`items/agents/reviews` 为空数组、`total=0`），前端展示空状态且不得弹出请求失败提示。
 - **依据**：原平台 `routers/market.py` 发布审批、`market_review_store.py` 的 `(agent_id, review_type)` 复合键、`role_store.py` reviewer 白名单、`routers/agent.py` 删除分流与 `docs/智能体发布流程.md`。
 - **Alternatives**：发布即上架（跳过审核）——与原平台市场准入口径不符，否决；用 `scene_code` 控制市场可见性——原平台 `scene_code` 仅用于 ELLM 凭证参数且无场景码应属无归属状态，否决。
 

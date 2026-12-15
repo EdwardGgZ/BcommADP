@@ -23,12 +23,6 @@ from .storage import InMemoryRepository, PlatformRepository, new_repository
 from .migration import build_manage_payloads, migrate_agents
 from .sdk.manage_client import ManageClient, ManageClientError
 from .services.agent_service import AgentService, AgentServiceError
-from .services.orchestration_service import (
-    OrchestrationError,
-    OrchestrationMapping,
-    map_orchestration,
-    validate_handoffs,
-)
 from .services.skill_service import SkillService
 from .services.tool_service import ToolService
 from .versions import (
@@ -51,8 +45,6 @@ __all__ = [
     "InvalidSdkAgentIdError",
     "ManageClient",
     "ManageClientError",
-    "OrchestrationError",
-    "OrchestrationMapping",
     "PlatformRepository",
     "PlatformSettings",
     "SdkAdapterSettings",
@@ -63,7 +55,6 @@ __all__ = [
     "build_manage_payloads",
     "from_agent_code",
     "install_config",
-    "map_orchestration",
     "migrate_agents",
     "new_repository",
     "next_version",
@@ -72,6 +63,5 @@ __all__ = [
     "render_agents",
     "to_agent_code",
     "validate_agent_code",
-    "validate_handoffs",
     "validate_sdk_agent_id",
 ]

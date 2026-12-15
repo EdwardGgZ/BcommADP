@@ -53,30 +53,38 @@
 - **THEN** 平台 MUST 只提供 Agent 级开关
 - **AND** 用户级记忆灰度本期 MUST NOT 实现，会话主流程 MUST 不受记忆开关影响
 
-### Requirement: 编排模式映射
+### Requirement: 编排模式与 SDK 意图真源
 
-存量 workflow / free_handoff / 专家团编排 MUST 翻译为 SDK 的 `PatternType` 实例，SDK 作为执行底座，不强求业务语义 SDK 化。映射规则 MUST 为：线性 workflow → `PIPELINE_SEQUENTIAL`，有分支 → `GRAPH`，广播 → `PIPELINE_PARALLEL` 或 `MSGHUB`，free_handoff / 专家团有主控 → `SUPERVISOR`，否则 `MSGHUB`。debate 本期 MUST NOT 实现。
+平台编排 MUST 以 SDK `intent_node` 与 `intent_skill_mapping` 为唯一真源，MUST NOT 新增本地编排表；平台经 `/platform/orchestrations` 做字段适配、校验与 CRUD。可配置执行的模式 MUST 限定为 `ROUTING`、`PIPELINE_SEQUENTIAL`、`PIPELINE_PARALLEL`、`PIPELINE_LOOP`、`MSGHUB`、`DEBATE`、`TODO_LIST`；`SINGLE_AGENT` 是单智能体模式而非编排；`SUPERVISOR` / `GRAPH` 依赖启动期预装配实例，平台 MUST 拒绝通过配置创建或编辑。`MSGHUB` / `DEBATE` MUST 至少 2 个参与方，`TODO_LIST` MUST 指定主控，`max_rounds` MUST 仅适用于 `MSGHUB` / `DEBATE`，参与方与主控 MUST 为已存在智能体。旧团队路由、旧团队表、`team` 模块与旧模板类型 MUST 删除且 MUST NOT 提供兼容层。
 
-#### Scenario: 存量编排映射
+#### Scenario: 创建与更新编排
 
-- **GIVEN** 存量配置含 `handoff_relations` 与 workflow target
-- **WHEN** 平台启动或配置变更
-- **THEN** `OrchestrationService` MUST 先校验 target 合法性，再按映射规则产出 `pattern_type`、`nodes`、`edges` 与 `sequence`
-- **AND** 非法 target MUST 被拒绝并给出明确错误
+- **GIVEN** 调用方通过 `/platform/orchestrations` 提交可配置模式、参与方列表与主控
+- **WHEN** 平台受理创建或更新
+- **THEN** 平台 MUST 校验模式、参与方数量、主控与智能体存在性，并写入 SDK 意图与映射
+- **AND** 更新 MUST 同步意图节点与 `intent_skill_mapping.agent`
+- **AND** 校验不通过 MUST 返回 422，`intent_type` 冲突 MUST 返回 409
 
-#### Scenario: 隐藏模式的启用条件
+#### Scenario: 预装配模式拒绝
 
-- **GIVEN** SDK 调试前端只展示部分 PatternType，但 `SUPERVISOR` 与 `GRAPH` 后端可用
-- **WHEN** 业务需要主从或状态图编排
-- **THEN** 平台自有前端 MUST 可展示这两种模式，MUST NOT 因调试 UI 隐藏而降级
-- **AND** 后端 MUST 预装配主控或图，MUST NOT 依赖前端直接配置出未装配实例
+- **GIVEN** 请求模式为 `SUPERVISOR` 或 `GRAPH`
+- **WHEN** 调用方创建或编辑编排
+- **THEN** 平台 MUST 返回 422 并说明该模式依赖启动期预装配，不通过配置创建
 
-#### Scenario: 自由交接保留
+#### Scenario: 编排删除与成员保护
 
-- **GIVEN** 存量 `Team*` / `Task*` / `AgentInvite` 自由交接配置
-- **WHEN** 迁移到 SDK 基线
-- **THEN** 这些配置 MUST 保留为业务工具层，MUST NOT 强改写成 SDK pattern
-- **AND** 新增场景 MUST 优先使用 SDK 原生 PatternType
+- **GIVEN** 一个编排引用了若干参与方智能体
+- **WHEN** 删除该编排或删除被引用智能体
+- **THEN** 删除编排 MUST 只删除 SDK 意图与映射，MUST NOT 删除成员智能体
+- **AND** 删除被编排引用的智能体 MUST 返回 409 并列出引用它的编排
+
+#### Scenario: 一句话创建自动选择
+
+- **GIVEN** 调用方通过 `create_agent_app` 提供需求、名称与成员，`pattern_type` 为 `AUTO` 或显式值
+- **WHEN** 平台执行创建
+- **THEN** 单成员 MUST 创建单智能体；多成员 MUST 按显式模式或确定性规则选择 7 种可执行模式之一
+- **AND** 显式 `SINGLE_AGENT` 多成员、预装配模式或非法模式 MUST 被拒绝
+- **AND** 每个成员 MUST 生成新 `agent_code` 并记录首版本；编排创建失败 MUST 逆序回滚本次创建的成员与意图
 
 ### Requirement: 显式调用与意图路由
 
@@ -124,15 +132,17 @@
 - **WHEN** 管理端操作模板或市场条目
 - **THEN** 元数据 MUST 存业务侧自建表，Agent 本体 MUST 经 `/api/manage/*` 创建
 - **AND** MUST NOT 依赖 SDK 调试管理台的产品化能力
-- **AND** 模板 MUST 支持单个智能体、专家团、多智能体组合三种类型；模板收录 MUST 仅 reviewer 可操作
-- **AND** 使用模板 MUST 整组复制到当前用户的无归属开发空间，专家团复制成员与团队关系，MUST NOT 复制技能、工具绑定与凭证
+- **AND** 模板 MUST 仅支持「单个智能体（`agent`）」与「编排（`orchestration`）」两类；模板收录 MUST 仅 reviewer 可操作
+- **AND** 单智能体模板 MUST 引用来源 `agent_code`；被编排引用的智能体 MUST 通过编排模板收录并返回 422 拒绝单智能体模板
+- **AND** 编排模板 MUST 保存意图元数据与成员基础配置快照（不含技能、工具绑定与凭证），并记录主控来源映射
+- **AND** 使用模板 MUST 复制到当前用户的无归属开发空间：单智能体创建新 `agent_code`，编排为快照成员创建新 `agent_code`、重建意图与 `sub_agent_names`/主控映射，失败 MUST 回滚已创建项；MUST NOT 复制技能、工具绑定与凭证；已下架模板 MUST 返回 404
 
 #### Scenario: 对话式工厂与复制
 
 - **GIVEN** 用户通过对话创建或修改智能体，或从已有智能体复制
 - **WHEN** 工厂工具执行
-- **THEN** MUST 使用普通 Agent + `@tool` 调用 manage API
-- **AND** 复制 MUST 基于 SDK `/agents/export`、`/agents/import` 封装产品化语义
+- **THEN** MUST 使用普通 Agent + `@tool` 调用 manage API；一句话创建 MUST 支持单智能体与 7 种可执行编排模式并能自动选择
+- **AND** 复制 MUST 读取源 Agent 配置并创建新 `agent_code`，MUST NOT 复制技能、工具绑定与凭证
 
 ### Requirement: 知识库与模型配置
 

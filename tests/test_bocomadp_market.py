@@ -12,6 +12,7 @@ from fastapi import FastAPI
 
 from bocomadp.products import identity as product_identity
 from bocomadp.products import market as product_market
+from bocomadp.products.orchestration import OrchestrationError
 from bocomadp.products.store import InMemoryProductRepository
 from bocomadp.routers import agent as agent_routes
 from bocomadp.sdk.manage_client import ManageClientError
@@ -73,9 +74,124 @@ class _FakeAgentService:
         self.copied.append((source_agent_code, new_agent_code, operator))
         return dict(payload)
 
+    async def create_agent(
+        self,
+        agent_code: str,
+        payload: dict[str, Any],
+        *,
+        operator: str | None = None,
+    ) -> dict[str, Any]:
+        if agent_code in self.agents:
+            raise ManageClientError(409, "duplicate agent_code")
+        record = {"agent_code": agent_code, **payload, "createdBy": operator or ""}
+        self.agents[agent_code] = record
+        return dict(record)
+
     async def delete_agent(self, agent_code: str) -> None:
         self.deleted.append(agent_code)
         self.agents.pop(agent_code, None)
+
+
+class _FakeOrchestrationService:
+    def __init__(self, agent_service: _FakeAgentService) -> None:
+        self.agent_service = agent_service
+        self.intents: dict[str, dict[str, Any]] = {}
+        self.deleted_intents: list[str] = []
+        self.counter = 0
+
+    def seed(
+        self,
+        intent_type: str,
+        *,
+        name: str = "编排应用",
+        pattern_type: str = "PIPELINE_SEQUENTIAL",
+        sub_agent_names: list[str] | None = None,
+        agent: str | None = None,
+        max_rounds: int | None = None,
+        category: str = "",
+        description: str = "编排描述",
+    ) -> None:
+        subs = list(sub_agent_names or [])
+        main = agent or (subs[0] if subs else "")
+        self.intents[intent_type] = {
+            "intent_type": intent_type,
+            "name": name,
+            "category": category,
+            "description": description,
+            "typical_questions": ["触发问法"],
+            "pattern_type": pattern_type,
+            "sub_agent_names": subs,
+            "participants": [
+                {
+                    "agent_code": code,
+                    "name": self.agent_service.agents.get(code, {}).get("name", code),
+                    "description": "",
+                }
+                for code in subs
+            ],
+            "max_rounds": max_rounds,
+            "agent": main,
+            "main_agent": {
+                "agent_code": main,
+                "name": self.agent_service.agents.get(main, {}).get("name", main),
+                "description": "",
+            }
+            if main
+            else None,
+            "status": 1,
+            "sort_order": 0,
+        }
+
+    async def get_orchestration(self, intent_type: str) -> dict[str, Any]:
+        if intent_type not in self.intents:
+            raise OrchestrationError(f"编排不存在：{intent_type}", status_code=404)
+        return dict(self.intents[intent_type])
+
+    async def member_index(self) -> dict[str, list[str]]:
+        index: dict[str, list[str]] = {}
+        for item in self.intents.values():
+            codes = list(item.get("sub_agent_names") or [])
+            if item.get("agent"):
+                codes.append(item["agent"])
+            for code in codes:
+                index.setdefault(code, [])
+                if item["intent_type"] not in index[code]:
+                    index[code].append(item["intent_type"])
+        return index
+
+    async def find_agent_references(self, agent_code: str) -> list[dict[str, Any]]:
+        refs = []
+        for item in self.intents.values():
+            codes = list(item.get("sub_agent_names") or [])
+            if item.get("agent"):
+                codes.append(item["agent"])
+            if agent_code in codes:
+                refs.append({
+                    "intent_type": item["intent_type"],
+                    "name": item.get("name", ""),
+                })
+        return refs
+
+    async def create_orchestration(
+        self, payload: dict[str, Any], *, operator: str | None = None
+    ) -> dict[str, Any]:
+        self.counter += 1
+        intent_type = f"ORCH.NEW{self.counter}"
+        self.seed(
+            intent_type,
+            name=payload["name"],
+            pattern_type=payload["pattern_type"],
+            sub_agent_names=payload["sub_agent_names"],
+            agent=payload.get("agent"),
+            max_rounds=payload.get("max_rounds"),
+            category=payload.get("category", ""),
+            description=payload.get("description", ""),
+        )
+        return dict(self.intents[intent_type])
+
+    async def delete_orchestration(self, intent_type: str) -> None:
+        self.deleted_intents.append(intent_type)
+        self.intents.pop(intent_type, None)
 
 
 PUBLISH_BODY = {
@@ -91,6 +207,7 @@ class TestMarketReviewFlow(unittest.TestCase):
     def setUp(self) -> None:
         self.repo = InMemoryProductRepository()
         self.sdk = _FakeAgentService()
+        self.orchestrations = _FakeOrchestrationService(self.sdk)
         self.version_codes: list[str] = []
 
         async def record_version(agent_code: str) -> None:
@@ -100,7 +217,17 @@ class TestMarketReviewFlow(unittest.TestCase):
             patch.object(product_market, "get_product_repository", return_value=self.repo),
             patch.object(product_identity, "get_product_repository", return_value=self.repo),
             patch.object(product_market, "_service", return_value=self.sdk),
+            patch.object(
+                product_market,
+                "_orchestration_service",
+                return_value=self.orchestrations,
+            ),
             patch.object(agent_routes, "_service", return_value=self.sdk),
+            patch.object(
+                agent_routes,
+                "_orchestration_service",
+                return_value=self.orchestrations,
+            ),
             patch.object(
                 product_market,
                 "record_first_version",
@@ -149,6 +276,28 @@ class TestMarketReviewFlow(unittest.TestCase):
             params={"review_type": "publish"},
         )
         self.assertEqual(response.status_code, 200)
+
+    def test_empty_market_and_template_lists_return_200(self) -> None:
+        market = self._call("GET", "/api/agent/market")
+        self.assertEqual(market.status_code, 200)
+        self.assertEqual(market.json(), {"items": [], "total": 0})
+
+        templates = self._call("GET", "/api/agent/template/agents")
+        self.assertEqual(templates.status_code, 200)
+        self.assertEqual(templates.json(), {"agents": [], "total": 0})
+
+        categories = self._call("GET", "/api/agent/template/categories")
+        self.assertEqual(categories.status_code, 200)
+        self.assertEqual(categories.json()["categories"], [])
+
+        reviews = self._call(
+            "GET",
+            "/api/agent/market/reviews",
+            headers={"X-User-ID": "admin"},
+        )
+        self.assertEqual(reviews.status_code, 200)
+        self.assertEqual(reviews.json()["reviews"], [])
+        self.assertEqual(reviews.json()["total"], 0)
 
     def test_my_role_and_reviewer_management(self) -> None:
         admin = {"X-User-ID": "admin"}
@@ -461,7 +610,6 @@ class TestMarketReviewFlow(unittest.TestCase):
         card = payload["agents"][0]
         self.assertEqual(card["name"], "办公模板")
         self.assertEqual(card["template_type"], "agent")
-        self.assertFalse(card["is_team"])
         self.assertEqual(card["data"]["name"], "办公模板")
         categories = self._call("GET", "/api/agent/template/categories").json()
         self.assertEqual(categories["categories"], ["办公"])
@@ -481,7 +629,6 @@ class TestMarketReviewFlow(unittest.TestCase):
         data = first.json()
         self.assertTrue(data["success"])
         self.assertEqual(data["template_type"], "agent")
-        self.assertFalse(data["is_team"])
         self.assertEqual(len(data["agents"]), 1)
         new_code = data["id"]
         self.assertTrue(new_code.startswith("unscoped_"))
@@ -497,127 +644,213 @@ class TestMarketReviewFlow(unittest.TestCase):
         self.assertEqual(second.status_code, 200)
         self.assertNotEqual(second.json()["id"], new_code)
 
-    def test_expert_team_template_copies_whole_group(self) -> None:
-        self.sdk.seed("team_lead", name="团长", agent_type="专家团")
-        self.sdk.seed("team_member_1", name="成员一", agent_type="NORMAL")
-        self.sdk.seed("team_member_2", name="成员二", agent_type="NORMAL")
-        stamp = "2026-01-01T00:00:00"
-        for index, member in enumerate(("team_member_1", "team_member_2"), start=1):
-            asyncio.run(self.repo.insert("team_members", {
-                "id": f"tm{index}",
-                "user_id": "alice",
-                "agent_code": "team_lead",
-                "payload": {"member_agent_code": member, "origin": "self_built"},
-                "created_at": stamp,
-                "updated_at": stamp,
-            }))
-        asyncio.run(self.repo.insert("teams", {
-            "id": "team1",
-            "user_id": "alice",
-            "agent_code": "team_lead",
-            "payload": {
-                "mode": "workflow",
-                "handoff": {"enabled": True, "steps": ["team_member_1", "team_member_2"]},
-            },
-            "created_at": stamp,
-            "updated_at": stamp,
-        }))
-        created = self._collect({
-            "template_type": "expert_team",
-            "source_agent_code": "team_lead",
-            "agent_codes": ["team_lead"],
-            "name": "专家团模板",
-            "category": "协作",
-        })
-        self.assertEqual(created.status_code, 201)
-        template_id = created.json()["id"]
-        used = self._use_template(template_id, user="alice")
-        self.assertEqual(used.status_code, 200)
-        data = used.json()
-        self.assertEqual(data["template_type"], "expert_team")
-        self.assertTrue(data["is_team"])
-        self.assertEqual(len(data["agents"]), 3)
-        new_leader = data["id"]
-        self.assertEqual(self.sdk.agents[new_leader]["agent_type"], "专家团")
-        self.assertEqual(self.sdk.agents[new_leader]["createdBy"], "alice")
-        member_codes = {
-            item["agent_code"] for item in data["agents"]
-            if not item["is_team"]
-        }
-        self.assertEqual(len(member_codes), 2)
-        new_rows = asyncio.run(
-            self.repo.list("team_members", filters={"agent_code": new_leader})
+    def test_orchestration_template_collects_snapshot_and_copies_members(self) -> None:
+        self.sdk.seed(
+            "planner",
+            name="规划者",
+            agent_type="NORMAL",
+            system_prompt="负责规划",
+            skills=["skill_a"],
+            tools=["tool_a"],
+            credentials={"key": "secret"},
         )
-        self.assertEqual(len(new_rows), 2)
-        self.assertEqual(
-            {row["payload"]["member_agent_code"] for row in new_rows},
-            member_codes,
+        self.sdk.seed(
+            "analyst",
+            name="分析师",
+            agent_type="NORMAL",
+            system_prompt="负责分析",
+            local_tools=["web_search"],
         )
-        new_team = asyncio.run(
-            self.repo.list("teams", filters={"agent_code": new_leader})
-        )[0]
-        steps = set(new_team["payload"]["handoff"]["steps"])
-        self.assertEqual(steps, member_codes)
-        old_rows = asyncio.run(
-            self.repo.list("team_members", filters={"agent_code": "team_lead"})
+        self.sdk.seed("writer", name="撰写者", agent_type="NORMAL", system_prompt="负责撰写")
+        self.orchestrations.seed(
+            "ORCH.REPORT",
+            name="研报协作",
+            pattern_type="PIPELINE_SEQUENTIAL",
+            sub_agent_names=["analyst", "writer"],
+            agent="planner",
+            category="协作",
+            description="分析后成稿",
         )
-        self.assertEqual(len(old_rows), 2)
-
-        bad = self._collect({
-            "template_type": "expert_team",
-            "source_agent_code": "team_member_1",
-            "agent_codes": ["team_member_1"],
-        })
-        self.assertEqual(bad.status_code, 422)
-        self.assertEqual(
-            self._collect({
-                "template_type": "agent",
-                "source_agent_code": "team_lead",
-                "agent_codes": ["team_lead"],
-            }).status_code,
-            422,
-        )
-
-    def test_multi_agent_template_copies_bundle_and_validates(self) -> None:
-        self.sdk.seed("alpha_agent", name="Alpha Agent", agent_type="NORMAL")
-        self.sdk.seed("beta_agent", name="Beta Agent", agent_type="NORMAL")
-        too_few = self._collect({
-            "template_type": "multi_agent",
-            "agent_codes": ["alpha_agent"],
-            "name": "组合",
-        })
-        self.assertEqual(too_few.status_code, 422)
         body = {
-            "template_type": "multi_agent",
-            "source_agent_code": "alpha_agent",
-            "agent_codes": ["alpha_agent", "beta_agent"],
-            "name": "双子组合",
-            "category": "组合",
+            "template_type": "orchestration",
+            "intent_type": "ORCH.REPORT",
+            "name": "研报模板",
+            "category": "协作",
         }
+        self.assertEqual(self._collect(body, user="alice").status_code, 403)
         created = self._collect(body)
         self.assertEqual(created.status_code, 201)
-        self.assertEqual(created.json()["agent_codes"], ["alpha_agent", "beta_agent"])
+        data = created.json()
+        self.assertEqual(data["template_type"], "orchestration")
+        self.assertEqual(data["intent_type"], "ORCH.REPORT")
+        self.assertEqual(data["mapping_agent"], "planner")
         self.assertEqual(
-            self._collect({**body, "agent_codes": ["beta_agent", "alpha_agent"]}).status_code,
-            409,
+            data["members"],
+            [
+                {
+                    "source_agent_code": "planner",
+                    "profile": {
+                        "name": "规划者",
+                        "agent_type": "NORMAL",
+                        "description": "助手描述",
+                        "system_prompt": "负责规划",
+                    },
+                },
+                {
+                    "source_agent_code": "analyst",
+                    "profile": {
+                        "name": "分析师",
+                        "agent_type": "NORMAL",
+                        "description": "助手描述",
+                        "system_prompt": "负责分析",
+                        "local_tools": ["web_search"],
+                    },
+                },
+                {
+                    "source_agent_code": "writer",
+                    "profile": {
+                        "name": "撰写者",
+                        "agent_type": "NORMAL",
+                        "description": "助手描述",
+                        "system_prompt": "负责撰写",
+                    },
+                },
+            ],
         )
+        self.assertNotIn("skills", str(data["members"]))
+        self.assertEqual(self._collect(body).status_code, 409)
+
+        cards = self._call("GET", "/api/agent/template/agents").json()
+        self.assertEqual(cards["total"], 1)
+        card = cards["agents"][0]
+        self.assertEqual(card["template_type"], "orchestration")
+        self.assertEqual(card["pattern_type"], "PIPELINE_SEQUENTIAL")
+        self.assertEqual(card["member_count"], 3)
+        self.assertEqual(card["name"], "研报模板")
+
         used = self._use_template(created.json()["id"], user="bob")
         self.assertEqual(used.status_code, 200)
-        data = used.json()
-        self.assertEqual(data["template_type"], "multi_agent")
-        self.assertEqual(len(data["agents"]), 2)
-        new_codes = data["agent_codes"]
-        self.assertEqual(len(set(new_codes)), 2)
+        result = used.json()
+        self.assertEqual(result["template_type"], "orchestration")
+        self.assertEqual(len(result["agents"]), 3)
+        new_codes = result["agent_codes"]
         self.assertTrue(all(code.startswith("unscoped_") for code in new_codes))
         self.assertTrue(all(self.sdk.agents[code]["createdBy"] == "bob" for code in new_codes))
         self.assertTrue(all(code in self.version_codes for code in new_codes))
         self.assertEqual(
             sorted(self.sdk.agents[code]["name"] for code in new_codes),
-            ["Alpha Agent-副本", "Beta Agent-副本"],
+            sorted(["规划者-副本", "分析师-副本", "撰写者-副本"]),
         )
+        self.assertNotIn("skills", self.sdk.agents[new_codes[0]])
+        self.assertNotIn("tools", self.sdk.agents[new_codes[0]])
+        self.assertNotIn("credentials", self.sdk.agents[new_codes[0]])
+        new_intent = self.orchestrations.intents[result["intent_type"]]
+        self.assertEqual(new_intent["name"], "研报协作-副本")
+        self.assertEqual(new_intent["pattern_type"], "PIPELINE_SEQUENTIAL")
+        self.assertEqual(new_intent["sub_agent_names"], [new_codes[1], new_codes[2]])
+        self.assertEqual(new_intent["agent"], new_codes[0])
+        self.assertEqual(self.orchestrations.intents["ORCH.REPORT"]["agent"], "planner")
+        self.assertEqual(
+            self.orchestrations.intents["ORCH.REPORT"]["sub_agent_names"],
+            ["analyst", "writer"],
+        )
+
         again = self._use_template(created.json()["id"], user="bob")
         self.assertEqual(again.status_code, 200)
         self.assertTrue(set(again.json()["agent_codes"]).isdisjoint(new_codes))
+
+    def test_template_validation_rejects_referenced_agent_and_invalid_orchestration(self) -> None:
+        self.sdk.seed("analyst", name="分析师")
+        self.sdk.seed("writer", name="撰写者")
+        self.orchestrations.seed(
+            "ORCH.ROUTE",
+            pattern_type="ROUTING",
+            sub_agent_names=["analyst", "writer"],
+        )
+        self.assertEqual(
+            self._collect({
+                "template_type": "agent",
+                "source_agent_code": "analyst",
+                "name": "单智能体模板",
+            }).status_code,
+            422,
+        )
+        self.assertEqual(
+            self._collect({
+                "template_type": "orchestration",
+                "name": "缺编排",
+            }).status_code,
+            422,
+        )
+        self.assertEqual(
+            self._collect({
+                "template_type": "orchestration",
+                "intent_type": "ORCH.MISSING",
+                "name": "不存在",
+            }).status_code,
+            404,
+        )
+        self.orchestrations.seed(
+            "ORCH.GRAPH",
+            pattern_type="GRAPH",
+            sub_agent_names=["analyst", "writer"],
+        )
+        self.assertEqual(
+            self._collect({
+                "template_type": "orchestration",
+                "intent_type": "ORCH.GRAPH",
+                "name": "预装配",
+            }).status_code,
+            422,
+        )
+        self.assertEqual(
+            self._collect({
+                "template_type": "expert_team",
+                "source_agent_code": "analyst",
+            }).status_code,
+            422,
+        )
+
+    def test_delete_agent_referenced_by_orchestration_conflicts(self) -> None:
+        self.sdk.seed("member_agent")
+        self.sdk.seed("unused_agent")
+        self.orchestrations.seed(
+            "ORCH.REF",
+            name="引用编排",
+            pattern_type="ROUTING",
+            sub_agent_names=["member_agent"],
+        )
+        blocked = self._call(
+            "DELETE", "/platform/agents/member_agent", headers={"X-User-ID": "bob"}
+        )
+        self.assertEqual(blocked.status_code, 409)
+        self.assertIn("引用编排", blocked.json()["detail"])
+        self.assertIn("member_agent", self.sdk.agents)
+        self.assertEqual(self.sdk.deleted, [])
+
+        ok = self._call(
+            "DELETE", "/platform/agents/unused_agent", headers={"X-User-ID": "bob"}
+        )
+        self.assertEqual(ok.status_code, 204)
+        self.assertEqual(self.sdk.deleted, ["unused_agent"])
+
+    def test_agent_list_marks_orchestration_members(self) -> None:
+        self.sdk.seed("member_agent")
+        self.sdk.seed("unused_agent")
+        self.orchestrations.seed(
+            "ORCH.MARK",
+            pattern_type="ROUTING",
+            sub_agent_names=["member_agent"],
+            agent="member_agent",
+        )
+        listing = self._call("GET", "/platform/agents").json()
+        by_code = {item["agent_code"]: item for item in listing["items"]}
+        self.assertTrue(by_code["member_agent"]["is_orchestration_member"])
+        self.assertEqual(
+            by_code["member_agent"]["orchestration_intents"], ["ORCH.MARK"]
+        )
+        self.assertFalse(by_code["unused_agent"]["is_orchestration_member"])
+        self.assertEqual(by_code["unused_agent"]["orchestration_intents"], [])
 
     def test_template_metadata_update_disable_and_delete(self) -> None:
         self.sdk.seed("tpl_agent", name="模板助手", agent_type="NORMAL")
