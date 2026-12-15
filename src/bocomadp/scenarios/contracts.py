@@ -67,10 +67,10 @@ class SceneContract(Protocol):
 
     @property
     def scene_code(self) -> str:
-        """业务场景码，用于场景身份与智能体绑定。"""
+        """场景码（ELLM 场景码），用于场景身份、智能体绑定与版本归属。"""
 
     @property
-    def agent_id(self) -> str:
+    def agent_code(self) -> str:
         """平台分配的固定智能体 ID；场景只引用，不修改配置。"""
 
     @property

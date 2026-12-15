@@ -35,7 +35,6 @@ class SceneAgentRequest(BaseModel):
     agent_code: str | None = Field(
         default=None, description="可选；缺省按 <scene>_<name> 生成"
     )
-    scene_code: str | None = Field(default=None, description="写入 agent 配置的 ELLM 场景码")
 
 
 class SceneAgentResponse(BaseModel):
@@ -94,9 +93,8 @@ async def ensure_scene_agent(
         agent_payload: dict[str, Any] = {
             "agent_code": agent_code,
             "name": payload.name,
+            "scene_code": scene_code,
         }
-        if payload.scene_code:
-            agent_payload["scene_code"] = payload.scene_code
 
         client = service.client
         try:
@@ -115,7 +113,7 @@ async def ensure_scene_agent(
 
         if sdk_agent_id is None:
             raise HTTPException(
-                status_code=502, detail="SDK 未返回合法 32 位 agent_id"
+                status_code=502, detail="SDK 未返回合法 32 位标识"
             )
 
         try:

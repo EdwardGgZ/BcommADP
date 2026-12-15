@@ -11,7 +11,14 @@ from .contracts import (
     TaskStateSpec,
 )
 from .locks import scene_lock
-from .naming import NamingError, assert_no_version_suffix, scene_agent_code
+from .naming import (
+    PUBLIC_SCENE,
+    NamingError,
+    assert_no_version_suffix,
+    generated_agent_code,
+    normalize_scene_code,
+    scene_agent_code,
+)
 from .registry import SceneRegistry
 
 __all__ = [
@@ -19,9 +26,12 @@ __all__ = [
     "IdentityMapping",
     "NamingError",
     "SceneContract",
+    "PUBLIC_SCENE",
     "SceneRegistry",
     "TaskStateSpec",
     "assert_no_version_suffix",
+    "generated_agent_code",
+    "normalize_scene_code",
     "scene_agent_code",
     "scene_lock",
 ]
