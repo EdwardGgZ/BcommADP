@@ -20,7 +20,7 @@ class ConfigMountPlan:
 def agent_item_to_sdk_config(item: dict[str, Any]) -> dict[str, Any]:
     """平台 Agent 记录转 SDK agents.yml 条目。"""
     config: dict[str, Any] = {
-        "name": item.get("agent_id") or item.get("agent_code"),
+        "name": item.get("agent_code"),
         "description": item.get("description") or item.get("name") or "",
         "system_prompt": item.get("system_prompt") or "",
         "skills": item.get("skills") or [],

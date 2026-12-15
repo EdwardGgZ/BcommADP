@@ -40,7 +40,7 @@ def _install_fake_sdk(
     config_runtime.spec = spec  # type: ignore[attr-defined]
 
     config_store = ModuleType("bocomagent.memory.config_store")
-    config_store.get_policy = lambda agent_id: store.get(agent_id)  # type: ignore[attr-defined]
+    config_store.get_policy = lambda agent_code: store.get(agent_code)  # type: ignore[attr-defined]
     config_store.list_policies = lambda: dict(store)  # type: ignore[attr-defined]
 
     def replace_policies(policies: dict[str, Any]) -> None:

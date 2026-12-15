@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from .config_mount import install_config, plan_from_agents
-from .ids import normalize_agent_id
+from .ids import normalize_agent_code
 
 
 def build_manage_payloads(
@@ -16,7 +16,7 @@ def build_manage_payloads(
     """把旧 Agent 记录转成 SDK manage 创建载荷。"""
     payloads: list[dict[str, Any]] = []
     for item in agent_items:
-        agent_id = normalize_agent_id(item.get("agent_id") or item.get("id"))
+        agent_code = normalize_agent_code(item.get("agent_code") or item.get("id"))
         config_json = {
             key: item[key]
             for key in (
@@ -29,8 +29,8 @@ def build_manage_payloads(
             if key in item and item[key] is not None
         }
         payload: dict[str, Any] = {
-            "agent_code": agent_id,
-            "agent_name": item.get("name") or agent_id,
+            "agent_code": agent_code,
+            "agent_name": item.get("name") or agent_code,
             "description": item.get("description") or "",
             "system_prompt": item.get("system_prompt") or "",
             "local_tools": item.get("local_tools")
@@ -63,7 +63,7 @@ def migrate_agents(
 
     payloads = build_manage_payloads(agents)
     normalized_agents = [
-        {**item, "agent_id": item.get("agent_id") or item.get("id")}
+        {**item, "agent_code": item.get("agent_code") or item.get("id")}
         for item in agents
     ]
     plan = plan_from_agents(normalized_agents, skills)

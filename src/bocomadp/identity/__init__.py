@@ -1,4 +1,4 @@
-"""智能体身份域：平台 agent_code 与 SDK agent_id 解耦。"""
+"""智能体身份域：agent_code 与 SDK 32 位标识 sdk_agent_id 解耦。"""
 
 from .models import (
     AGENT_CODE_PATTERN,

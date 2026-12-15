@@ -24,34 +24,34 @@ _POLICY_FIELDS = (
 )
 
 
-def _to_policy(agent_id: str, raw: dict[str, Any]) -> Any:
+def _to_policy(agent_code: str, raw: dict[str, Any]) -> Any:
     """平台 JSON 转框架策略模型，未知字段不进入策略。"""
     from bocomagent.config_runtime.spec.agent_spec import parse_memory_policy
 
     policy = parse_memory_policy(
         {key: raw[key] for key in _POLICY_FIELDS if key in raw},
-        agent_id,
+        agent_code,
     )
     if policy is None:
-        raise ValueError(f"agent {agent_id!r} 的记忆策略不能为空")
+        raise ValueError(f"agent {agent_code!r} 的记忆策略不能为空")
     return policy
 
 
 class BocomAgentMemoryPolicy:
     """基于 SDK 记忆配置存储的策略读写。"""
 
-    def get(self, agent_id: str) -> dict[str, Any] | None:
+    def get(self, agent_code: str) -> dict[str, Any] | None:
         from bocomagent.memory.config_store import get_policy
 
-        policy = get_policy(agent_id)
+        policy = get_policy(agent_code)
         return policy.model_dump() if policy is not None else None
 
     def list(self) -> dict[str, dict[str, Any]]:
         from bocomagent.memory.config_store import list_policies
 
         return {
-            agent_id: policy.model_dump()
-            for agent_id, policy in list_policies().items()
+            agent_code: policy.model_dump()
+            for agent_code, policy in list_policies().items()
         }
 
     async def replace(self, policies: dict[str, dict[str, Any]]) -> None:
@@ -59,8 +59,8 @@ class BocomAgentMemoryPolicy:
         from bocomagent.memory.config_store import replace_policies
 
         converted = {
-            agent_id: _to_policy(agent_id, raw)
-            for agent_id, raw in policies.items()
+            agent_code: _to_policy(agent_code, raw)
+            for agent_code, raw in policies.items()
         }
         replace_policies(converted)
         await refresh_memory_policies(converted)

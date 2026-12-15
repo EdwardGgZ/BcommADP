@@ -11,26 +11,26 @@ from unittest.mock import patch
 import httpx
 
 from bocomadp import (
-    InvalidAgentIdError,
+    InvalidAgentCodeError,
     ManageClient,
     ManageClientError,
     PlatformSettings,
     SdkAdapterSettings,
     from_agent_code,
-    normalize_agent_id,
+    normalize_agent_code,
     to_agent_code,
 )
 
 
-class TestAgentIdMapping(unittest.TestCase):
+class TestAgentCodeMapping(unittest.TestCase):
     def test_mapping(self) -> None:
-        self.assertEqual(normalize_agent_id(" agent-1 "), "agent-1")
+        self.assertEqual(normalize_agent_code(" agent-1 "), "agent-1")
         self.assertEqual(to_agent_code("agent-1"), "agent-1")
         self.assertEqual(from_agent_code("agent-1"), "agent-1")
 
     def test_invalid(self) -> None:
-        with self.assertRaises(InvalidAgentIdError):
-            normalize_agent_id("bad id!")
+        with self.assertRaises(InvalidAgentCodeError):
+            normalize_agent_code("bad id!")
 
 
 class TestManageClient(unittest.TestCase):

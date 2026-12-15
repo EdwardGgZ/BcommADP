@@ -27,7 +27,7 @@ class TestConfigMount(unittest.TestCase):
         plan = plan_from_agents(
             [
                 {
-                    "agent_id": "agent-1",
+                    "agent_code": "agent-1",
                     "name": "测试助手",
                     "description": "描述",
                     "system_prompt": "提示词",

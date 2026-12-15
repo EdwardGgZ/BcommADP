@@ -15,10 +15,8 @@ from .identity import (
     validate_sdk_agent_id,
 )
 from .ids import (
-    InvalidAgentIdError,
     from_agent_code,
     normalize_agent_code,
-    normalize_agent_id,
     to_agent_code,
 )
 from .storage import InMemoryRepository, PlatformRepository, new_repository
@@ -50,7 +48,6 @@ __all__ = [
     "ConfigMountPlan",
     "InMemoryRepository",
     "InvalidAgentCodeError",
-    "InvalidAgentIdError",
     "InvalidSdkAgentIdError",
     "ManageClient",
     "ManageClientError",
@@ -71,7 +68,6 @@ __all__ = [
     "new_repository",
     "next_version",
     "normalize_agent_code",
-    "normalize_agent_id",
     "plan_from_agents",
     "render_agents",
     "to_agent_code",

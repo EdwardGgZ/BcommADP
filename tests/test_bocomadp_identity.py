@@ -12,7 +12,7 @@ from bocomadp.identity import (
     validate_agent_code,
     validate_sdk_agent_id,
 )
-from bocomadp.ids import normalize_agent_id, to_agent_code
+from bocomadp.ids import normalize_agent_code, to_agent_code
 from bocomadp.storage import InMemoryRepository, PlatformRepository, new_repository
 
 
@@ -22,7 +22,7 @@ class IdentityTests(TestCase):
     def test_agent_code_validation(self) -> None:
         self.assertEqual(validate_agent_code(" research_qa "), "research_qa")
         self.assertEqual(to_agent_code("research_qa"), "research_qa")
-        self.assertEqual(normalize_agent_id("research_qa"), "research_qa")
+        self.assertEqual(normalize_agent_code("research_qa"), "research_qa")
         with self.assertRaises(InvalidAgentCodeError):
             validate_agent_code("bad code")
 
