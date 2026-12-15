@@ -231,7 +231,7 @@
 - **审批**：审批人来自 `platform_reviewers`（一行一个工号，冷启动种子 `admin`，末位保护至少保留一人）；`GET /api/agent/market/my-role` 以 `X-User-ID` 优先判定角色；非 reviewer 调用审批及名单接口 403。通过后市场行置 `published`；驳回必须填写理由，市场行置 `rejected`；已办结重复审批 409；审批通过不修改 SDK 运行态 `status`。
 - **市场可见性**：`GET /api/agent/market` 默认仅返回 `published`，管理侧查状态传 `status=all`；`GET /platform/agents` 与 `GET /platform/agents/{agent_code}` 直接回传 `publish_status`（`not_submitted/pending/approved/rejected`）、`publish_info`、`review_reason` 与在途删除状态 `delete_status=pending`。
 - **删除审批**：`DELETE /platform/agents/{agent_code}` 按状态分流——未上架直删并清理平台关联记录；发布审批中 409；已上架（或发布审批已通过）写入 `review_type=delete` 待审并由审批人决定，通过后真删 SDK 智能体并清理平台记录，驳回保留智能体。
-- **前端入口**：复制到场景面向市场使用者，入口放在「智能体市场」卡片（平台精品/个人创建），「智能体开发」只保留查看、调试、发布与删除。
+- **前端入口**：复制面向市场使用者，文案为「复制」，入口放在「智能体市场」卡片（平台精品/个人创建），副本先落入当前用户的无归属作用域智能体开发空间，场景归属由用户在开发页按需配置；「智能体开发」只保留查看、调试、发布与删除。
 - **依据**：原平台 `routers/market.py` 发布审批、`market_review_store.py` 的 `(agent_id, review_type)` 复合键、`role_store.py` reviewer 白名单、`routers/agent.py` 删除分流与 `docs/智能体发布流程.md`。
 - **Alternatives**：发布即上架（跳过审核）——与原平台市场准入口径不符，否决；用 `scene_code` 控制市场可见性——原平台 `scene_code` 仅用于 ELLM 凭证参数且无场景码应属无归属状态，否决。
 
