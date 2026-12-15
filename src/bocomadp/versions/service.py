@@ -9,9 +9,16 @@ from datetime import datetime
 from typing import Any
 
 from ..identity import parse_sdk_identity, validate_sdk_agent_id
+from ..scenarios import PUBLIC_SCENE
 from ..storage import PlatformRepository
 from .models import VersionError
 from .models import next_version
+
+
+def _with_display(item: dict[str, Any]) -> dict[str, Any]:
+    """为版本记录补充对外组合标识。"""
+    display = f"{item.get('agent_code', '')}@{item.get('version_no', '')}"
+    return {**item, "version_display": display}
 
 
 class AgentVersionServiceError(ValueError):
@@ -56,7 +63,11 @@ class AgentVersionService:
         except Exception as exc:
             await self.repository.rollback()
             raise AgentVersionServiceError(f"登记智能体失败：{exc}") from exc
-        return {**binding, "sdk_agent_id": sdk_agent_id, "package": package}
+        return {
+            **_with_display(binding),
+            "sdk_agent_id": sdk_agent_id,
+            "package": package,
+        }
 
     async def record(
         self,
@@ -88,7 +99,7 @@ class AgentVersionService:
         except Exception as exc:
             await self.repository.rollback()
             raise AgentVersionServiceError(f"记录版本失败：{exc}") from exc
-        return {**record, "package": package}
+        return {**_with_display(record), "package": package}
 
     async def record_sdk_state(
         self,
@@ -112,7 +123,7 @@ class AgentVersionService:
         code, sdk_agent_id = parse_sdk_identity(profile, agent_code)
         if sdk_agent_id is None:
             raise AgentVersionServiceError(
-                f"SDK 未返回合法 32 位 agent_id：{agent_code}"
+                f"SDK 未返回合法 32 位标识：{agent_code}"
             )
         name = str(item.get("agentName") or code)
         if not versions:
@@ -208,13 +219,21 @@ class AgentVersionService:
         return await self.repository.get_binding(scene_code, agent_code)
 
     async def list_versions(self, agent_code: str) -> list[dict[str, Any]]:
-        return await self.repository.list_versions(agent_code)
+        versions = await self.repository.list_versions(agent_code)
+        return [_with_display(item) for item in versions]
 
     async def list_scene_versions(self, scene_code: str) -> list[dict[str, Any]]:
-        """同一 ELLM 场景码下所有 agent 的版本，按创建时间排序。"""
+        """场景版本与公开 agent 版本，按创建时间排序。
+
+        公开 agent 不属于任何 ELLM 场景，但任意场景都可绑定其版本。
+        """
         versions = await self.repository.list_all_versions()
-        items = [item for item in versions if item.get("scene_code") == scene_code]
-        return sorted(items, key=lambda item: str(item.get("created_at", "")))
+        visible_scenes = {scene_code, PUBLIC_SCENE}
+        items = [
+            item for item in versions if item.get("scene_code") in visible_scenes
+        ]
+        decorated = [_with_display(item) for item in items]
+        return sorted(decorated, key=lambda item: str(item.get("created_at", "")))
 
 
 __all__ = ["AgentVersionService", "AgentVersionServiceError"]

@@ -29,7 +29,7 @@ class VersionStore(JsonFileStore):
 
     def add(
         self,
-        agent_id: str,
+        agent_code: str,
         payload: dict[str, Any],
         *,
         scene_code: str,
@@ -37,12 +37,12 @@ class VersionStore(JsonFileStore):
     ) -> dict[str, Any]:
         """新增版本，返回版本记录。"""
         with self._lock:
-            items = self._versions.setdefault(agent_id, [])
+            items = self._versions.setdefault(agent_code, [])
             version_no = next_version(
                 [str(i.get("version_no", "")) for i in items], now=now
             )
             record = {
-                "agent_id": agent_id,
+                "agent_code": agent_code,
                 "version_no": version_no,
                 "scene_code": scene_code,
                 "payload": dict(payload),
@@ -53,20 +53,20 @@ class VersionStore(JsonFileStore):
             self._save()
             return record
 
-    def has_versions(self, agent_id: str) -> bool:
+    def has_versions(self, agent_code: str) -> bool:
         with self._lock:
-            return bool(self._versions.get(agent_id))
+            return bool(self._versions.get(agent_code))
 
-    def get_version(self, agent_id: str, version_no: str) -> dict[str, Any]:
+    def get_version(self, agent_code: str, version_no: str) -> dict[str, Any]:
         with self._lock:
-            for item in self._versions.get(agent_id, []):
+            for item in self._versions.get(agent_code, []):
                 if str(item.get("version_no")) == version_no:
                     return dict(item)
-        raise VersionError(f"version not found: {agent_id}@{version_no}")
+        raise VersionError(f"version not found: {agent_code}@{version_no}")
 
-    def list_versions(self, agent_id: str) -> list[dict[str, Any]]:
+    def list_versions(self, agent_code: str) -> list[dict[str, Any]]:
         with self._lock:
-            return [dict(item) for item in self._versions.get(agent_id, [])]
+            return [dict(item) for item in self._versions.get(agent_code, [])]
 
     def list_all(self) -> list[list[dict[str, Any]]]:
         """列出全部 agent 的版本记录（按 agent 分组）。"""
@@ -77,13 +77,13 @@ class VersionStore(JsonFileStore):
             ]
 
     def attach_package(
-        self, agent_id: str, version_no: str, package: dict[str, Any]
+        self, agent_code: str, version_no: str, package: dict[str, Any]
     ) -> None:
         """为指定版本附加完整配置包。"""
         with self._lock:
-            for item in self._versions.get(agent_id, []):
+            for item in self._versions.get(agent_code, []):
                 if str(item.get("version_no")) == version_no:
                     item["package"] = package
                     self._save()
                     return
-        raise VersionError(f"version not found: {agent_id}@{version_no}")
+        raise VersionError(f"version not found: {agent_code}@{version_no}")
