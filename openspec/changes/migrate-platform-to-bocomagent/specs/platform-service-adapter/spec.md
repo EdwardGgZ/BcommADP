@@ -39,7 +39,7 @@
 - **WHEN** 平台受理请求
 - **THEN** 平台 MUST 按 `<scene_code>_<slug(name)>` 生成 `agent_code`
 - **AND** 名称为中文等无 ASCII 段时 MUST 退回 `<scene_code>_<随机后缀>`，保证编码合法可读
-- **AND** 未绑定场景的智能体 MUST 使用 `public` 前缀
+- **AND** 未绑定场景的智能体 MUST 使用 `unscoped` 前缀
 - **AND** 前端 MUST NOT 生成 `agent_code`，标识生成 MUST 只发生在平台侧
 - **AND** 生成值冲突（SDK 409）时 MUST 重新生成并重试，MUST NOT 直接失败
 
@@ -318,27 +318,27 @@
 
 #### Scenario: 版本生成与存储
 
-- **GIVEN** 智能体创建时归公开作用域或目标场景，或已有归属的智能体发生一次配置更新
+- **GIVEN** 智能体创建时归无归属作用域或目标场景，或已有归属的智能体发生一次配置更新
 - **WHEN** 智能体创建或配置更新完成
 - **THEN** 平台 MUST 生成 `vYYYYMMDD.N` 版本号并存入 `platform_agent_version` 表
 - **AND** MUST 用 SDK export 归档含 skills/tools 绑定的完整快照包
 - **AND** 版本号 MUST 由平台生成，MUST NOT 接受调用方传入
 - **AND** 身份映射、版本记录与场景绑定 MUST 在同一数据库事务内提交
-- **AND** 未绑定 ELLM 场景码的智能体 MUST 归入公开作用域 `public` 并照常记录版本与绑定
+- **AND** 未绑定 ELLM 场景码的智能体 MUST 归入无归属作用域 `unscoped` 并照常记录版本与绑定
 
-#### Scenario: 公开作用域版本可被任意场景绑定
+#### Scenario: 无归属作用域版本可被任意场景绑定
 
-- **GIVEN** 某智能体未绑定 ELLM 凭证，其版本记录归属公开作用域 `public`
+- **GIVEN** 某智能体未绑定 ELLM 凭证，其版本记录归属无归属作用域 `unscoped`
 - **WHEN** 任意业务场景把该智能体的某个版本切换为生效版本
-- **THEN** 平台 MUST 只新增该 `(scene_code, agent_code)` 绑定行，版本记录本身 MUST 保持 `public` 归属
-- **AND** 该场景的版本列表 MUST 同时返回自身场景与公开作用域的版本
-- **AND** 公开作用域版本 MUST NOT 被复制成新的版本线，切换后仍可被其他场景绑定
+- **THEN** 平台 MUST 只新增该 `(scene_code, agent_code)` 绑定行，版本记录本身 MUST 保持 `unscoped` 归属
+- **AND** 该场景的版本列表 MUST 同时返回自身场景与无归属作用域的版本
+- **AND** 无归属作用域版本 MUST NOT 被复制成新的版本线，切换后仍可被其他场景绑定
 
 #### Scenario: 场景版本列表
 
 - **GIVEN** 一个 ELLM 场景码下绑定了多个 `agent_code`，每个 agent 各自持有多个版本与一条当前绑定
 - **WHEN** 查询该场景的版本列表
-- **THEN** 平台 MUST 返回该场景码下所有 `agent_code` 的版本与公开作用域版本，并按创建时间排序
+- **THEN** 平台 MUST 返回该场景码下所有 `agent_code` 的版本与无归属作用域版本，并按创建时间排序
 - **AND** 每条版本 MUST 带 `agent_code@version_no` 组合标识
 - **AND** MUST 返回全部绑定记录集合（每条含场景码、`agent_code`、`version_no`），供前端按 `agent_code` 分别标注当前生效版本
 - **AND** MUST NOT 只返回单条绑定，也 MUST NOT 让一个 agent 的当前版本代表整个场景
@@ -366,6 +366,70 @@
 - **WHEN** 会话继续交互
 - **THEN** 会话 MUST 按 `agent_code` 读取当前生效配置
 - **AND** 若需会话级锁定版本，MUST 由平台另行提供绑定，本期默认不锁定
+
+### Requirement: 智能体市场发布审核与审批人角色
+
+平台 MUST 将配置版本与市场准入解耦：保存配置即产生版本快照，与审核无关；审核只决定智能体是否进入市场展示。`scene_code` 仅表达场景归属与 ELLM 凭证参数（无场景码为无归属作用域 `unscoped`），MUST NOT 作为市场可见性条件；智能体沿用原平台「创建即生效、默认开放访问」语义。发布 MUST 由创建者提交并经审批人（reviewer 角色）通过后才在市场展示。
+
+#### Scenario: 发布提交与所有者校验
+
+- **GIVEN** 智能体由用户 A 创建，且存在另一用户 B
+- **WHEN** 用户 B 提交发布申请
+- **THEN** 平台 MUST 返回 403，提示只有智能体创建者可以发布/撤回发布
+- **AND** 用户 A 提交发布时部门、系统、业务条线、说明四项任一为空 MUST 返回 422
+- **AND** 用户 A 填全四项提交后，审批记录 MUST 置为 `publish/pending`，市场行置为 `reviewing`
+- **AND** 待审智能体 MUST NOT 出现在默认市场列表中
+- **AND** 重新发布 MUST 复用同一 `(agent_code, publish)` 审批记录并回到待审，市场列表继续隐藏
+
+#### Scenario: 审批通过上架与市场可见性
+
+- **GIVEN** 某智能体存在待审发布申请
+- **WHEN** 审批人通过该申请
+- **THEN** 审批记录 MUST 置为 `approved`，市场行 MUST 置为 `published`，市场默认列表 MUST 展示该智能体
+- **AND** 审批通过 MUST NOT 修改 SDK 智能体的运行态 `status`
+- **AND** 同一申请再次审批 MUST 返回 409
+- **AND** `GET /api/agent/market` 默认 MUST 仅返回 `published`，管理侧传 `status=all` MUST 可查询全部状态
+- **AND** `GET /platform/agents` 与 `GET /platform/agents/{agent_code}` MUST 回传 `publish_status`（`not_submitted/pending/approved/rejected`）、`publish_info` 与 `review_reason`
+
+#### Scenario: 审批驳回与理由
+
+- **GIVEN** 某智能体存在待审发布申请
+- **WHEN** 审批人驳回且未填写理由
+- **THEN** 平台 MUST 返回 422
+- **WHEN** 审批人填写理由后驳回
+- **THEN** 审批记录 MUST 置为 `rejected` 并保存理由，市场行置为 `rejected` 且不对外展示
+- **AND** 创建者 MUST 可通过智能体视图回读到驳回理由
+
+#### Scenario: 审批人账号与角色管理
+
+- **GIVEN** 平台请求携带 `X-User-ID` 标识当前用户
+- **WHEN** 查询 `GET /api/agent/market/my-role`
+- **THEN** reviewer 名单内用户 MUST 返回 `reviewer` 角色，其余用户返回 `user`
+- **AND** 审批列表、审批通过/驳回、审批人名单读写 MUST 仅对 reviewer 开放，非 reviewer MUST 返回 403
+- **AND** 审批人名单为空时 MUST 冷启动种子本地默认管理员 `admin`
+- **AND** 删除或覆盖审批人名单导致名单为空 MUST 返回 409（至少保留一个审批人）
+
+#### Scenario: 删除审批分流
+
+- **GIVEN** 智能体未上架或发布申请被驳回
+- **WHEN** 删除该智能体
+- **THEN** 平台 MUST 直接真删 SDK 智能体并清理平台侧市场、审批、配置、凭证等关联记录
+- **GIVEN** 智能体已上架（或发布审批已通过）
+- **WHEN** 删除该智能体
+- **THEN** 平台 MUST NOT 立即真删，而写入 `review_type=delete` 的待审记录，并在智能体视图回传 `delete_status=pending`
+- **AND** 删除申请重复提交 MUST 幂等
+- **AND** 审批人通过删除申请后 MUST 真删 SDK 智能体并清理平台关联记录；驳回后智能体 MUST 保留
+- **GIVEN** 智能体发布审批仍在待审
+- **WHEN** 删除该智能体
+- **THEN** 平台 MUST 返回 409
+
+#### Scenario: 市场侧复制到场景入口
+
+- **GIVEN** 用户浏览智能体市场
+- **WHEN** 选择某智能体复制到目标场景
+- **THEN** 前端入口 MUST 位于智能体市场卡片，弹窗要求新名称、目标场景码（禁止 `unscoped`）与选填 `agent_code`
+- **AND** 副本 MUST 生成新身份、绑定目标场景并开启全新版本线，原智能体与历史版本保持不变
+- **AND** 智能体开发页只保留查看、调试、发布与删除操作，MUST NOT 提供复制到场景入口
 
 ### Requirement: 原平台能力看齐
 

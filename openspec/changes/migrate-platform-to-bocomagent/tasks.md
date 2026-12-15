@@ -81,7 +81,7 @@
 - [ ] 55 B 知识库与文档引用（看齐原平台）：在任务 39 基础上对齐原平台 `/knowledge_bases` 管理、`agent_cross_search_config`、`agent_cross_search_refs` 与前端 `/api/v1/library/*`。验收：知识库列表、文档上传、跨知识搜索配置与引用可演示。
 - [ ] 56 B 文档上传解析（看齐原平台）：迁移 `bocomadp/uploads/file_conversion.py` 的 PDF/Word/PPT/Excel/HTML → Markdown 能力，复用于 `/api/v1/files` 与报告附件。验收：多格式文档可解析为 Markdown；不实现成果模板实体。
 - [ ] 57 B 产物打包下载（看齐原平台）：迁移 `bocomadp/routers/oss_download.py` 的产出文件打包与签名 URL 能力，承接前端 `/api/v1/exports/{id}`。验收：工作区产物可打包下载；异步导出任务模型属场景新增，单独标注。
-- [ ] 58 B 审批人角色管理（看齐原平台）：迁移 `bocomadp/role_store.py` 与 `routers/market.py` 的单一 reviewer 角色白名单 CRUD 与 `/my-role`。验收：审批人增删查可用；通用管理员权限配置无原平台依据，不纳入本期。
+- [x] 58 B 审批人角色管理（看齐原平台）：迁移 `bocomadp/role_store.py` 与 `routers/market.py` 的单一 reviewer 角色白名单 CRUD 与 `/my-role`。验收：审批人增删查可用；通用管理员权限配置无原平台依据，不纳入本期。
 - [ ] 59 B 用户身份映射：前端 README 约定 `Bearer <token>`/Cookie、响应 `{code,message,data}`，平台以 GUWP 为唯一身份源；复用任务 47 的 identity 能力，把 SDK `/auth/me` 的 `{userId,loginName,skillUserId}` 映射为前端 `{id,name,account,permissions[]}`。验收：无凭证 401，字段映射一致；禁止回退旧身份头，映射逻辑在场景层。
 - [ ] 60 C 场景新增业务实体：报告管理（列表/正文/版本/导出/分享/归档）、成果模板、数据源启停、通知公告、用户偏好后端、通用管理员权限配置——原平台均无对应后端，按场景需要逐项决定自建或放弃，不得标注为「看齐原平台」。验收：每项有明确结论；若自建则拆出独立任务并含表结构与接口契约。
 - [ ] 61 B 场景端到端验收：深度研究前端通过 compose 访问平台，用固定 `agent_code` 完成建任务、读映射后 SSE、确认计划、取消/重试、知识库引用与监控看板查看；再注册第二个最小场景验证框架层不改动。验收：前端演示数据层被真实接口替换，`src/data.js` 不再作为业务数据来源，新增场景无需改框架。
@@ -120,17 +120,20 @@
 - [x] 77 A 平台统一 agent_code 身份：对外主键改为 `agent_code`，与 SDK 同名同义；SDK 32 位标识 `sdk_agent_id` 单独持久化到 `platform_agent_identity.sdk_agent_id`，平台取消 `agent_id` 兼容别名。验收：32 位内部标识不再被误当 agent_code，平台 API 仅返回 agent_code。
 - [x] 78 A 生产事务存储：新增 `platform_agent_identity` / `platform_scene_binding` / `platform_agent_version` 三表，身份/绑定/版本同事务提交；生产默认 MySQL（`OB_MYSQL_*`），测试用内存实现，接口统一为 `PlatformRepository`。验收：三表 DDL 幂等，场景创建与版本切换在同一事务内完成，本地无 MySQL 时单测可全绿。
 - [x] 79 A 幂等创建与身份回读：场景智能体缺省 `agent_code` 按 `<scene>_<name>` 生成，SDK 409 时回读 SDK 真实身份而非臆造。验收：并发创建复用同一 agent_code，SDK 32 位 agent_code 正确落库。
-- [x] 80 A 版本记录接入真实更新链路：场景码取智能体绑定的 ELLM 凭证 `scene_code`；创建即记首版本（`only_if_empty` 供存量兜底），之后每次配置更新经平台 `POST /platform/agents/{agent_code}/version/record` 追加版本；未绑定凭证时归公开作用域 `public` 并照常记录。验收：创建即产生带完整导出包的首版本，配置更新追加新版本且同日序号递增，公开 agent 版本归属 `public`。
+- [x] 80 A 版本记录接入真实更新链路：场景码取智能体绑定的 ELLM 凭证 `scene_code`；创建即记首版本（`only_if_empty` 供存量兜底），之后每次配置更新经平台 `POST /platform/agents/{agent_code}/version/record` 追加版本；未绑定凭证时归无归属作用域 `unscoped` 并照常记录。验收：创建即产生带完整导出包的首版本，配置更新追加新版本且同日序号递增，无归属 agent 版本归属 `unscoped`。
 - [x] 81 A 历史版本切换走 manage profile 写回：从归档包取目标 agent 条目还原为 profile 载荷，经 `PUT /api/manage/agents/{agent_code}/profile` 写回并更新绑定；不使用 SDK 包导入（同 `agent_code` 会被 skipped）。验收：切回旧版后 SDK 配置实际还原（含描述/skills/tools），其他场景不受影响，进程不重启。
 - [x] 82 B 场景版本列表聚合：同一 ELLM 场景码下所有 `agent_code` 的版本统一按创建时间返回，`current` 返回完整绑定记录。验收：同场景两个 agent 各有版本时列表显示全部，当前版本正确标注。
 - [x] 83 B 前端版本列表与切换入口：智能体编辑页「其他设置」展示当前场景码的历史版本，非当前版本提供切换按钮，切换后刷新列表与当前标记；配置更新链路自动触发版本记录。验收：编辑器打开即看到历史版本，切换后当前标记更新，浏览器控制台无报错，前端构建通过。
 - [x] 84 A 场景绑定复合主键：`platform_scene_binding` 主键为 `(scene_code, agent_code)`，一场景允许多 agent 各自一条绑定；表结构以 DDL 为唯一真源，初始化只做幂等建表、不做列重命名与主键重建等运行期迁移；内存/MySQL 仓储与 `PlatformRepository` 契约同步。验收：同场景两 agent 各有独立绑定，初始化流程无 ALTER 迁移。
 - [x] 85 A 按 agent 独立切换与幂等申请：场景版本切换只 upsert 目标 `(scene_code, agent_code)` 绑定行，不影响同场景其他 agent；场景申请幂等判定改为按 `(scene_code, agent_code)` 而非「场景已有任意绑定」；版本列表 `current` 返回绑定集合。验收：切换一个 agent 的版本后同场景其他 agent 当前版本不变，场景可继续申请第二个 agent 不被误判已存在。
 - [x] 86 B 前端按 agent 标注当前版本：版本列表「使用中」标记与切换 loading 均按 `agent_code` 独立计算，同场景多个 agent 各有自己的当前版本，不互相覆盖。验收：同场景两 agent 分别处于不同版本时各自显示「使用中」，切换其一不影响另一标记，前端构建通过且浏览器无报错。
-- [x] 87 A 公开 agent 作用域：未绑定 ELLM 凭证的智能体归入保留场景码 `public`，创建与更新照常记录版本；任意场景可绑定其版本，切换只新增目标场景绑定行、不改写版本归属。验收：无场景 agent 创建即有 `public` 版本，切到业务场景后该场景版本列表同时含自身与公开版本，原版本仍可被其他场景绑定。
+- [x] 87 A 无归属 agent 作用域：未绑定 ELLM 凭证的智能体归入保留场景码 `unscoped`，创建与更新照常记录版本；任意场景可绑定其版本，切换只新增目标场景绑定行、不改写版本归属。验收：无场景 agent 创建即有 `unscoped` 版本，切到业务场景后该场景版本列表同时含自身与无归属版本，原版本仍可被其他场景绑定。
 - [x] 89 A agent_code 生成入口唯一：新增 `POST /platform/agents` 与 `POST /platform/agents/{source}/copy`，未显式给码时由平台按 `<scene>_<slug>` 生成（无 ASCII 名称退回随机后缀），前端不再生成 UUID；生成冲突按 SDK 409 重试。验收：ASCII 名称生成 `<scene>_<name>`，中文名称生成 `<scene>_<随机后缀>`，复制同样生成，显式传入的 code 原样使用。
 - [x] 88 B 版本组合标识 `agent_code@version_no`：版本列表统一返回 `version_display`，前端「其他设置」按组合标识展示版本。验收：版本列表显示 `agent_code@version_no`，存储主键仍为 `(agent_code, version_no)`，浏览器无报错。
 - [x] 90 A 选填 `agent_code` 与唯一性校验：创建/复制弹窗新增「智能体标识（选填）」，前端按平台正则先行校验并调 `GET /platform/agents/availability` 做占用检查，接口异常时放行；后端创建/复制显式给码时先做格式校验（非法 400），SDK 判定重复时返回 409 并带冲突标识。验收：重复标识在弹窗内提示「该智能体标识已被占用，请更换」，留空创建由平台生成 code 并跳转编辑器，显式重复创建返回 409。
+
+- [x] 91 A 市场发布审核与审批人链路（对齐原平台）：发布仅 owner 可提交且四项档案必填；提交进入 `publish/pending` 并隐藏市场；reviewer 通过后上架、驳回必填理由；市场默认仅展示 `published`；`GET /platform/agents` 回传发布状态与档案；已上架删除走 `delete/pending` 审批，通过后真删并清理平台记录；审批人名单落 `platform_reviewers`（种子 `admin`、末位保护），支持 `/my-role` 与 reviewer CRUD。验收：单测覆盖 owner/必填/审批/驳回/删除分流/角色 403，接口与浏览器实测通过。
+- [x] 92 B 复制到场景入口迁到市场：「智能体开发」移除复制按钮与弹窗，仅保留查看/调试/删除；「智能体市场」卡片提供复制到场景弹窗（新名称、目标场景码禁 `unscoped`、选填 `agent_code`），并修正市场条目 `id` 统一为 `agent_code`。验收：前端构建通过，市场卡片可复制到目标场景，开发页无复制入口。
 
 ## 关键阻塞
 

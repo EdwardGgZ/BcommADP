@@ -181,8 +181,8 @@
 
 ### D24：场景智能体 ID 申请与绑定
 
-- **Decision**：平台 MUST 提供按场景申请并绑定智能体 ID 的能力：场景码统一使用 ELLM `scene_code`，平台版本归属、SDK Agent 场景字段与 ELLM 凭证共用该值；未归属智能体使用保留值 `PUBLIC_SCENE = "public"`，MUST NOT 再设第二个统一场景码字段。场景注册时由平台调用 SDK manage API 创建专用智能体并持久化「场景 → 智能体」绑定；重复申请 MUST 幂等。一个 `scene_code` 下 MUST 允许多个不同用途的 `agent_code` 并存，绑定表 `platform_scene_binding` 主键为 `(scene_code, agent_code)`，每个 agent 各自持一条生效版本；按 `(scene_code, agent_code)` 幂等判定，MUST NOT 以「场景已有任意绑定」为由拒绝该场景的新 agent。用途继续由 `agent_code` 名称段、`agent_name` 与 `description` 表达。该能力 MUST 标注为平台新增，MUST NOT 声称看齐原平台。
-- **存量迁移**：旧部署主键为单列 `scene_code`（一场景仅一绑定），仓储初始化 MUST 幂等检测实际主键列，仅在旧结构时重建为 `(scene_code, agent_code)`，不丢已有绑定行；单列主键下被覆盖掉的 agent 绑定无法恢复，以现存的 `platform_agent_version` 记录为准重新绑定。
+- **Decision**：平台 MUST 提供按场景申请并绑定智能体 ID 的能力：场景码统一使用 ELLM `scene_code`，平台版本归属、SDK Agent 场景字段与 ELLM 凭证共用该值；未归属智能体使用保留值 `UNSCOPED_SCENE = "unscoped"`，MUST NOT 再设第二个统一场景码字段。场景注册时由平台调用 SDK manage API 创建专用智能体并持久化「场景 → 智能体」绑定；重复申请 MUST 幂等。一个 `scene_code` 下 MUST 允许多个不同用途的 `agent_code` 并存，绑定表 `platform_scene_binding` 主键为 `(scene_code, agent_code)`，每个 agent 各自持一条生效版本；按 `(scene_code, agent_code)` 幂等判定，MUST NOT 以「场景已有任意绑定」为由拒绝该场景的新 agent。用途继续由 `agent_code` 名称段、`agent_name` 与 `description` 表达。该能力 MUST 标注为平台新增，MUST NOT 声称看齐原平台。
+- **表结构真源**：开发阶段平台元数据表可清库重建，表结构以 DDL 为唯一真源并幂等建表，MUST NOT 在初始化流程中执行列重命名或主键重建等运行期 ALTER 迁移。
 - **依据**：原平台无此机制——`POST /agent/` 只做普通 CRUD 且 `agent_code` 由 `uuid4().hex` 服务端生成（`_common.py:19`、`_model/_agent.py:68-79`），创建请求无 scene_code 与 ID 申请字段（`_schema/agent.py:13-59`）；原平台 `scene_code` 是 ELLM 凭证字段，用于向 `createSceneApiKey.do` 申请 API key（`credential/ellm.py:64-68`、`providers/ellm_key.py:66-92`），不是申请智能体 ID；市场审批只针对发布上架与删除（`routers/market.py:8-9,655-684,996-1015`）；`_` 前缀是硬编码系统内置约定（`tool_catalog.py:25`、`main.py:289`）。SDK 侧 `agent_config.scene_code` 只是智能体自身属性列（`dao/config_models.py:76-78`），创建时 `agent_code` 仍由后端生成（`manage/router.py:822-823`），无按场景申请流程。
 - **两类 scene_code MUST 区分**：ELLM 场景码（申请 API key）与统一场景码（场景标识）。场景注册使用统一场景码，并单独配置映射的 ELLM 场景码。
 - **Alternatives**：把 ELLM 场景码当业务场景绑定——语义混用且无法区分多个场景共用同一 ELLM 码的情况，否决。
@@ -205,11 +205,11 @@
 - **版本号规则**：智能体版本号 MUST 采用「日期 + 当日第几版」格式：`vYYYYMMDD.N`，例如 `v20261202.1`、`v20261202.2`。`N` 从 1 起，同一 `agent_code` 同一日期内递增；跨日期重新从 1 起。版本号由平台生成，MUST NOT 由调用方传入。
 - **版本存储**：SDK 原地覆盖配置且无历史表（`store.py:573-597,819-824`、`config_models.py:413-434`），历史版本 MUST 存平台侧业务库 `platform_agent_version(agent_code, version_no, scene_code, payload_json, package_json, published, created_at)`，并用 SDK `POST /api/manage/agents/export` 导出包含 skills/tools 绑定的完整包按版本号归档（`manage/router.py:401-437`、`transfer.py:43-44`）。SDK `agent_config.version` 字段可顺带写入版本号便于排查，但 MUST NOT 作为真源。
 - **场景码来源**：版本归属的 `scene_code` MUST 取智能体绑定的 ELLM 凭证 `scene_code`（`products/credentials.py:resolve_agent_scene_code`，经 `agent_credentials` 绑定解析），MUST NOT 用 `agent_code` 代替——一个 `scene_code` 可对应多个 `agent_code`（同一场景的多个不同类型智能体，每个各自演进版本）。
-- **公开作用域**：未绑定 ELLM 凭证的智能体 MUST 归入保留场景码 `public`，版本照常在创建与每次配置更新时生成，绑定落在 `(public, agent_code)`。公开 agent 的版本 MUST 可被任意业务场景绑定使用：切换只新增目标场景的 `(scene_code, agent_code)` 绑定行，不改写版本记录的 `public` 归属，因此同一版本可被多个场景复用，不复制版本线。`public` 与 ELLM 场景码形如 `P2024146` 不冲突（`scenarios/naming.py:PUBLIC_SCENE`）。
+- **无归属作用域**：未绑定 ELLM 凭证的智能体 MUST 归入保留场景码 `UNSCOPED_SCENE = "unscoped"`（语义为「没有场景码 = 无归属状态」），版本照常在创建与每次配置更新时生成，绑定落在 `(unscoped, agent_code)`。无归属 agent 的版本 MUST 可被任意业务场景绑定使用：切换只新增目标场景的 `(scene_code, agent_code)` 绑定行，不改写版本记录的 `unscoped` 归属，因此同一版本可被多个场景复用，不复制版本线。`unscoped` 与 ELLM 场景码形如 `P2024146` 不冲突（`scenarios/naming.py:UNSCOPED_SCENE`）。
 - **版本组合标识**：版本对外展示 MUST 为 `agent_code@version_no`（如 `live-agent@v20261215.1`），由平台服务层统一补充 `version_display` 字段；存储主键仍是 `(agent_code, version_no)`，MUST NOT 把组合标识落成业务键。
 - **按 agent 独立的当前版本**：`platform_scene_binding` 以 `(scene_code, agent_code)` 为主键，每个 agent 各自持一条生效绑定；切换某 agent 的版本 MUST 只 upsert 它自己的绑定行，MUST NOT 影响同场景其他 agent 的当前版本。场景版本列表与「使用中」标记 MUST 按 `agent_code` 区分（前端以 `agent_code → version_no` 映射标注），不得只保留单个当前绑定。
 - **版本切换**：切换 MUST 只影响目标场景：按 `scene_code → version_no` 找到目标快照 → 从归档包取该 `agent_code` 的条目，经 `PUT /api/manage/agents/{agent_code}/profile` 写回同一 `agent_code`（含 skills/tools/config/hitl）→ 更新平台绑定。MUST NOT 用 SDK `POST /api/manage/agents/import` 做原地回滚——SDK 导入看到包内 `sdk_agent_id` 已存在会判为 `skipped` 不覆盖（`manage/service/transfer.py:_import_one`），回滚失效。database 模式下 manage 写入触发 `reload_scope` + Redis 广播，各实例自动刷新，MUST NOT 重启进程（`config_version.py:29-38,119-125`）。
-- **版本列表口径**：`GET /platform/scenes/{scene_code}/versions` MUST 返回该场景码下所有 `agent_code` 的版本与公开作用域（`public`）版本（按创建时间排序），而非只返回当前绑定 agent 的版本；`current` 返回完整绑定记录（`scene_code/agent_code/version_no`），前端据此标注当前版本并只切未生效的版本。
+- **版本列表口径**：`GET /platform/scenes/{scene_code}/versions` MUST 返回该场景码下所有 `agent_code` 的版本与无归属作用域（`unscoped`）版本（按创建时间排序），而非只返回当前绑定 agent 的版本；`current` 返回完整绑定记录（`scene_code/agent_code/version_no`），前端据此标注当前版本并只切未生效的版本。
 - **会话版本边界**：会话表只有 `agent_code` 无版本列（`session.py:5-9`、`ddl.sql:6-15`），切版本后进行中的会话下次刷新会读到新配置。会话级版本锁定 MUST 由平台另行提供，本期默认不锁定。
 - **命名约束**：MUST NOT 用 `agent__v1`/`agent__v2` 这类 `agent_code` 后缀承载版本——SDK 不解析版本语义（`ids.py:24-31`），每个后缀都会成为独立 Agent 并出现在 discovery 与 `remote_expose` 白名单（`agent_invoke.py:63-69`、`config_models.py:398-410`），扩大暴露面。
 - **Rationale**：用户要求「智能体的创建版本需要记录，支持灵活切换场景使用的智能体版本号」；SDK 与原平台均无完整版本能力（原平台 publish 是市场上架审批，`routers/agent.py:1016-1018`），必须由平台新增。版本号用日期+序号兼顾可读、可排序、唯一，且与 SDK 无版本语义的 `agent_code` 解耦。
@@ -220,9 +220,20 @@
 - **Decision**：平台对外统一使用 `agent_code` 作为智能体身份，与 SDK `agent_code` 同名同义、创建后不可变；平台 API、路由参数、响应字段与产品存储字段 MUST NOT 再出现 `agent_id`。SDK 后端生成的 32 位标识统一命名为 `sdk_agent_id`（14 位日期时间 + 18 位随机 hex，`manage/parsers.py:46-52`），仅落 `platform_agent_identity.sdk_agent_id`，用于导入导出身份判定，MUST NOT 暴露为平台业务键。
 - **三表事务**：平台元数据落在独立 `platform_*` 表（`platform_agent_identity`、`platform_scene_binding`、`platform_agent_version`），身份映射、场景绑定与版本记录在同一数据库事务内提交；SDK HTTP 调用在事务外完成，失败由 `agent_code` 唯一约束与幂等重试兜底。生产默认 `BOCOMADP_STORAGE_BACKEND=mysql`，复用 `OB_MYSQL_*` 连接运行态同一 MySQL 实例；测试与本地过渡用内存实现，接口同为 `PlatformRepository`。JSON 文件存储仅保留兼容，不再作为生产真源。
 - **创建幂等**：场景智能体申请按 `scene_code` 加进程锁；`agent_code` 缺省由平台按 `<scene>_<name>` 生成；SDK 409 时回读 SDK 真实身份而非臆造 32 位 id，杜绝把 SDK 内部 `agent_code` 误当平台 `agent_code`（`routers/scenarios.py`）。
-- **生成入口唯一**：`agent_code` MUST 只由平台生成，前端 MUST NOT 生成标识（不再用浏览器 UUID）。生成规则 `scenarios/naming.py:generated_agent_code`：`<scene>_<slug(name)>`，名称为中文等无 ASCII 段时退回 `<scene>_<8 位随机 hex>`；公开作用域前缀 `public`。创建入口 `POST /platform/agents` 与复制入口 `POST /platform/agents/{source}/copy` 未显式给码时按此生成，SDK 409 冲突时重新生成并重试，最多 3 次；显式传入 `agent_code` 时原样使用（供需要固定身份的调用方）。
+- **生成入口唯一**：`agent_code` MUST 只由平台生成，前端 MUST NOT 生成标识（不再用浏览器 UUID）。生成规则 `scenarios/naming.py:generated_agent_code`：`<scene>_<slug(name)>`，名称为中文等无 ASCII 段时退回 `<scene>_<8 位随机 hex>`；无归属作用域前缀 `unscoped`。创建入口 `POST /platform/agents` 与复制入口 `POST /platform/agents/{source}/copy` 未显式给码时按此生成，SDK 409 冲突时重新生成并重试，最多 3 次；显式传入 `agent_code` 时原样使用（供需要固定身份的调用方）。
 - **Rationale**：SDK 不生成 `agent_code`，只校验调用方传入值并查重（`manage/router.py:799-821`）；`agent_code` 是 PUT 路径主键，天然不可变。原平台 `AgentData.id` 为服务端生成且表单不可编辑（`_agent.py:68-74`），平台 `agent_code` 由平台生成满足同一稳定性诉求。取消独立 `platform_agent_id` 可减少一层无意义映射。
 - **Alternatives**：保留 `agent_id` 兼容别名——与 SDK 32 位标识撞名且违背单一身份口径，否决；引入独立 `platform_agent_code` 与 SDK `agent_code` 三向解耦——增加映射层且不改变不可变语义，否决；继续用进程内 JSON 存储——无法跨副本共享与事务提交，否决。
+
+### D28：市场发布审核、审批人与删除审批
+
+- **Decision**：市场准入与配置版本解耦：版本 = 配置快照，保存即产生，与审核无关；审核只决定是否进入市场展示（`platform_market_agents.status=published`）。`scene_code` 只表达场景归属与 ELLM 凭证参数（无场景码为无归属作用域 `unscoped`），与市场可见性无关；沿用原平台「创建即生效、默认开放访问」语义。
+- **发布**：仅 owner（SDK `createdBy` 取自请求头 `X-User-ID`）可提交发布/撤回发布；发布弹窗部门、系统、业务条线、说明四项必填；提交写入 `platform_market_reviews(review_type=publish, status=pending)`，市场行置 `reviewing` 并从默认市场列表隐藏；重新发布复用同一审批记录并回到待审。
+- **审批**：审批人来自 `platform_reviewers`（一行一个工号，冷启动种子 `admin`，末位保护至少保留一人）；`GET /api/agent/market/my-role` 以 `X-User-ID` 优先判定角色；非 reviewer 调用审批及名单接口 403。通过后市场行置 `published`；驳回必须填写理由，市场行置 `rejected`；已办结重复审批 409；审批通过不修改 SDK 运行态 `status`。
+- **市场可见性**：`GET /api/agent/market` 默认仅返回 `published`，管理侧查状态传 `status=all`；`GET /platform/agents` 与 `GET /platform/agents/{agent_code}` 直接回传 `publish_status`（`not_submitted/pending/approved/rejected`）、`publish_info`、`review_reason` 与在途删除状态 `delete_status=pending`。
+- **删除审批**：`DELETE /platform/agents/{agent_code}` 按状态分流——未上架直删并清理平台关联记录；发布审批中 409；已上架（或发布审批已通过）写入 `review_type=delete` 待审并由审批人决定，通过后真删 SDK 智能体并清理平台记录，驳回保留智能体。
+- **前端入口**：复制到场景面向市场使用者，入口放在「智能体市场」卡片（平台精品/个人创建），「智能体开发」只保留查看、调试、发布与删除。
+- **依据**：原平台 `routers/market.py` 发布审批、`market_review_store.py` 的 `(agent_id, review_type)` 复合键、`role_store.py` reviewer 白名单、`routers/agent.py` 删除分流与 `docs/智能体发布流程.md`。
+- **Alternatives**：发布即上架（跳过审核）——与原平台市场准入口径不符，否决；用 `scene_code` 控制市场可见性——原平台 `scene_code` 仅用于 ELLM 凭证参数且无场景码应属无归属状态，否决。
 
 ## 任务推进
 
