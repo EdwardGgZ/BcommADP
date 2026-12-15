@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
 from ..config import PlatformSettings, SdkAdapterSettings
 from ..identity import InvalidAgentCodeError
@@ -13,9 +13,11 @@ from ..products.credentials import (
     bind_scene,
     resolve_agent_scene_code,
 )
+from ..products.identity import current_user
+from ..products.market import attach_publish_state, delete_agent_with_review
 from ..scenarios import (
     NamingError,
-    PUBLIC_SCENE,
+    UNSCOPED_SCENE,
     generated_agent_code,
     normalize_scene_code,
 )
@@ -61,10 +63,15 @@ def _agent_code(value: object) -> str:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+def _operator(request: Request) -> str | None:
+    """当前操作人：创建/复制时透传给 SDK 作为 created_by，供发布 owner 校验。"""
+    return current_user(request, fallback="") or None
+
+
 def _sdk_payload(payload: dict[str, Any], scene_code: str) -> dict[str, Any]:
     """把统一场景码写入 SDK 载荷；无场景时清空，避免落到全局 ELLM 场景。"""
     body = dict(payload)
-    body["scene_code"] = "" if scene_code == PUBLIC_SCENE else scene_code
+    body["scene_code"] = "" if scene_code == UNSCOPED_SCENE else scene_code
     return body
 
 
@@ -75,11 +82,13 @@ async def list_agents(
     keyword: str | None = None,
 ) -> dict[str, Any]:
     try:
-        return await _service().list_agents(
+        result = await _service().list_agents(
             limit=limit, offset=offset, keyword=keyword
         )
     except (ManageClientError, AgentServiceError) as exc:
         raise _as_http_error(exc) from exc
+    await attach_publish_state(result.get("items", []))
+    return result
 
 
 @router.get("/availability")
@@ -100,9 +109,11 @@ async def check_agent_code(agent_code: str) -> dict[str, Any]:
 @router.get("/{agent_code}")
 async def get_agent(agent_code: str) -> dict[str, Any]:
     try:
-        return await _service().get_agent(agent_code)
+        result = await _service().get_agent(agent_code)
     except (ManageClientError, AgentServiceError) as exc:
         raise _as_http_error(exc) from exc
+    await attach_publish_state([result])
+    return result
 
 
 @router.get("/{agent_code}/scene")
@@ -117,7 +128,7 @@ async def get_agent_scene(agent_code: str) -> dict[str, str]:
 
 async def _after_create(agent_code: str, scene_code: str) -> None:
     """创建/复制成功后的平台侧收尾：场景凭证绑定与首版本记录。"""
-    if scene_code != PUBLIC_SCENE:
+    if scene_code != UNSCOPED_SCENE:
         await bind_scene(agent_code, scene_code)
     try:
         await _version_service().record_sdk_state(
@@ -130,17 +141,19 @@ async def _after_create(agent_code: str, scene_code: str) -> None:
 @router.post("")
 async def create_agent_with_generated_code(
     payload: dict[str, Any],
+    request: Request,
 ) -> dict[str, Any]:
     """创建智能体；未指定 agent_code 时由平台统一生成。
 
     生成规则见 ``scenarios.naming.generated_agent_code``；显式传入的
     ``agent_code`` 原样使用，供需要固定身份的调用方复用。
     """
+    operator = _operator(request)
     scene_code = _scene_code(payload)
     explicit = str(payload.get("agent_code") or "").strip()
     if explicit:
         agent_code = _agent_code(explicit)
-        return await _create_agent(agent_code, payload, scene_code)
+        return await _create_agent(agent_code, payload, scene_code, operator=operator)
 
     name = str(payload.get("name") or "").strip()
     if not name:
@@ -151,7 +164,7 @@ async def create_agent_with_generated_code(
     for attempt in range(3):
         agent_code = generated_agent_code(name, scene_code)
         try:
-            result = await _service().create_agent(agent_code, body)
+            result = await _service().create_agent(agent_code, body, operator=operator)
         except ManageClientError as exc:
             if exc.status_code == 409:
                 continue
@@ -165,19 +178,25 @@ async def create_agent_with_generated_code(
 
 @router.post("/{agent_code}")
 async def create_agent(
-    agent_code: str, payload: dict[str, Any]
+    agent_code: str, payload: dict[str, Any], request: Request
 ) -> dict[str, Any]:
     agent_code = _agent_code(agent_code)
-    return await _create_agent(agent_code, payload, _scene_code(payload))
+    return await _create_agent(
+        agent_code, payload, _scene_code(payload), operator=_operator(request)
+    )
 
 
 async def _create_agent(
-    agent_code: str, payload: dict[str, Any], scene_code: str
+    agent_code: str,
+    payload: dict[str, Any],
+    scene_code: str,
+    *,
+    operator: str | None = None,
 ) -> dict[str, Any]:
     body = _sdk_payload(payload, scene_code)
     body.pop("agent_code", None)
     try:
-        result = await _service().create_agent(agent_code, body)
+        result = await _service().create_agent(agent_code, body, operator=operator)
     except ManageClientError as exc:
         if exc.status_code == 409:
             raise HTTPException(
@@ -217,20 +236,20 @@ async def record_agent_version(agent_code: str) -> dict[str, Any]:
     }
 
 
-@router.delete("/{agent_code}")
-async def delete_agent(agent_code: str) -> Any:
-    try:
-        return await _service().delete_agent(agent_code)
-    except (ManageClientError, AgentServiceError) as exc:
-        raise _as_http_error(exc) from exc
+@router.delete("/{agent_code}", status_code=204)
+async def delete_agent(agent_code: str, request: Request) -> None:
+    """删除智能体：已上架转删除审批，未上架直接真删（对齐原平台）。"""
+    await delete_agent_with_review(agent_code, operator=_operator(request) or "")
 
 
 @router.post("/{source_agent_code}/copy")
 async def copy_agent_with_generated_code(
     source_agent_code: str,
+    request: Request,
     payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """复制为新智能体；未显式指定 agent_code 时由平台按名称与目标场景生成。"""
+    operator = _operator(request)
     body = payload or {}
     scene_code = _scene_code(body)
     name = str(body.get("name") or "").strip()
@@ -243,14 +262,14 @@ async def copy_agent_with_generated_code(
     if explicit:
         new_code = _agent_code(explicit)
         return await _copy_agent(
-            source_agent_code, new_code, overrides, scene_code
+            source_agent_code, new_code, overrides, scene_code, operator=operator
         )
 
     for attempt in range(3):
         new_code = generated_agent_code(name, scene_code)
         try:
             result = await _copy_agent(
-                source_agent_code, new_code, overrides, scene_code
+                source_agent_code, new_code, overrides, scene_code, operator=operator
             )
         except HTTPException as exc:
             if exc.status_code == 409 and attempt < 2:
@@ -265,10 +284,12 @@ async def _copy_agent(
     new_agent_code: str,
     overrides: dict[str, Any],
     scene_code: str,
+    *,
+    operator: str | None = None,
 ) -> dict[str, Any]:
     try:
         result = await _service().copy_agent(
-            source_agent_code, new_agent_code, overrides
+            source_agent_code, new_agent_code, overrides, operator=operator
         )
     except ManageClientError as exc:
         if exc.status_code == 409:
@@ -286,16 +307,23 @@ async def _copy_agent(
 async def copy_agent(
     source_agent_code: str,
     new_agent_code: str,
+    request: Request,
     payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """复制智能体；携带 scene_code 时归入该场景并起一条全新版本线。
 
     副本是新身份，版本从 vYYYYMMDD.1 重新起算；原智能体及其历史不受影响。
-    未携带 scene_code 时副本归公开作用域，任意场景均可绑定其版本。
+    未携带 scene_code 时副本归无归属作用域，任意场景均可绑定其版本。
     """
     body = payload or {}
     scene_code = _scene_code(body)
     new_code = _agent_code(new_agent_code)
     overrides = _sdk_payload(body, scene_code)
     overrides.pop("agent_code", None)
-    return await _copy_agent(source_agent_code, new_code, overrides, scene_code)
+    return await _copy_agent(
+        source_agent_code,
+        new_code,
+        overrides,
+        scene_code,
+        operator=_operator(request),
+    )

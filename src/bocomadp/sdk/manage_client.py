@@ -34,10 +34,14 @@ class ManageClient:
     def _url(self, path: str) -> str:
         return f"{self.settings.base_url.rstrip('/')}{path}"
 
-    def _headers(self) -> dict[str, str]:
-        if not self.settings.admin_token:
-            return {}
-        return {self.settings.admin_token_header: self.settings.admin_token}
+    def _headers(self, operator: str | None = None) -> dict[str, str]:
+        headers: dict[str, str] = {}
+        if self.settings.admin_token:
+            headers[self.settings.admin_token_header] = self.settings.admin_token
+        # SDK 以 X-User-ID 作为审计列 created_by 的操作人来源
+        if operator:
+            headers["X-User-ID"] = operator
+        return headers
 
     async def _request(
         self,
@@ -46,9 +50,10 @@ class ManageClient:
         *,
         params: dict[str, Any] | None = None,
         payload: dict[str, Any] | None = None,
+        operator: str | None = None,
     ) -> Any:
         kwargs: dict[str, Any] = {
-            "headers": self._headers(),
+            "headers": self._headers(operator),
             "params": params,
         }
         if payload is not None:
@@ -184,9 +189,13 @@ class ManageClient:
         )
 
     async def create_agent(
-        self, agent_code: str, payload: dict[str, Any]
+        self,
+        agent_code: str,
+        payload: dict[str, Any],
+        *,
+        operator: str | None = None,
     ) -> Any:
-        """按平台 agent_code 创建 SDK Agent。"""
+        """按平台 agent_code 创建 SDK Agent；operator 写入 created_by。"""
         agent_code = to_agent_code(agent_code)
         body = dict(payload)
         body["agent_code"] = agent_code
@@ -194,6 +203,7 @@ class ManageClient:
             "POST",
             f"{self.settings.manage_prefix}/agents",
             payload=body,
+            operator=operator,
         )
 
     async def get_agent(self, agent_code: str) -> Any:

@@ -14,9 +14,10 @@ SCENE_CODE_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_]*$")
 # 与平台 agent_code 校验一致：首字符字母数字，总长不超过 100。
 AGENT_CODE_MAX_LENGTH = 100
 
-# 公开作用域：未绑定 ELLM 场景码的智能体属于公共池，任意场景可绑定其版本。
+# 无归属作用域：未绑定 ELLM 场景码的智能体没有业务归属，其版本可被
+# 任意场景绑定。它不是「公共智能体」，公开可见性由市场审核决定。
 # ELLM 场景码形如 P2024146，不会与该保留值冲突。
-PUBLIC_SCENE = "public"
+UNSCOPED_SCENE = "unscoped"
 
 
 class NamingError(ValueError):
@@ -24,10 +25,10 @@ class NamingError(ValueError):
 
 
 def normalize_scene_code(value: str | None) -> str:
-    """规范化统一场景码；空值归入公开作用域。"""
+    """规范化统一场景码；空值归入无归属作用域。"""
     scene_code = str(value or "").strip()
     if not scene_code:
-        return PUBLIC_SCENE
+        return UNSCOPED_SCENE
     if not SCENE_CODE_PATTERN.fullmatch(scene_code):
         raise NamingError(f"illegal scene_code: {scene_code}")
     return scene_code
@@ -37,7 +38,7 @@ def scene_agent_code(scene_code: str, name: str) -> str:
     """生成场景内唯一的 agent_code。
 
     scene_code 允许 ELLM 场景码形态（字母/数字/下划线，如 P2024146、
-    deep_research、public），不再限定小写开头，以便直接用统一场景码。
+    deep_research、unscoped），不再限定小写开头，以便直接用统一场景码。
     """
     if not SCENE_CODE_PATTERN.fullmatch(scene_code):
         raise NamingError(f"illegal scene_code: {scene_code}")

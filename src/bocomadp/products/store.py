@@ -73,7 +73,7 @@ _COLUMNS: dict[str, tuple[str, ...]] = {
     "users": ("id", "user_id", "created_at", "updated_at", "payload"),
     "roles": ("id", "user_id", "created_at", "updated_at", "payload"),
     "market_agents": ("id", "user_id", "agent_code", "status", "created_at", "updated_at", "payload"),
-    "market_reviews": ("id", "user_id", "agent_code", "status", "created_at", "updated_at", "payload"),
+    "market_reviews": ("id", "user_id", "agent_code", "review_type", "status", "created_at", "updated_at", "payload"),
     "reviewers": ("id", "user_id", "created_at", "updated_at", "payload"),
     "templates": ("id", "user_id", "created_at", "updated_at", "payload"),
     "template_categories": ("id", "user_id", "created_at", "updated_at", "payload"),
@@ -199,6 +199,7 @@ class MySqlProductRepository:
             "agent_code": record.get("agent_code", ""),
             "knowledge_base_id": record.get("knowledge_base_id", ""),
             "status": record.get("status", "pending"),
+            "review_type": record.get("review_type", "publish"),
             "hub_id": record.get("hub_id", ""),
             "card_type": record.get("card_type", ""),
             "action": record.get("action", ""),
@@ -294,7 +295,7 @@ def _payload(record: dict[str, Any]) -> dict[str, Any]:
     lifted = {
         "id", "user_id", "name", "agent_code", "knowledge_base_id",
         "status", "hub_id", "card_type", "action", "created_at", "updated_at",
-        "config_type", "credential_id",
+        "config_type", "credential_id", "review_type",
     }
     return {k: v for k, v in record.items() if k not in lifted}
 
@@ -396,8 +397,9 @@ CREATE TABLE IF NOT EXISTS platform_market_agents (
 CREATE TABLE IF NOT EXISTS platform_market_reviews (
     id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
     agent_code VARCHAR(255) NOT NULL, status VARCHAR(32) NOT NULL DEFAULT 'pending',
+    review_type VARCHAR(16) NOT NULL DEFAULT 'publish',
     created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id), KEY ix_pmr_agent (agent_code)
+    payload JSON NOT NULL, PRIMARY KEY (id), UNIQUE KEY uq_pmr_agent_type (agent_code, review_type)
 );
 CREATE TABLE IF NOT EXISTS platform_reviewers (
     id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,

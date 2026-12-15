@@ -132,11 +132,15 @@ class AgentService:
         return self.to_platform(self._unwrap_item(result))
 
     async def create_agent(
-        self, agent_code: str, payload: dict[str, Any]
+        self,
+        agent_code: str,
+        payload: dict[str, Any],
+        *,
+        operator: str | None = None,
     ) -> dict[str, Any]:
         normalized = normalize_agent_code(agent_code)
         result = await self.client.create_agent(
-            normalized, self.to_sdk(payload)
+            normalized, self.to_sdk(payload), operator=operator
         )
         return self.to_platform(self._unwrap_item(result))
 
@@ -157,6 +161,8 @@ class AgentService:
         source_agent_code: str,
         new_agent_code: str,
         overrides: dict[str, Any] | None = None,
+        *,
+        operator: str | None = None,
     ) -> dict[str, Any]:
         source = await self.get_agent(source_agent_code)
         payload = {
@@ -164,4 +170,6 @@ class AgentService:
         }
         if overrides:
             payload.update(overrides)
-        return await self.create_agent(to_agent_code(new_agent_code), payload)
+        return await self.create_agent(
+            to_agent_code(new_agent_code), payload, operator=operator
+        )

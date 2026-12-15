@@ -9,7 +9,7 @@ from datetime import datetime
 from typing import Any
 
 from ..identity import parse_sdk_identity, validate_sdk_agent_id
-from ..scenarios import PUBLIC_SCENE
+from ..scenarios import UNSCOPED_SCENE
 from ..storage import PlatformRepository
 from .models import VersionError
 from .models import next_version
@@ -228,7 +228,7 @@ class AgentVersionService:
         公开 agent 不属于任何 ELLM 场景，但任意场景都可绑定其版本。
         """
         versions = await self.repository.list_all_versions()
-        visible_scenes = {scene_code, PUBLIC_SCENE}
+        visible_scenes = {scene_code, UNSCOPED_SCENE}
         items = [
             item for item in versions if item.get("scene_code") in visible_scenes
         ]

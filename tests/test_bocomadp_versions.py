@@ -182,30 +182,30 @@ class VersionServiceTests(TestCase):
         with self.assertRaises(VersionError):
             asyncio.run(scenario())
 
-    def test_public_scene_records_first_version(self) -> None:
-        from bocomadp.scenarios import PUBLIC_SCENE
+    def test_unscoped_scene_records_first_version(self) -> None:
+        from bocomadp.scenarios import UNSCOPED_SCENE
 
         async def scenario() -> tuple[dict, dict | None]:
             service = self._state_service()
             version = await service.record_sdk_state(
-                "new_agent", scene_code=PUBLIC_SCENE, now=self.NOW
+                "new_agent", scene_code=UNSCOPED_SCENE, now=self.NOW
             )
-            binding = await service.binding(PUBLIC_SCENE, "new_agent")
+            binding = await service.binding(UNSCOPED_SCENE, "new_agent")
             return version, binding
 
         version, binding = asyncio.run(scenario())
         self.assertEqual(version["version_no"], "v20261202.1")
-        self.assertEqual(version["scene_code"], PUBLIC_SCENE)
+        self.assertEqual(version["scene_code"], UNSCOPED_SCENE)
         self.assertEqual(binding["version_no"], "v20261202.1")
 
-    def test_scene_versions_include_public_agents_and_display(self) -> None:
-        from bocomadp.scenarios import PUBLIC_SCENE
+    def test_scene_versions_include_unscoped_agents(self) -> None:
+        from bocomadp.scenarios import UNSCOPED_SCENE
 
         async def scenario() -> list[dict]:
             service = self._service()
             await service.register(
-                "public_agent", self.SDK_ID, "公共助手",
-                scene_code=PUBLIC_SCENE, now=self.NOW,
+                "unscoped_agent", self.SDK_ID, "公共助手",
+                scene_code=UNSCOPED_SCENE, now=self.NOW,
             )
             await service.register(
                 "scene_agent",
@@ -218,7 +218,7 @@ class VersionServiceTests(TestCase):
 
         items = asyncio.run(scenario())
         by_code = {item["agent_code"]: item for item in items}
-        self.assertIn("public_agent", by_code)
+        self.assertIn("unscoped_agent", by_code)
         self.assertIn("scene_agent", by_code)
         for item in items:
             self.assertEqual(

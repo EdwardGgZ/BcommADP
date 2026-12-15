@@ -12,7 +12,7 @@ from .contracts import (
 )
 from .locks import scene_lock
 from .naming import (
-    PUBLIC_SCENE,
+    UNSCOPED_SCENE,
     NamingError,
     assert_no_version_suffix,
     generated_agent_code,
@@ -26,7 +26,7 @@ __all__ = [
     "IdentityMapping",
     "NamingError",
     "SceneContract",
-    "PUBLIC_SCENE",
+    "UNSCOPED_SCENE",
     "SceneRegistry",
     "TaskStateSpec",
     "assert_no_version_suffix",

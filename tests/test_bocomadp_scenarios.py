@@ -13,7 +13,7 @@ from bocomadp.scenarios.locks import scene_lock
 from bocomadp.scenarios.naming import (
     AGENT_CODE_PATTERN,
     NamingError,
-    PUBLIC_SCENE,
+    UNSCOPED_SCENE,
     assert_no_version_suffix,
     generated_agent_code,
     normalize_scene_code,
@@ -57,7 +57,7 @@ class ScenarioNamingTests(TestCase):
             generated_agent_code("Writer Agent", "P2024146"),
             "P2024146_writer_agent",
         )
-        self.assertEqual(generated_agent_code("helper", ""), "public_helper")
+        self.assertEqual(generated_agent_code("helper", ""), "unscoped_helper")
 
     def test_generated_agent_code_falls_back_for_non_ascii_name(self):
         code = generated_agent_code("公开验证助手", "P2024146")
@@ -66,8 +66,8 @@ class ScenarioNamingTests(TestCase):
         self.assertGreater(len(code), len("P2024146_"))
 
     def test_normalize_scene_code(self):
-        self.assertEqual(normalize_scene_code(None), PUBLIC_SCENE)
-        self.assertEqual(normalize_scene_code("  "), PUBLIC_SCENE)
+        self.assertEqual(normalize_scene_code(None), UNSCOPED_SCENE)
+        self.assertEqual(normalize_scene_code("  "), UNSCOPED_SCENE)
         self.assertEqual(normalize_scene_code(" P2024146 "), "P2024146")
         with self.assertRaises(NamingError):
             normalize_scene_code("P-2024")

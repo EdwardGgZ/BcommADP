@@ -14,7 +14,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 
 from ..config import PlatformSettings, SdkAdapterSettings
-from ..scenarios import PUBLIC_SCENE
+from ..scenarios import UNSCOPED_SCENE
 from ..sdk.manage_client import ManageClient, ManageClientError
 from ..storage import new_repository
 from ..versions import AgentVersionService, AgentVersionServiceError
@@ -55,7 +55,7 @@ async def resolve_agent_scene_code(agent_code: str) -> str:
         scene_code = str(data.get("scene_code") or "").strip()
         if scene_code:
             return scene_code
-    return PUBLIC_SCENE
+    return UNSCOPED_SCENE
 
 
 async def ensure_scene_credential(scene_code: str, *, user_id: str = "admin") -> str:

@@ -19,7 +19,7 @@ from bocomadp import (
 )
 from bocomadp.products import credentials as product_credentials
 from bocomadp.routers import agent as agent_routes
-from bocomadp.scenarios import PUBLIC_SCENE
+from bocomadp.scenarios import UNSCOPED_SCENE
 
 
 SETTINGS = SdkAdapterSettings(base_url="http://sdk.test")
@@ -169,8 +169,10 @@ class _FakePlatformAgentService:
             raise ManageClientError(404, "agent_not_found")
         return {"agent_code": agent_code}
 
-    async def create_agent(self, agent_code: str, payload: dict[str, Any]) -> dict[str, Any]:
-        self.calls.append(("create", agent_code, dict(payload)))
+    async def create_agent(
+        self, agent_code: str, payload: dict[str, Any], *, operator: str | None = None
+    ) -> dict[str, Any]:
+        self.calls.append(("create", agent_code, dict(payload), operator))
         return {"agent_code": agent_code, "agent_name": payload.get("name", "")}
 
     async def copy_agent(
@@ -178,8 +180,10 @@ class _FakePlatformAgentService:
         source_agent_id: str,
         new_agent_id: str,
         overrides: dict[str, Any],
+        *,
+        operator: str | None = None,
     ) -> dict[str, Any]:
-        self.calls.append(("copy", source_agent_id, new_agent_id, dict(overrides)))
+        self.calls.append(("copy", source_agent_id, new_agent_id, dict(overrides), operator))
         return {"agent_code": new_agent_id, "agent_name": overrides.get("name", "")}
 
 
@@ -254,7 +258,7 @@ class TestAgentSceneRoutes(unittest.TestCase):
         self.assertEqual(agent_service.calls[0][3]["scene_code"], "P2024147")
         self.assertEqual(version_service.records, [("copied-agent", "P2024147")])
 
-    def test_public_create_has_no_scene_credential(self) -> None:
+    def test_unscoped_create_has_no_scene_credential(self) -> None:
         agent_service = _FakePlatformAgentService()
         version_service = _FakeVersionService()
 
@@ -277,7 +281,7 @@ class TestAgentSceneRoutes(unittest.TestCase):
         response = asyncio.run(run())
         self.assertEqual(response.status_code, 200)
         self.assertEqual(agent_service.calls[0][2]["scene_code"], "")
-        self.assertEqual(version_service.records, [("plain-agent", PUBLIC_SCENE)])
+        self.assertEqual(version_service.records, [("plain-agent", UNSCOPED_SCENE)])
 
     def test_get_agent_scene_returns_resolved_scene_code(self) -> None:
         async def run() -> httpx.Response:
@@ -444,7 +448,9 @@ class TestAgentSceneRoutes(unittest.TestCase):
 
     def test_explicit_code_conflict_returns_409(self) -> None:
         class _ConflictService(_FakePlatformAgentService):
-            async def create_agent(self, agent_code: str, payload: dict[str, Any]) -> dict[str, Any]:
+            async def create_agent(
+                self, agent_code: str, payload: dict[str, Any], *, operator: str | None = None
+            ) -> dict[str, Any]:
                 raise ManageClientError(409, "duplicate agent_code")
 
         async def run() -> httpx.Response:
