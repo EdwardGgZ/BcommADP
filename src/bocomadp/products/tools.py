@@ -13,11 +13,25 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
 from ..capabilities import get_backend
 from ..config import SdkAdapterSettings
 from ..sdk.manage_client import ManageClient, ManageClientError
+from ..services.skill_service import (
+    SkillConflictError,
+    SkillForbiddenError,
+    SkillNotFoundError,
+    SkillService,
+    SkillServiceError,
+)
+from .identity import current_user
+from .ownership import (
+    OwnershipError,
+    owner_filters,
+    require_record,
+    visible_owner,
+)
 from .store import get_product_repository, new_id, now_iso
 
 router = APIRouter(prefix="/api", tags=["platform-tools"])
@@ -35,21 +49,46 @@ def _as_http_error(exc: ManageClientError) -> HTTPException:
     return HTTPException(status_code=502, detail=exc.detail)
 
 
-def _sdk_skill_view(item: dict[str, Any]) -> dict[str, Any]:
-    """把 SDK manage ``skills`` 资源（驼峰契约）转换为平台技能视图。"""
-    code = item.get("skillCode") or ""
-    enabled = item.get("status") == 1
+def _skill_service() -> SkillService:
+    return SkillService(_client())
+
+
+def _frontend_skill_view(item: dict[str, Any]) -> dict[str, Any]:
+    """平台内部技能视图转前端技能页面契约。"""
+    code = item.get("skill_code") or ""
     return {
         "id": code,
         "name": code,
-        "displayName": item.get("skillName") or code,
+        "displayName": item.get("skill_name") or code,
         "description": item.get("description", ""),
-        "status": "ONLINE" if enabled else "OFFLINE",
-        "enabled": enabled,
-        "mcpTools": item.get("tools") or [],
+        "status": item.get("status", "ONLINE"),
+        "enabled": bool(item.get("enabled", True)),
+        "mcpTools": item.get("mcp_tools") or [],
         "version": item.get("version"),
-        "skillDir": item.get("skillDir"),
+        "skillDir": item.get("skill_dir"),
         "source": item.get("source") or "sdk",
+    }
+
+
+def _frontend_hub_card_view(item: dict[str, Any]) -> dict[str, Any]:
+    """平台内部技能市场卡片转技能页面契约。"""
+    return {
+        "cardId": item.get("card_id"),
+        "skillCode": item.get("skill_code"),
+        "slug": item.get("slug"),
+        "name": item.get("name"),
+        "displayName": item.get("display_name"),
+        "summary": item.get("summary"),
+        "description": item.get("description"),
+        "labels": item.get("labels") or [],
+        "downloadCount": item.get("download_count", 0),
+        "starCount": item.get("star_count", 0),
+        "ratingAvg": item.get("rating_avg", 0),
+        "publisherName": item.get("publisher_name") or "",
+        "namespace": item.get("namespace") or "",
+        "version": item.get("version") or "",
+        "headlineVersion": item.get("headline_version") or {},
+        "publishedVersion": item.get("published_version") or {},
     }
 
 
@@ -71,72 +110,6 @@ def _sdk_mcp_view(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _skill_hub_card_view(item: dict[str, Any]) -> dict[str, Any]:
-    """把交心技能市场卡片（上游字段）转换为技能页面直接消费的契约。"""
-    code = item.get("name") or ""
-    versions = item.get("versions") or []
-    latest = next(
-        (version for version in versions if version.get("latest")), {}
-    )
-    version = latest.get("version") or ""
-    return {
-        "cardId": code,
-        "skillCode": code,
-        "slug": code,
-        "name": code,
-        "displayName": item.get("displayName") or code,
-        "summary": item.get("displayDescription") or "",
-        "description": item.get("description") or "",
-        "labels": item.get("labels") or [],
-        "downloadCount": item.get("downloadCount", 0),
-        "starCount": item.get("starCount", 0),
-        "ratingAvg": item.get("ratingAvg", 0),
-        "publisherName": item.get("developerName") or "",
-        "namespace": item.get("namespaceName") or "",
-        "version": version,
-        "headlineVersion": {"version": version},
-        "publishedVersion": {"version": version},
-    }
-
-
-def _extract_skill_hub_cards(result: Any) -> tuple[list[dict[str, Any]], int]:
-    """从交心技能市场 EAGP 响应信封中提取卡片列表与总数。"""
-    if not isinstance(result, dict):
-        return [], 0
-    body = result.get("RSP_BODY")
-    payload = body.get("result") if isinstance(body, dict) else None
-    if not isinstance(payload, dict):
-        return [], 0
-    cards = payload.get("list") or []
-    total = (payload.get("pageCond") or {}).get("total", len(cards))
-    return [c for c in cards if isinstance(c, dict)], int(total)
-
-
-def _extract_skill_hub_content(result: Any) -> str:
-    """读取交心技能市场 EAGP 响应信封中的 SKILL.md 正文。"""
-    if not isinstance(result, dict):
-        return ""
-    body = result.get("RSP_BODY")
-    raw = body.get("result") if isinstance(body, dict) else None
-    return raw if isinstance(raw, str) else ""
-
-
-def _skill_hub_failure(result: Any) -> str:
-    """读取 EAGP 信封中的业务失败信息；空串表示成功。"""
-    if not isinstance(result, dict):
-        return ""
-    head = result.get("RSP_HEAD")
-    if not isinstance(head, dict):
-        return ""
-    if str(head.get("TRAN_SUCCESS", "1")) == "1":
-        return ""
-    body = result.get("RSP_BODY")
-    detail = head.get("TRAN_MSG")
-    if not detail and isinstance(body, dict):
-        detail = body.get("errorMsg")
-    return str(detail or "技能市场返回业务失败")
-
-
 def _platform_mcp_view(item: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": item.get("id"),
@@ -156,51 +129,74 @@ def _platform_mcp_view(item: dict[str, Any]) -> dict[str, Any]:
 # ── Skill 管理 ──────────────────────────────────────────────────
 
 @router.get("/skill")
-async def list_skills() -> dict[str, Any]:
+async def list_skills(request: Request) -> dict[str, Any]:
     if get_backend("skill") == "sdk":
         try:
-            result = await _client().list_skills()
+            result = await _skill_service().list_skills()
         except ManageClientError as exc:
             raise _as_http_error(exc) from exc
-        items = result.get("items") or []
         return {
-            "items": [_sdk_skill_view(i) for i in items],
-            "total": result.get("total", len(items)),
+            "items": [_frontend_skill_view(i) for i in result["items"]],
+            "total": result["total"],
         }
-    items = await get_product_repository().list(SKILL)
+    items = await get_product_repository().list(
+        SKILL, filters={"user_id": current_user(request)}
+    )
     return {"items": items, "total": len(items)}
 
 
 @router.get("/skill/{skill_id}")
-async def get_skill(skill_id: str) -> dict[str, Any]:
+async def get_skill(skill_id: str, request: Request) -> dict[str, Any]:
     if get_backend("skill") == "sdk":
         try:
-            item = await _client().get_resource("skills", skill_id)
+            item = await _skill_service().get_skill(skill_id)
         except ManageClientError as exc:
             raise _as_http_error(exc) from exc
-        return _sdk_skill_view(item)
+        return _frontend_skill_view(item)
     item = await get_product_repository().get(SKILL, skill_id)
-    if item is None:
+    if item is None or item.get("user_id") != current_user(request):
         raise HTTPException(status_code=404, detail="skill not found")
     return item
 
 
 @router.delete("/skill/{skill_id}", status_code=204)
-async def delete_skill(skill_id: str) -> None:
+async def delete_skill(skill_id: str, request: Request) -> None:
     if get_backend("skill") == "sdk":
         try:
-            await _client().delete_resource("skills", skill_id)
+            await _skill_service().delete_skill(skill_id)
         except ManageClientError as exc:
             raise _as_http_error(exc) from exc
         return
-    if not await get_product_repository().delete(SKILL, skill_id):
+    item = await get_product_repository().get(SKILL, skill_id)
+    if item is None or item.get("user_id") != current_user(request):
         raise HTTPException(status_code=404, detail="skill not found")
+    await get_product_repository().delete(SKILL, skill_id)
 
 
 # ── MCP 管理 ────────────────────────────────────────────────────
 
+def _ownership_http_error(exc: OwnershipError) -> HTTPException:
+    return HTTPException(status_code=exc.status_code, detail=str(exc))
+
+
+async def _require_mcp(mcp_id: str, request: Request) -> tuple[str, dict[str, Any]]:
+    operator = current_user(request)
+    try:
+        record = await require_record(
+            get_product_repository(),
+            MCP,
+            mcp_id,
+            operator,
+            resource="MCP",
+            code=mcp_id,
+        )
+    except OwnershipError as exc:
+        raise _ownership_http_error(exc) from exc
+    return operator, record
+
+
 @router.get("/mcps")
-async def list_mcps() -> dict[str, Any]:
+async def list_mcps(request: Request) -> dict[str, Any]:
     if get_backend("mcp") == "sdk":
         try:
             result = await _client().list_tools()
@@ -211,35 +207,36 @@ async def list_mcps() -> dict[str, Any]:
             "items": [_sdk_mcp_view(i) for i in items],
             "total": result.get("total", len(items)),
         }
-    items = await get_product_repository().list(MCP)
+    owner = await visible_owner(current_user(request))
+    items = await get_product_repository().list(
+        MCP, filters=owner_filters(owner)
+    )
     return {"items": [_platform_mcp_view(i) for i in items], "total": len(items)}
 
 
 @router.get("/mcp/{mcp_id}")
-async def get_mcp(mcp_id: str) -> dict[str, Any]:
+async def get_mcp(mcp_id: str, request: Request) -> dict[str, Any]:
     if get_backend("mcp") == "sdk":
         try:
             item = await _client().get_resource("tools", mcp_id)
         except ManageClientError as exc:
             raise _as_http_error(exc) from exc
         return _sdk_mcp_view(item)
-    item = await get_product_repository().get(MCP, mcp_id)
-    if item is None:
-        raise HTTPException(status_code=404, detail="mcp not found")
+    _, item = await _require_mcp(mcp_id, request)
     return _platform_mcp_view(item)
 
 
 @router.patch("/mcp/{mcp_id}")
-async def update_mcp(mcp_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+async def update_mcp(
+    mcp_id: str, payload: dict[str, Any], request: Request
+) -> dict[str, Any]:
     if get_backend("mcp") == "sdk":
         try:
             item = await _client().update_resource("tools", mcp_id, payload=payload)
         except ManageClientError as exc:
             raise _as_http_error(exc) from exc
         return _sdk_mcp_view(item) if isinstance(item, dict) else item
-    item = await get_product_repository().get(MCP, mcp_id)
-    if item is None:
-        raise HTTPException(status_code=404, detail="mcp not found")
+    _, item = await _require_mcp(mcp_id, request)
     changes = {k: payload[k] for k in ("name", "enabled", "values") if k in payload}
     if "display_name" in payload:
         changes["display_name"] = payload["display_name"]
@@ -248,13 +245,14 @@ async def update_mcp(mcp_id: str, payload: dict[str, Any]) -> dict[str, Any]:
 
 
 @router.delete("/mcp/{mcp_id}", status_code=204)
-async def delete_mcp(mcp_id: str) -> None:
+async def delete_mcp(mcp_id: str, request: Request) -> None:
     if get_backend("mcp") == "sdk":
         try:
             await _client().delete_resource("tools", mcp_id)
         except ManageClientError as exc:
             raise _as_http_error(exc) from exc
         return
+    await _require_mcp(mcp_id, request)
     if not await get_product_repository().delete(MCP, mcp_id):
         raise HTTPException(status_code=404, detail="mcp not found")
 
@@ -287,25 +285,21 @@ async def list_skill_cards(
     """分页返回技能卡片；筛选条件透传给 SDK 的上游查询参数。"""
     page = max(page, 1)
     if get_backend("skill_hub") == "sdk":
-        payload: dict[str, Any] = {"keyword": q, "page": page, "size": size}
-        if label:
-            payload["labelSlugs"] = label
-        if sort:
-            payload["sort"] = sort
-        try:
-            result = await _client().list_skill_hub(payload)
-        except ManageClientError as exc:
-            detail = str(exc.detail)[:200]
-            logger.warning("SkillHub 不可用，降级为空列表: %s", detail)
-            return {"items": [], "total": 0, "degraded": True, "detail": detail}
-        failure = _skill_hub_failure(result)
-        if failure:
-            detail = failure[:200]
-            logger.warning("SkillHub 业务失败，降级为空列表: %s", detail)
-            return {"items": [], "total": 0, "degraded": True, "detail": detail}
-        raw_cards, total = _extract_skill_hub_cards(result)
-        cards = [_skill_hub_card_view(card) for card in raw_cards]
-        return {"items": cards, "total": total, "degraded": False}
+        result = await _skill_service().list_hub_cards(
+            keyword=q, page=page, size=size, label=label, sort=sort
+        )
+        if result["degraded"]:
+            return {
+                "items": [],
+                "total": 0,
+                "degraded": True,
+                "detail": result.get("detail", ""),
+            }
+        return {
+            "items": [_frontend_hub_card_view(i) for i in result["items"]],
+            "total": result["total"],
+            "degraded": False,
+        }
     cards = await get_product_repository().list(
         "hub_cards", filters={"hub_id": hub_id, "card_type": "skill"}
     )
@@ -332,11 +326,10 @@ async def list_skill_cards(
 async def get_skill_card(hub_id: str, card_id: str) -> dict[str, Any]:
     if get_backend("skill_hub") == "sdk":
         try:
-            result = await _client().get_skill_hub_content({"name": card_id})
-            return {
-                "skillCode": card_id,
-                "markdown": _extract_skill_hub_content(result),
-            }
+            markdown = await _skill_service().get_hub_content(card_id)
+            return {"skillCode": card_id, "markdown": markdown}
+        except SkillServiceError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
         except ManageClientError as exc:
             logger.warning("SkillHub 详情不可用: %s", str(exc.detail)[:200])
             raise HTTPException(status_code=502, detail=exc.detail) from exc
@@ -348,29 +341,49 @@ async def get_skill_card(hub_id: str, card_id: str) -> dict[str, Any]:
 
 @router.post("/hub/skill/{hub_id}/cards/{card_id}/install", status_code=201)
 async def install_skill_card(
-    hub_id: str, card_id: str, payload: dict[str, Any] | None = None
+    hub_id: str,
+    card_id: str,
+    request: Request,
+    payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    operator = current_user(request)
     if get_backend("skill_hub") == "sdk":
         try:
             body = payload or {}
-            installed = await _client().install_skill_from_hub(
-                {
-                    "code": card_id,
-                    "skillName": body.get("name", card_id),
-                    "description": body.get("description", ""),
-                }
+            installed = await _skill_service().install_from_hub(
+                operator,
+                card_id,
+                name=str(body.get("name") or ""),
+                description=str(body.get("description") or ""),
             )
-            return {"success": True, "skill": _sdk_skill_view(installed["item"])}
+            return {
+                "success": True,
+                "skill": _frontend_skill_view(installed),
+            }
+        except SkillConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except SkillForbiddenError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except SkillNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ManageClientError as exc:
             logger.warning("SkillHub 安装不可用: %s", str(exc.detail)[:200])
             raise HTTPException(status_code=502, detail=exc.detail) from exc
+        except SkillServiceError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
     card = await get_product_repository().get("hub_cards", card_id)
     if card is None:
         raise HTTPException(status_code=404, detail="hub card not found")
+    name = (payload or {}).get("name") or card.get("name") or card_id
+    existing = await get_product_repository().list(
+        SKILL, filters={"user_id": operator, "name": name}
+    )
+    if existing:
+        raise HTTPException(status_code=409, detail="skill already exists")
     item = {
         "id": new_id(),
-        "user_id": "admin",
-        "name": (payload or {}).get("name") or card.get("name") or card_id,
+        "user_id": operator,
+        "name": name,
         "description": card.get("description", ""),
         "markdown": card.get("markdown", ""),
         "hub_id": hub_id,
@@ -395,18 +408,24 @@ async def list_mcp_cards(hub_id: str, q: str = "", limit: int = 20) -> dict[str,
 
 @router.post("/hub/mcp/{hub_id}/cards/{card_id}/install", status_code=201)
 async def install_mcp_card(
-    hub_id: str, card_id: str, payload: dict[str, Any]
+    hub_id: str,
+    card_id: str,
+    payload: dict[str, Any],
+    request: Request,
 ) -> dict[str, Any]:
+    operator = current_user(request)
     card = await get_product_repository().get("hub_cards", card_id)
     if card is None:
         raise HTTPException(status_code=404, detail="hub card not found")
     name = payload.get("name") or card.get("name") or card_id
-    existing = await get_product_repository().list(MCP)
-    if any(item.get("name") == name for item in existing):
+    existing = await get_product_repository().list(
+        MCP, filters={"user_id": operator, "name": name}
+    )
+    if existing:
         raise HTTPException(status_code=409, detail="mcp already exists")
     item = {
         "id": new_id(),
-        "user_id": "admin",
+        "user_id": operator,
         "name": name,
         "display_name": card.get("display_name", ""),
         "description": card.get("description", ""),

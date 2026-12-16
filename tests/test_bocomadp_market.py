@@ -34,11 +34,18 @@ class _FakeAgentService:
         }
 
     async def list_agents(
-        self, *, limit: int = 100, offset: int = 0, keyword: str | None = None
+        self,
+        *,
+        limit: int = 100,
+        offset: int = 0,
+        keyword: str | None = None,
+        owner: str | None = None,
     ) -> dict[str, Any]:
         items = list(self.agents.values())
         if keyword:
             items = [i for i in items if keyword in str(i.get("name", ""))]
+        if owner is not None:
+            items = [i for i in items if i.get("created_by") == owner]
         return {"items": [dict(i) for i in items[offset:offset + limit]],
                 "total": len(items)}
 
@@ -822,8 +829,8 @@ class TestMarketReviewFlow(unittest.TestCase):
         )
 
     def test_delete_agent_referenced_by_orchestration_conflicts(self) -> None:
-        self.sdk.seed("member_agent")
-        self.sdk.seed("unused_agent")
+        self.sdk.seed("member_agent", owner="bob")
+        self.sdk.seed("unused_agent", owner="bob")
         self.orchestrations.seed(
             "ORCH.REF",
             name="引用编排",

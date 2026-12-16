@@ -181,6 +181,7 @@ _AGENT_SCOPED_DOMAINS: tuple[str, ...] = (
     "market_agents",
     "market_reviews",
     "agent_credentials",
+    "agent_skills",
     "schedules",
     "concurrency_limits",
 )
@@ -238,7 +239,14 @@ async def delete_agent_with_review(agent_code: str, *, operator: str) -> None:
     - 其余（未提交/驳回）：直接真删 SDK 智能体并清理平台关联记录。
     """
     service = _service()
-    await _load_agent(agent_code, service=service)
+    agent = await _load_agent(agent_code, service=service)
+    from .identity import is_reviewer
+
+    owner = str(agent.get("created_by") or "").strip()
+    if owner != operator and not await is_reviewer(operator):
+        raise HTTPException(
+            status_code=403, detail="当前用户无权删除该智能体。"
+        )
     await _ensure_not_in_orchestration(agent_code)
     repo = get_product_repository()
     reviews = await repo.list(REVIEWS, filters={"agent_code": agent_code})

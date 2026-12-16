@@ -19,6 +19,8 @@ from ..config import SdkAdapterSettings
 from ..ids import InvalidAgentCodeError, normalize_agent_code
 from ..sdk.manage_client import ManageClient, ManageClientError
 from ..services.agent_service import AgentService, AgentServiceError
+from .ownership import OwnershipError, request_scope
+from .store import get_product_repository, new_id, now_iso
 
 router = APIRouter(prefix="/platform/orchestrations", tags=["platform-orchestration"])
 
@@ -160,9 +162,62 @@ class OrchestrationService:
         self,
         client: ManageClient,
         agent_service: AgentService | None = None,
+        repository: Any = None,
     ) -> None:
         self.client = client
         self.agent_service = agent_service or AgentService(client)
+        self._repository = repository
+
+    def _repo(self) -> Any:
+        if self._repository is None:
+            self._repository = get_product_repository()
+        return self._repository
+
+    async def _owned_intent_types(self, owner: str) -> set[str]:
+        rows = await self._repo().list(
+            "orchestration_owners", filters={"user_id": owner}
+        )
+        return {
+            str(row.get("intent_type") or "")
+            for row in rows
+            if str(row.get("intent_type") or "")
+        }
+
+    async def _owner_of(self, intent_type: str) -> str:
+        rows = await self._repo().list(
+            "orchestration_owners", filters={"intent_type": intent_type}
+        )
+        return str(rows[0].get("user_id") or "") if rows else ""
+
+    async def _record_owner(self, intent_type: str, operator: str) -> None:
+        await self._repo().insert(
+            "orchestration_owners",
+            {
+                "id": new_id(),
+                "user_id": operator,
+                "intent_type": intent_type,
+                "payload": {},
+                "created_at": now_iso(),
+                "updated_at": now_iso(),
+            },
+        )
+
+    async def _delete_owner(self, intent_type: str) -> None:
+        for row in await self._repo().list(
+            "orchestration_owners", filters={"intent_type": intent_type}
+        ):
+            await self._repo().delete("orchestration_owners", row["id"])
+
+    async def _ensure_owned(
+        self, intent_type: str, operator: str | None, *, include_all: bool
+    ) -> None:
+        if operator is None or include_all:
+            return
+        owner = await self._owner_of(intent_type)
+        if owner != operator:
+            raise OrchestrationError(
+                f"当前用户无权访问编排：{intent_type}", status_code=403
+            )
 
     @staticmethod
     def _items(response: Any) -> list[dict[str, Any]]:
@@ -202,9 +257,14 @@ class OrchestrationService:
             for row in rows
         }
 
-    async def _agents(self) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    async def _agents(
+        self, *, owner: str | None = None
+    ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+        kwargs: dict[str, Any] = {"limit": 1000}
+        if owner is not None:
+            kwargs["owner"] = owner
         try:
-            response = await self.agent_service.list_agents(limit=1000)
+            response = await self.agent_service.list_agents(**kwargs)
         except (ManageClientError, AgentServiceError) as exc:
             if isinstance(exc, ManageClientError):
                 _raise_manage(exc)
@@ -267,16 +327,19 @@ class OrchestrationService:
         return bool(pattern) and pattern != SINGLE_AGENT
 
     async def list_orchestrations(
-        self, *, keyword: str | None = None
+        self, *, keyword: str | None = None, owner: str | None = None
     ) -> dict[str, Any]:
         intents = await self._raw_intents()
         mappings = await self._mappings()
-        _, agents = await self._agents()
+        _, agents = await self._agents(owner=owner)
+        owned = await self._owned_intent_types(owner) if owner is not None else None
         items: list[dict[str, Any]] = []
         for item in intents:
             if not self.is_orchestration(item):
                 continue
             code = str(item.get("intent_type") or "")
+            if owned is not None and code not in owned:
+                continue
             view = self._view(item, mappings.get(code), agents)
             if keyword:
                 needle = keyword.lower()
@@ -295,12 +358,12 @@ class OrchestrationService:
         return {"items": items, "total": len(items)}
 
     async def _find(
-        self, intent_type: str
+        self, intent_type: str, *, owner: str | None = None
     ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, dict[str, dict[str, Any]]]:
         normalized = str(intent_type or "").strip()
         intents = await self._raw_intents()
         mappings = await self._mappings()
-        _, agents = await self._agents()
+        _, agents = await self._agents(owner=owner)
         item = next(
             (
                 row
@@ -312,10 +375,18 @@ class OrchestrationService:
         )
         return item, mappings.get(normalized), agents
 
-    async def get_orchestration(self, intent_type: str) -> dict[str, Any]:
-        item, mapping, agents = await self._find(intent_type)
+    async def get_orchestration(
+        self,
+        intent_type: str,
+        *,
+        operator: str | None = None,
+        include_all: bool = False,
+    ) -> dict[str, Any]:
+        agent_scope = None if (operator is None or include_all) else operator
+        item, mapping, agents = await self._find(intent_type, owner=agent_scope)
         if item is None or not self.is_orchestration(item):
             raise OrchestrationError(f"编排不存在：{intent_type}", status_code=404)
+        await self._ensure_owned(intent_type, operator, include_all=include_all)
         return self._view(item, mapping, agents)
 
     def _normalize_payload(
@@ -451,13 +522,15 @@ class OrchestrationService:
         payload: dict[str, Any],
         *,
         operator: str | None = None,
+        include_all: bool = False,
     ) -> dict[str, Any]:
         intents = await self._raw_intents()
         existing_types = {
             str(item.get("intent_type") or "")
             for item in intents
         }
-        _, agents = await self._agents()
+        agent_scope = None if (operator is None or include_all) else operator
+        _, agents = await self._agents(owner=agent_scope)
         fields, agent = self._normalize_payload(
             payload,
             existing=None,
@@ -494,16 +567,36 @@ class OrchestrationService:
             except ManageClientError:
                 pass
             _raise_manage(exc)
+        if operator is not None:
+            try:
+                await self._record_owner(intent_type, operator)
+            except Exception:
+                try:
+                    await self.client.delete_resource(
+                        "intent-skill-mappings", intent_type
+                    )
+                except ManageClientError:
+                    pass
+                try:
+                    await self.client.delete_resource("intents", intent_type)
+                except ManageClientError:
+                    pass
+                raise
         return await self.get_orchestration(intent_type)
 
     async def update_orchestration(
         self,
         intent_type: str,
         payload: dict[str, Any],
+        *,
+        operator: str | None = None,
+        include_all: bool = False,
     ) -> dict[str, Any]:
-        item, mapping, agents = await self._find(intent_type)
+        agent_scope = None if (operator is None or include_all) else operator
+        item, mapping, agents = await self._find(intent_type, owner=agent_scope)
         if item is None or not self.is_orchestration(item):
             raise OrchestrationError(f"编排不存在：{intent_type}", status_code=404)
+        await self._ensure_owned(intent_type, operator, include_all=include_all)
         existing = self._view(item, mapping, agents)
         intents = await self._raw_intents()
         existing_types = {
@@ -526,14 +619,22 @@ class OrchestrationService:
             _raise_manage(exc)
         return await self.get_orchestration(intent_type)
 
-    async def delete_orchestration(self, intent_type: str) -> None:
+    async def delete_orchestration(
+        self,
+        intent_type: str,
+        *,
+        operator: str | None = None,
+        include_all: bool = False,
+    ) -> None:
         item, _, _ = await self._find(intent_type)
         if item is None or not self.is_orchestration(item):
             raise OrchestrationError(f"编排不存在：{intent_type}", status_code=404)
+        await self._ensure_owned(intent_type, operator, include_all=include_all)
         try:
             await self.client.delete_resource("intents", intent_type)
         except ManageClientError as exc:
             _raise_manage(exc)
+        await self._delete_owner(intent_type)
 
     async def member_index(self) -> dict[str, list[str]]:
         """被编排引用的智能体 → 引用它的编排 intent_type 列表。"""
@@ -596,17 +697,26 @@ async def list_patterns() -> dict[str, Any]:
 
 
 @router.get("")
-async def list_orchestrations(keyword: str | None = None) -> dict[str, Any]:
+async def list_orchestrations(
+    request: Request, keyword: str | None = None
+) -> dict[str, Any]:
+    operator, all_access = await request_scope(request)
+    owner = None if all_access else operator
     try:
-        return await _service().list_orchestrations(keyword=keyword)
+        return await _service().list_orchestrations(keyword=keyword, owner=owner)
     except (OrchestrationError, ManageClientError) as exc:
         raise _detail_or_raise(exc) from exc
 
 
 @router.get("/{intent_type}")
-async def get_orchestration(intent_type: str) -> dict[str, Any]:
+async def get_orchestration(
+    intent_type: str, request: Request
+) -> dict[str, Any]:
+    operator, all_access = await request_scope(request)
     try:
-        return await _service().get_orchestration(intent_type)
+        return await _service().get_orchestration(
+            intent_type, operator=operator, include_all=all_access
+        )
     except (OrchestrationError, ManageClientError) as exc:
         raise _detail_or_raise(exc) from exc
 
@@ -615,26 +725,39 @@ async def get_orchestration(intent_type: str) -> dict[str, Any]:
 async def create_orchestration(
     payload: dict[str, Any], request: Request
 ) -> dict[str, Any]:
-    operator = (request.headers.get("X-User-ID") or "").strip() or None
+    operator, all_access = await request_scope(request)
     try:
-        return await _service().create_orchestration(payload, operator=operator)
+        return await _service().create_orchestration(
+            payload, operator=operator, include_all=all_access
+        )
     except (OrchestrationError, ManageClientError) as exc:
         raise _detail_or_raise(exc) from exc
 
 
 @router.put("/{intent_type}")
 async def update_orchestration(
-    intent_type: str, payload: dict[str, Any]
+    intent_type: str, payload: dict[str, Any], request: Request
 ) -> dict[str, Any]:
+    operator, all_access = await request_scope(request)
     try:
-        return await _service().update_orchestration(intent_type, payload)
+        return await _service().update_orchestration(
+            intent_type,
+            payload,
+            operator=operator,
+            include_all=all_access,
+        )
     except (OrchestrationError, ManageClientError) as exc:
         raise _detail_or_raise(exc) from exc
 
 
 @router.delete("/{intent_type}", status_code=204)
-async def delete_orchestration(intent_type: str) -> None:
+async def delete_orchestration(
+    intent_type: str, request: Request
+) -> None:
+    operator, all_access = await request_scope(request)
     try:
-        await _service().delete_orchestration(intent_type)
+        await _service().delete_orchestration(
+            intent_type, operator=operator, include_all=all_access
+        )
     except (OrchestrationError, ManageClientError) as exc:
         raise _detail_or_raise(exc) from exc

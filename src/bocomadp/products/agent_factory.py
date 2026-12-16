@@ -11,10 +11,12 @@ import json
 import secrets
 from typing import Any
 
-from ..config import SdkAdapterSettings
+from ..adapters.bocomagent import get_session_context
+from ..config import PlatformSettings, SdkAdapterSettings
 from ..scenarios import UNSCOPED_SCENE, generated_agent_code
 from ..sdk.manage_client import ManageClient, ManageClientError
 from ..services.agent_service import AgentService, AgentServiceError
+from ..services.skill_service import SkillService, SkillServiceError
 from .credentials import record_first_version
 from .orchestration import (
     EXECUTABLE_PATTERNS,
@@ -73,6 +75,20 @@ CREATE_AGENT_APP_SCHEMA: dict[str, Any] = {
                         "description": "成员系统提示词，明确职责与输出要求",
                     },
                     "model_name": {"type": "string", "description": "可选模型名"},
+                    "skills": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "成员技能编码白名单（skill_code 列表）",
+                    },
+                    "tools": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "成员工具编码白名单（tool_code 列表）",
+                    },
+                    "workspace": {
+                        "type": "boolean",
+                        "description": "是否启用会话 Workspace；未声明时使用平台默认配置",
+                    },
                 },
                 "required": ["name", "system_prompt"],
             },
@@ -132,8 +148,43 @@ def _orchestration_service() -> OrchestrationService:
     return OrchestrationService(client, AgentService(client))
 
 
+def _skill_service(client: ManageClient) -> SkillService:
+    return SkillService(client)
+
+
+def _operator() -> str:
+    return get_session_context().user_id()
+
+
+def _member_profile(
+    member: dict[str, Any], *, public_skills: list[str] | None = None
+) -> dict[str, Any]:
+    """构造成员 profile 写入载荷：技能/工具白名单与 workspace 开关。"""
+    workspace = member.get("workspace", True)
+    if not isinstance(workspace, bool):
+        raise ValueError("成员 workspace 必须为布尔值")
+    profile: dict[str, Any] = {
+        "config": {
+            "workspace": PlatformSettings.from_env().workspace_config(
+                enabled=workspace
+            )
+        }
+    }
+    if "skills" in member:
+        profile["skills"] = list(public_skills or [])
+    if "tools" in member:
+        tools = member.get("tools")
+        if tools is None:
+            tools = []
+        if not isinstance(tools, list):
+            raise ValueError("成员 tools 必须为字符串数组")
+        profile["tools"] = tools
+    return profile
+
+
 async def _create_member(
     service: AgentService,
+    skill_service: SkillService,
     member: dict[str, Any],
     *,
     operator: str | None = None,
@@ -156,6 +207,21 @@ async def _create_member(
     model_name = str(member.get("model_name") or "").strip()
     if model_name:
         payload["model_name"] = model_name
+    private_skills: list[str] = []
+    public_skills: list[str] | None = None
+    if "skills" in member:
+        raw_skills = member.get("skills")
+        if raw_skills is None:
+            raw_skills = []
+        if not isinstance(raw_skills, list):
+            raise ValueError("成员 skills 必须为字符串数组")
+        if operator:
+            public_skills, private_skills = await skill_service.split_skill_codes(
+                operator, raw_skills
+            )
+        else:
+            public_skills = [str(code) for code in raw_skills if str(code).strip()]
+    profile = _member_profile(member, public_skills=public_skills)
     initial = generated_agent_code(name, UNSCOPED_SCENE)
     candidate = initial
     for attempt in range(4):
@@ -169,7 +235,23 @@ async def _create_member(
             if exc.status_code == 409 and attempt < 3:
                 continue
             raise
-        await record_first_version(candidate)
+        try:
+            await service.update_profile(candidate, profile)
+            await record_first_version(candidate)
+            if private_skills and operator:
+                await skill_service.replace_private_bindings(
+                    operator, candidate, private_skills
+                )
+        except Exception:
+            try:
+                await skill_service.purge_agent_bindings(candidate)
+            except Exception:  # noqa: BLE001 - 回滚尽力而为
+                pass
+            try:
+                await service.delete_agent(candidate)
+            except Exception:  # noqa: BLE001 - 回滚尽力而为
+                pass
+            raise
         return candidate, result
     raise ManageClientError(409, f"agent_code 生成冲突：{initial}")
 
@@ -232,13 +314,22 @@ async def create_agent_app(
         if main_index < 0 or main_index >= len(member_list):
             return _error("main_agent_index 超出 members 范围")
 
+    operator = _operator()
+    if not operator:
+        return _error("无法识别当前用户身份")
     service = _service()
     orch_service = _orchestration_service()
+    client = getattr(service, "client", None) or ManageClient(
+        SdkAdapterSettings.from_env()
+    )
+    skill_service = _skill_service(client)
     created_codes: list[str] = []
     created_views: list[dict[str, Any]] = []
     try:
         for member in member_list:
-            code, view = await _create_member(service, member)
+            code, view = await _create_member(
+                service, skill_service, member, operator=operator
+            )
             created_codes.append(code)
             created_views.append(view)
         if pattern == SINGLE_AGENT:
@@ -263,7 +354,8 @@ async def create_agent_app(
                 "agent": main_code,
                 "max_rounds": max_rounds,
                 "status": 1,
-            }
+            },
+            operator=operator,
         )
         return json.dumps(
             {
@@ -276,8 +368,18 @@ async def create_agent_app(
             },
             ensure_ascii=False,
         )
-    except (ManageClientError, AgentServiceError, OrchestrationError, ValueError) as exc:
+    except (
+        ManageClientError,
+        AgentServiceError,
+        OrchestrationError,
+        SkillServiceError,
+        ValueError,
+    ) as exc:
         for code in reversed(created_codes):
+            try:
+                await skill_service.purge_agent_bindings(code)
+            except Exception:  # noqa: BLE001
+                pass
             try:
                 await service.delete_agent(code)
             except Exception:  # noqa: BLE001 - 回滚尽力而为
@@ -286,6 +388,10 @@ async def create_agent_app(
         return _error(str(detail))
     except Exception as exc:  # noqa: BLE001 - 工具层返回可读错误给模型
         for code in reversed(created_codes):
+            try:
+                await skill_service.purge_agent_bindings(code)
+            except Exception:  # noqa: BLE001
+                pass
             try:
                 await service.delete_agent(code)
             except Exception:  # noqa: BLE001

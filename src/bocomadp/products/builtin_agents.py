@@ -2,43 +2,113 @@
 
 ``_agent-creator``（智能工作台/智能体工厂）在原平台是内置智能体，
 SDK 侧默认没有该配置，导致前端创建会话时被 SDK 判为 unknown_agent。
-这里通过 ``AgentDirectoryPort`` 幂等注册，作为平台配置供给的一部分，
-早于 ``config.snapshot(order=400)`` 执行，确保本次启动即可读到。
+这里通过 ``AgentDirectoryPort`` 幂等注册并在启动期对齐最新内置定义，
+作为平台配置供给的一部分，早于 ``config.snapshot(order=400)`` 执行，
+确保本次启动即可读到。
 """
 
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from ..adapters.bocomagent import get_agent_directory
+from ..config import PlatformSettings
 from ..ids import AGENT_CREATOR_CODE
 
 logger = logging.getLogger("bocomadp.builtin_agents")
 
 AGENT_CODE = AGENT_CREATOR_CODE
-AGENT_CONFIG: dict[str, object] = {
+
+DEFAULT_SKILL_CODES: tuple[str, ...] = (
+    "skill-creator",
+    "knowledge-search-connector",
+)
+
+SYSTEM_PROMPT = (
+    "你是智能体工厂与智能工作台助手，负责把用户的一句话需求落成可用的智能体、"
+    "应用或工作台任务，必须调用平台工具完成任务，不要只在对话中给出建议。\n"
+    "1. 创建应用：调用 create_agent_app 完成创建，不要编造 agent_code。"
+    "单个成员传 pattern_type=SINGLE_AGENT；多成员传 AUTO 或显式指定 "
+    "ROUTING / PIPELINE_SEQUENTIAL / PIPELINE_PARALLEL / PIPELINE_LOOP / "
+    "MSGHUB / DEBATE / TODO_LIST，并给出每个成员的 name、description、"
+    "system_prompt、skills、tools 及 main_agent_index。"
+    "SUPERVISOR 与 GRAPH 依赖启动期预装配，不能通过配置创建。"
+    "可用 platform_list_agents / platform_get_agent / platform_update_agent / "
+    "platform_list_tools_for_agent / platform_set_agent_tools 查询与维护自己的智能体。\n"
+    "2. 创建与安装技能：platform_list_skill_hub / platform_get_skill_hub 查看技能市场，"
+    "platform_install_skill 下载到当前用户私有空间，platform_create_skill 创建私有技能，"
+    "platform_list_skills / platform_get_skill 查看自己的技能内容，"
+    "platform_bind_skill 绑定到自己的智能体；私有技能仅保存在当前用户自己的技能空间，"
+    "不会写入公共技能库，本平台不提供发布到市场的入口。"
+    "需要从零编写技能规范时参考 skill-creator 技能。\n"
+    "3. 文档处理与数据分析：使用 workspace 的 Bash / Read / Write / Edit 等工具读写"
+    "会话工作区文件，生成或分析脚本自行编写运行；用户上传的附件位于 inputs 目录，"
+    "交付文件必须写入 outputs 目录（docx 用 python-docx，xlsx 用 openpyxl，"
+    "pptx 用 python-pptx，图表用 matplotlib，PDF 用 reportlab）。\n"
+    "4. 知识检索与深度研究：平台知识与 FAQ 检索调用 platform_knowledge_search，"
+    "联网检索调用 platform_online_search。深度研究先拆解问题、多来源检索取证并"
+    "记录来源，再在 workspace 的 outputs 目录产出带引用的报告（Markdown 或 docx）；"
+    "检索不可用时说明资料缺口，不要编造来源。\n"
+    "工具返回的 agent_code 等标识是平台生成结果，不要自行编造。"
+)
+
+AGENT_CONFIG: dict[str, Any] = {
     "agent_name": "智能体工厂",
     "agent_type": "NORMAL",
-    "description": "系统内置智能体工厂，负责帮助用户创建和管理智能体",
-    "system_prompt": (
-        "你是智能体工厂助手，负责把用户的一句话需求落成可用的智能体或编排应用。"
-        "必须调用 create_agent_app 工具完成创建，不要只在对话中给出配置建议。"
-        "单个成员时传 pattern_type=SINGLE_AGENT；多个协作成员时传给 "
-        "pattern_type 留 AUTO 或显式指定 ROUTING / PIPELINE_SEQUENTIAL / "
-        "PIPELINE_PARALLEL / PIPELINE_LOOP / MSGHUB / DEBATE / TODO_LIST，"
-        "并给出每个成员的 name、description、system_prompt 及 main_agent_index。"
-        "SUPERVISOR 与 GRAPH 依赖启动期预装配，不能通过配置创建。"
-        "工具返回的 agent_code 与 intent_type 是平台生成结果，不要自行编造。"
-    ),
+    "description": "系统内置智能体工厂，负责帮助用户创建和管理智能体、技能与工作台任务",
+    "system_prompt": SYSTEM_PROMPT,
     "status": 1,
     "is_default": 0,
 }
 
 
+def _workspace_config() -> dict[str, Any] | None:
+    return PlatformSettings.from_env().workspace_config(enabled=True)
+
+
+def _desired_payload() -> dict[str, Any]:
+    payload = dict(AGENT_CONFIG)
+    payload["skills"] = list(DEFAULT_SKILL_CODES)
+    payload["config"] = {"workspace": _workspace_config()}
+    return payload
+
+
+def _profile_skill_codes(profile: dict[str, Any]) -> list[str]:
+    codes: list[str] = []
+    for item in profile.get("skills") or []:
+        code = item.get("skill_code") if isinstance(item, dict) else item
+        if code:
+            codes.append(str(code))
+    return codes
+
+
+def _is_aligned(profile: dict[str, Any], desired: dict[str, Any]) -> bool:
+    agent = profile.get("agent") or {}
+    if not isinstance(agent, dict):
+        return False
+    for key in ("agent_name", "agent_type", "description", "system_prompt", "status", "is_default"):
+        if agent.get(key) != desired.get(key):
+            return False
+    if _profile_skill_codes(profile) != desired["skills"]:
+        return False
+    config = profile.get("config") or {}
+    workspace = config.get("workspace") if isinstance(config, dict) else None
+    if not isinstance(workspace, dict):
+        return False
+    return all(workspace.get(key) == value for key, value in desired["config"]["workspace"].items())
+
+
 async def ensure_builtin_agents() -> None:
-    """幂等注册内置智能体；已存在时不覆盖用户的修改。"""
+    """幂等注册并对齐内置智能体；只处理平台受管内置智能体。"""
     directory = get_agent_directory()
-    if await directory.get_profile(AGENT_CODE) is not None:
+    desired = _desired_payload()
+    profile = await directory.get_profile(AGENT_CODE)
+    if profile is None:
+        await directory.save_profile(AGENT_CODE, desired, operator="bocomadp")
+        logger.info("已注册内置智能体 %s", AGENT_CODE)
         return
-    await directory.save_profile(AGENT_CODE, dict(AGENT_CONFIG), operator="bocomadp")
-    logger.info("已注册内置智能体 %s", AGENT_CODE)
+    if _is_aligned(profile, desired):
+        return
+    await directory.save_profile(AGENT_CODE, desired, operator="bocomadp")
+    logger.info("已对齐内置智能体 %s 的内置定义", AGENT_CODE)

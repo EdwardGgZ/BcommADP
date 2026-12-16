@@ -65,6 +65,7 @@ class MonitorService:
         start: date,
         end: date,
         agent_code: str | None,
+        allowed_agents: set[str] | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
         result = await self.client.list_sdk_sessions(limit=1000)
         sessions = [dict(item) for item in result if isinstance(item, dict)]
@@ -74,6 +75,11 @@ class MonitorService:
             if not start <= day <= end:
                 continue
             if agent_code is not None and session.get("agentCode") != agent_code:
+                continue
+            if (
+                allowed_agents is not None
+                and str(session.get("agentCode") or "") not in allowed_agents
+            ):
                 continue
             selected.append(session)
 
@@ -85,6 +91,19 @@ class MonitorService:
             ]
         return selected, messages
 
+    async def _visible_agents(
+        self, owner: str | None
+    ) -> tuple[list[dict[str, Any]], set[str] | None]:
+        result = await self.agents.list_agents(limit=1000, owner=owner)
+        agents = [dict(item) for item in result.get("items", [])]
+        if owner is None:
+            return agents, None
+        return agents, {
+            str(item.get("agent_code") or "")
+            for item in agents
+            if str(item.get("agent_code") or "")
+        }
+
     async def overview(
         self,
         *,
@@ -93,15 +112,18 @@ class MonitorService:
         agent_code: str | None = None,
         days: int = 30,
         now: datetime | None = None,
+        owner: str | None = None,
     ) -> dict[str, Any]:
         current = now or datetime.now()
         first, last = self._range(
             start=start, end=end, days=days, now=current
         )
-        result = await self.agents.list_agents(limit=1000)
-        agents = [dict(item) for item in result.get("items", [])]
+        agents, allowed_agents = await self._visible_agents(owner)
         sessions, _ = await self._collect(
-            start=first, end=last, agent_code=agent_code
+            start=first,
+            end=last,
+            agent_code=agent_code,
+            allowed_agents=allowed_agents,
         )
         return {
             "total_agents": len(agents),
@@ -126,13 +148,18 @@ class MonitorService:
         agent_code: str | None = None,
         days: int = 30,
         now: datetime | None = None,
+        owner: str | None = None,
     ) -> dict[str, Any]:
         current = now or datetime.now()
         first, last = self._range(
             start=start, end=end, days=days, now=current
         )
+        _, allowed_agents = await self._visible_agents(owner)
         sessions, messages = await self._collect(
-            start=first, end=last, agent_code=agent_code
+            start=first,
+            end=last,
+            agent_code=agent_code,
+            allowed_agents=allowed_agents,
         )
         by_day: dict[str, dict[str, Any]] = defaultdict(
             lambda: {

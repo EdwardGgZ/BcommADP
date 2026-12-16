@@ -15,9 +15,10 @@ from ..products.credentials import (
     resolve_agent_scene_code,
     unbind_scene,
 )
-from ..products.identity import current_user
+from ..products.identity import DEFAULT_USER, current_user, is_reviewer
 from ..products.market import attach_publish_state, delete_agent_with_review
 from ..products.orchestration import OrchestrationError, OrchestrationService
+from ..products.ownership import OwnershipError, require_agent_owner
 from ..scenarios import (
     NamingError,
     UNSCOPED_SCENE,
@@ -26,7 +27,13 @@ from ..scenarios import (
 )
 from ..sdk.manage_client import ManageClient, ManageClientError
 from ..services.agent_service import AgentService, AgentServiceError
-from ..services.skill_service import SkillService
+from ..services.skill_service import (
+    SkillConflictError,
+    SkillForbiddenError,
+    SkillNotFoundError,
+    SkillService,
+    SkillServiceError,
+)
 from ..services.tool_service import ToolService
 from ..storage import new_repository
 from ..versions import AgentVersionService, AgentVersionServiceError
@@ -89,6 +96,37 @@ def _operator(request: Request) -> str | None:
     return current_user(request, fallback="") or None
 
 
+async def _require_owner(
+    agent_code: str, request: Request, *, allow_reviewer: bool = True
+) -> tuple[str, dict[str, Any]]:
+    """校验当前用户对智能体的 owner 权限，返回 ``(operator, agent)``。"""
+    code = _agent_code(agent_code)
+    operator = current_user(request)
+    try:
+        agent = await require_agent_owner(
+            _service(), code, operator, allow_reviewer=allow_reviewer
+        )
+    except OwnershipError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except (ManageClientError, AgentServiceError) as exc:
+        raise _as_http_error(exc) from exc
+    return operator, agent
+
+
+def _skill_http_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, SkillNotFoundError):
+        return HTTPException(status_code=404, detail=str(exc))
+    if isinstance(exc, SkillConflictError):
+        return HTTPException(status_code=409, detail=str(exc))
+    if isinstance(exc, SkillForbiddenError):
+        return HTTPException(status_code=403, detail=str(exc))
+    if isinstance(exc, SkillServiceError):
+        return HTTPException(status_code=400, detail=str(exc))
+    if isinstance(exc, ManageClientError):
+        return _as_http_error(exc)
+    raise exc
+
+
 def _sdk_payload(payload: dict[str, Any], scene_code: str) -> dict[str, Any]:
     """把统一场景码写入 SDK 载荷；无场景时清空，避免落到全局 ELLM 场景。"""
     body = dict(payload)
@@ -106,13 +144,19 @@ async def _copy_scene_code(body: dict[str, Any], source_code: str) -> str:
 
 @router.get("")
 async def list_agents(
+    request: Request,
     limit: int = 100,
     offset: int = 0,
     keyword: str | None = None,
 ) -> dict[str, Any]:
+    operator = current_user(request)
+    owner = None if await is_reviewer(operator) else operator
     try:
         result = await _service().list_agents(
-            limit=limit, offset=offset, keyword=keyword
+            limit=limit,
+            offset=offset,
+            keyword=keyword,
+            owner=owner,
         )
     except (ManageClientError, AgentServiceError) as exc:
         raise _as_http_error(exc) from exc
@@ -146,18 +190,16 @@ async def check_agent_code(agent_code: str) -> dict[str, Any]:
 
 
 @router.get("/{agent_code}")
-async def get_agent(agent_code: str) -> dict[str, Any]:
-    try:
-        result = await _service().get_agent(agent_code)
-    except (ManageClientError, AgentServiceError) as exc:
-        raise _as_http_error(exc) from exc
+async def get_agent(agent_code: str, request: Request) -> dict[str, Any]:
+    _, result = await _require_owner(agent_code, request)
     await attach_publish_state([result])
     return result
 
 
 @router.get("/{agent_code}/profile")
-async def get_agent_profile(agent_code: str) -> dict[str, Any]:
+async def get_agent_profile(agent_code: str, request: Request) -> dict[str, Any]:
     """读取 SDK profile：基础配置 + 四块配置 + 技能/工具绑定。"""
+    await _require_owner(agent_code, request)
     try:
         return await _service().get_profile(agent_code)
     except (ManageClientError, AgentServiceError) as exc:
@@ -166,9 +208,10 @@ async def get_agent_profile(agent_code: str) -> dict[str, Any]:
 
 @router.put("/{agent_code}/profile")
 async def update_agent_profile(
-    agent_code: str, payload: dict[str, Any]
+    agent_code: str, payload: dict[str, Any], request: Request
 ) -> dict[str, Any]:
     """按 SDK profile 语义写配置块、技能或工具绑定。"""
+    await _require_owner(agent_code, request)
     try:
         return await _service().update_profile(agent_code, payload)
     except (ManageClientError, AgentServiceError) as exc:
@@ -176,46 +219,65 @@ async def update_agent_profile(
 
 
 @router.get("/{agent_code}/skills")
-async def list_agent_skills(agent_code: str) -> dict[str, Any]:
+async def list_agent_skills(agent_code: str, request: Request) -> dict[str, Any]:
+    operator, _ = await _require_owner(agent_code, request)
     profile = await _service().get_profile(agent_code)
-    items = profile["skills"]
+    private_items = await _skill_service().list_bound_private(
+        operator, agent_code
+    )
+    items = [*profile["skills"], *private_items]
     return {"items": items, "total": len(items)}
 
 
 @router.post("/{agent_code}/skills", status_code=201)
-async def bind_agent_skill(agent_code: str, payload: dict[str, Any]) -> dict[str, Any]:
+async def bind_agent_skill(
+    agent_code: str, payload: dict[str, Any], request: Request
+) -> dict[str, Any]:
     skill_code = str(payload.get("skill_code") or "").strip()
     if not skill_code:
         raise HTTPException(status_code=400, detail="skill_code is required")
+    await _require_owner(agent_code, request, allow_reviewer=False)
     try:
-        await _skill_service().bind(
-            agent_code, skill_code, payload.get("skill_name")
+        await _skill_service().bind_for_user(
+            agent_code,
+            skill_code,
+            user_id=current_user(request),
+            skill_name=payload.get("skill_name"),
         )
-    except ManageClientError as exc:
-        raise _as_http_error(exc) from exc
+    except (ManageClientError, SkillServiceError) as exc:
+        raise _skill_http_error(exc) from exc
     return {"agent_code": _agent_code(agent_code), "skill_code": skill_code}
 
 
 @router.delete("/{agent_code}/skills/{skill_code}", status_code=204)
-async def unbind_agent_skill(agent_code: str, skill_code: str) -> None:
+async def unbind_agent_skill(
+    agent_code: str, skill_code: str, request: Request
+) -> None:
+    await _require_owner(agent_code, request, allow_reviewer=False)
     try:
-        await _skill_service().unbind(agent_code, skill_code)
-    except ManageClientError as exc:
-        raise _as_http_error(exc) from exc
+        await _skill_service().unbind_for_user(
+            agent_code, skill_code, user_id=current_user(request)
+        )
+    except (ManageClientError, SkillServiceError) as exc:
+        raise _skill_http_error(exc) from exc
 
 
 @router.get("/{agent_code}/tools")
-async def list_agent_tools(agent_code: str) -> dict[str, Any]:
+async def list_agent_tools(agent_code: str, request: Request) -> dict[str, Any]:
+    await _require_owner(agent_code, request)
     profile = await _service().get_profile(agent_code)
     items = profile["tools"]
     return {"items": items, "total": len(items)}
 
 
 @router.post("/{agent_code}/tools", status_code=201)
-async def bind_agent_tool(agent_code: str, payload: dict[str, Any]) -> dict[str, Any]:
+async def bind_agent_tool(
+    agent_code: str, payload: dict[str, Any], request: Request
+) -> dict[str, Any]:
     tool_code = str(payload.get("tool_code") or "").strip()
     if not tool_code:
         raise HTTPException(status_code=400, detail="tool_code is required")
+    await _require_owner(agent_code, request)
     try:
         await _tool_service().bind(agent_code, tool_code, tool_filter=payload.get("tool_filter"))
     except ManageClientError as exc:
@@ -224,7 +286,10 @@ async def bind_agent_tool(agent_code: str, payload: dict[str, Any]) -> dict[str,
 
 
 @router.delete("/{agent_code}/tools/{tool_code}", status_code=204)
-async def unbind_agent_tool(agent_code: str, tool_code: str) -> None:
+async def unbind_agent_tool(
+    agent_code: str, tool_code: str, request: Request
+) -> None:
+    await _require_owner(agent_code, request)
     try:
         await _tool_service().unbind(agent_code, tool_code)
     except ManageClientError as exc:
@@ -232,19 +297,24 @@ async def unbind_agent_tool(agent_code: str, tool_code: str) -> None:
 
 
 @router.get("/{agent_code}/scene")
-async def get_agent_scene(agent_code: str) -> dict[str, str]:
+async def get_agent_scene(agent_code: str, request: Request) -> dict[str, str]:
     """返回智能体归属场景码；未绑定 ELLM 凭证时归公开作用域。"""
-    agent_code = _agent_code(agent_code)
+    code = _agent_code(agent_code)
+    await _require_owner(code, request)
     return {
-        "agent_code": agent_code,
-        "scene_code": await resolve_agent_scene_code(agent_code),
+        "agent_code": code,
+        "scene_code": await resolve_agent_scene_code(code),
     }
 
 
-async def _after_create(agent_code: str, scene_code: str) -> None:
+async def _after_create(
+    agent_code: str, scene_code: str, operator: str | None
+) -> None:
     """创建/复制成功后的平台侧收尾：场景凭证绑定与首版本记录。"""
     if scene_code != UNSCOPED_SCENE:
-        await bind_scene(agent_code, scene_code)
+        await bind_scene(
+            agent_code, scene_code, user_id=operator or DEFAULT_USER
+        )
     try:
         await _version_service().record_sdk_state(
             agent_code, scene_code=scene_code
@@ -286,7 +356,7 @@ async def create_agent_with_generated_code(
             raise _as_http_error(exc) from exc
         except AgentServiceError as exc:
             raise _as_http_error(exc) from exc
-        await _after_create(agent_code, scene_code)
+        await _after_create(agent_code, scene_code, operator)
         return result
     raise HTTPException(status_code=409, detail="agent_code 生成冲突，请重试")
 
@@ -320,15 +390,16 @@ async def _create_agent(
         raise _as_http_error(exc) from exc
     except AgentServiceError as exc:
         raise _as_http_error(exc) from exc
-    await _after_create(agent_code, scene_code)
+    await _after_create(agent_code, scene_code, operator)
     return result
 
 
 @router.put("/{agent_code}")
 async def update_agent(
-    agent_code: str, payload: dict[str, Any]
+    agent_code: str, payload: dict[str, Any], request: Request
 ) -> dict[str, Any]:
     agent_code = _agent_code(agent_code)
+    operator, _ = await _require_owner(agent_code, request)
     body = dict(payload)
     scene_code = _scene_code(body) if "scene_code" in body else None
     if scene_code is not None:
@@ -339,7 +410,7 @@ async def update_agent(
             if scene_code == UNSCOPED_SCENE:
                 await unbind_scene(agent_code)
             else:
-                await bind_scene(agent_code, scene_code)
+                await bind_scene(agent_code, scene_code, user_id=operator)
             await _version_service().record_sdk_state(
                 agent_code, scene_code=scene_code
             )
@@ -349,9 +420,11 @@ async def update_agent(
 
 
 @router.post("/{agent_code}/version/record")
-async def record_agent_version(agent_code: str) -> dict[str, Any]:
+async def record_agent_version(agent_code: str, request: Request) -> dict[str, Any]:
     """配置更新后按归属场景码记录版本；未绑定 ELLM 凭证则归公开作用域。"""
-    agent_code = _agent_code(agent_code)
+    code = _agent_code(agent_code)
+    await _require_owner(code, request)
+    agent_code = code
     scene_code = await resolve_agent_scene_code(agent_code)
     try:
         version = await _version_service().record_sdk_state(
@@ -378,6 +451,7 @@ async def copy_agent_with_generated_code(
     payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """复制为新智能体；未显式指定 agent_code 时由平台按名称与目标场景生成。"""
+    await _require_owner(source_agent_code, request)
     operator = _operator(request)
     body = payload or {}
     scene_code = await _copy_scene_code(body, source_agent_code)
@@ -428,7 +502,7 @@ async def _copy_agent(
         raise _as_http_error(exc) from exc
     except AgentServiceError as exc:
         raise _as_http_error(exc) from exc
-    await _after_create(new_agent_code, scene_code)
+    await _after_create(new_agent_code, scene_code, operator)
     return result
 
 
@@ -445,6 +519,7 @@ async def copy_agent(
     未携带 scene_code 时副本归无归属作用域，任意场景均可绑定其版本。
     """
     body = payload or {}
+    await _require_owner(source_agent_code, request)
     scene_code = await _copy_scene_code(body, source_agent_code)
     new_code = _agent_code(new_agent_code)
     overrides = _sdk_payload(body, scene_code)

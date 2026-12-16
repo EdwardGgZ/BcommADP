@@ -57,6 +57,9 @@ class BocomAgentConfigPolicy:
 
         try:
             if block == "workspace":
+                from .workspace_k8s import install_k8s_workspace_support
+
+                install_k8s_workspace_support()
                 parsed = parse_workspace_spec(raw)
             else:
                 parsers = {

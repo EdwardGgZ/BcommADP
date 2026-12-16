@@ -11,13 +11,22 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
 from ..config import PlatformSettings, SdkAdapterSettings
 from ..scenarios import UNSCOPED_SCENE
 from ..sdk.manage_client import ManageClient, ManageClientError
+from ..services.agent_service import AgentService, AgentServiceError
 from ..storage import new_repository
 from ..versions import AgentVersionService, AgentVersionServiceError
+from .identity import current_user
+from .ownership import (
+    OwnershipError,
+    owner_filters,
+    require_agent_owner,
+    require_record,
+    request_scope,
+)
 from .store import get_product_repository, new_id, now_iso
 
 router = APIRouter(prefix="/api", tags=["platform-credentials"])
@@ -58,30 +67,44 @@ async def resolve_agent_scene_code(agent_code: str) -> str:
     return UNSCOPED_SCENE
 
 
-async def ensure_scene_credential(scene_code: str, *, user_id: str = "admin") -> str:
-    """按场景码复用已有 ELLM 凭证，没有则创建，返回凭证 id。
+async def _insert_credential(data: dict[str, Any], *, user_id: str) -> dict[str, Any]:
+    record = {
+        "id": new_id(),
+        "user_id": user_id,
+        "data": dict(data),
+        "created_at": now_iso(),
+        "updated_at": now_iso(),
+    }
+    await get_product_repository().insert(DOMAIN, record)
+    return record
 
-    同一场景码的多个 agent 共用一份凭证，避免凭证随智能体数量膨胀。
+
+async def ensure_scene_credential(scene_code: str, *, user_id: str = "admin") -> str:
+    """按（用户 + 场景码）复用已有 ELLM 凭证，没有则创建，返回凭证 id。
+
+    同一用户同一场景码的多个 agent 共用一份凭证，避免凭证随智能体数量
+    膨胀；不同用户的凭证彼此隔离，不跨 owner 复用。
     """
     repository = get_product_repository()
-    for record in await repository.list(DOMAIN):
+    for record in await repository.list(DOMAIN, filters={"user_id": user_id}):
         data = record.get("data") or {}
         if (
             data.get("type") == ELLM_CREDENTIAL_TYPE
             and str(data.get("scene_code") or "").strip() == scene_code
         ):
             return str(record["id"])
-    created = await create_credential({
-        "data": {
+    created = await _insert_credential(
+        {
             "type": ELLM_CREDENTIAL_TYPE,
             "scene_code": scene_code,
             "api_key": "EMPTY",
             "api_key_url": _env("ELLM_API_KEY_URL"),
             "base_url": _env("ELLM_BASE_URL"),
             "user_id": user_id,
-        }
-    })
-    return str(created["credential_id"])
+        },
+        user_id=user_id,
+    )
+    return str(created["id"])
 
 
 async def bind_scene(agent_code: str, scene_code: str, *, user_id: str = "admin") -> None:
@@ -137,14 +160,56 @@ def _view(record: dict[str, Any], *, owner: bool = True) -> dict[str, Any]:
     }
 
 
+def _ownership_http_error(exc: OwnershipError) -> HTTPException:
+    return HTTPException(status_code=exc.status_code, detail=str(exc))
+
+
+async def _require_credential(
+    credential_id: str, request: Request
+) -> tuple[str, dict[str, Any]]:
+    operator = current_user(request)
+    try:
+        record = await require_record(
+            get_product_repository(),
+            DOMAIN,
+            credential_id,
+            operator,
+            resource="凭证",
+            code=credential_id,
+        )
+    except OwnershipError as exc:
+        raise _ownership_http_error(exc) from exc
+    return operator, record
+
+
+async def _require_agent_access(
+    agent_code: str, request: Request
+) -> tuple[str, dict[str, Any]]:
+    operator = current_user(request)
+    service = AgentService(ManageClient(SdkAdapterSettings.from_env()))
+    try:
+        agent = await require_agent_owner(service, agent_code, operator)
+    except OwnershipError as exc:
+        raise _ownership_http_error(exc) from exc
+    except ManageClientError as exc:
+        status = 404 if exc.status_code == 404 else 502
+        raise HTTPException(status_code=status, detail=exc.detail) from exc
+    except AgentServiceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return operator, agent
+
+
 @router.get("/credential/schemas")
 async def list_credential_schemas() -> dict[str, Any]:
     return {"schemas": CREDENTIAL_SCHEMAS}
 
 
 @router.get("/credential/")
-async def list_credentials() -> dict[str, Any]:
-    records = await get_product_repository().list(DOMAIN)
+async def list_credentials(request: Request) -> dict[str, Any]:
+    operator, all_access = await request_scope(request)
+    records = await get_product_repository().list(
+        DOMAIN, filters=owner_filters(None if all_access else operator)
+    )
     return {
         "items": [_view(r) for r in records],
         "total": len(records),
@@ -152,26 +217,20 @@ async def list_credentials() -> dict[str, Any]:
 
 
 @router.post("/credential/", status_code=201)
-async def create_credential(payload: dict[str, Any]) -> dict[str, Any]:
+async def create_credential(payload: dict[str, Any], request: Request) -> dict[str, Any]:
     data = payload.get("data") or payload
     if not isinstance(data, dict) or not data.get("type"):
         raise HTTPException(status_code=400, detail="missing credential type")
-    record = {
-        "id": new_id(),
-        "user_id": str(data.get("user_id") or "admin"),
-        "data": data,
-        "created_at": now_iso(),
-        "updated_at": now_iso(),
-    }
-    await get_product_repository().insert(DOMAIN, record)
+    operator = current_user(request)
+    record = await _insert_credential(data, user_id=operator)
     return {"credential_id": record["id"]}
 
 
 @router.patch("/credential/{credential_id}")
-async def update_credential(credential_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-    record = await get_product_repository().get(DOMAIN, credential_id)
-    if record is None:
-        raise HTTPException(status_code=404, detail="credential not found")
+async def update_credential(
+    credential_id: str, payload: dict[str, Any], request: Request
+) -> dict[str, Any]:
+    _, record = await _require_credential(credential_id, request)
     data = payload.get("data") or payload
     updated = await get_product_repository().update(
         DOMAIN, credential_id, {"data": data}
@@ -180,7 +239,8 @@ async def update_credential(credential_id: str, payload: dict[str, Any]) -> dict
 
 
 @router.delete("/credential/{credential_id}", status_code=204)
-async def delete_credential(credential_id: str) -> None:
+async def delete_credential(credential_id: str, request: Request) -> None:
+    await _require_credential(credential_id, request)
     if not await get_product_repository().delete(DOMAIN, credential_id):
         raise HTTPException(status_code=404, detail="credential not found")
 
@@ -188,9 +248,12 @@ async def delete_credential(credential_id: str) -> None:
 # ── 模型凭证与绑定端点 ────────────────────────────────────────
 
 @router.get("/ellm-models")
-async def list_ellm_models() -> dict[str, Any]:
-    """返回可用 ELLM 模型（从凭证配置推导）。"""
-    records = await get_product_repository().list(DOMAIN)
+async def list_ellm_models(request: Request) -> dict[str, Any]:
+    """返回当前用户可见的 ELLM 模型（从凭证配置推导）。"""
+    operator, all_access = await request_scope(request)
+    records = await get_product_repository().list(
+        DOMAIN, filters=owner_filters(None if all_access else operator)
+    )
     models = []
     for record in records:
         data = record.get("data") or {}
@@ -205,8 +268,9 @@ async def list_ellm_models() -> dict[str, Any]:
 
 
 @router.get("/agent-credential/{agent_code}")
-async def get_agent_credential(agent_code: str) -> dict[str, Any]:
+async def get_agent_credential(agent_code: str, request: Request) -> dict[str, Any]:
     """查询 agent 绑定的凭证；绑定关系独立存储，凭证本体可复用。"""
+    await _require_agent_access(agent_code, request)
     bindings = await get_product_repository().list(
         BINDING, filters={"agent_code": agent_code}
     )
@@ -243,42 +307,45 @@ async def _bind(agent_code: str, credential_id: str, user_id: str) -> None:
 
 
 @router.post("/agent-credential")
-async def bind_agent_credential(payload: dict[str, Any]) -> dict[str, Any]:
+async def bind_agent_credential(
+    payload: dict[str, Any], request: Request
+) -> dict[str, Any]:
     agent_code = str(payload.get("agent_code") or "")
     credential_id = str(payload.get("credential_id") or "")
     if not agent_code or not credential_id:
         raise HTTPException(status_code=400, detail="missing agent_code or credential_id")
-    if await get_product_repository().get(DOMAIN, credential_id) is None:
-        raise HTTPException(status_code=404, detail="credential not found")
-    await _bind(agent_code, credential_id, str(payload.get("user_id") or "admin"))
+    operator, _ = await _require_agent_access(agent_code, request)
+    await _require_credential(credential_id, request)
+    await _bind(agent_code, credential_id, operator)
     await record_first_version(agent_code)
     return {"success": True, "credential_id": credential_id, "agent_code": agent_code}
 
 
 @router.put("/agent-credential/{agent_code}")
 async def replace_agent_credential(
-    agent_code: str, payload: dict[str, Any]
+    agent_code: str, payload: dict[str, Any], request: Request
 ) -> dict[str, Any]:
     """全量替换 agent 的凭证绑定。"""
     credential_id = str(payload.get("credential_id") or "")
-    if credential_id and await get_product_repository().get(DOMAIN, credential_id) is None:
-        raise HTTPException(status_code=404, detail="credential not found")
+    operator, _ = await _require_agent_access(agent_code, request)
+    if credential_id:
+        await _require_credential(credential_id, request)
     for binding in await get_product_repository().list(
         BINDING, filters={"agent_code": agent_code}
     ):
         if binding["credential_id"] != credential_id:
             await get_product_repository().delete(BINDING, binding["id"])
     if credential_id:
-        await _bind(agent_code, credential_id, str(payload.get("user_id") or "admin"))
+        await _bind(agent_code, credential_id, operator)
         await record_first_version(agent_code)
     return {"success": True, "agent_code": agent_code, "credential_id": credential_id}
 
 
 @router.get("/model/credential")
-async def get_model_credential(credential_id: str) -> dict[str, Any]:
-    record = await get_product_repository().get(DOMAIN, credential_id)
-    if record is None:
-        return {}
+async def get_model_credential(
+    credential_id: str, request: Request
+) -> dict[str, Any]:
+    _, record = await _require_credential(credential_id, request)
     data = record.get("data") or {}
     return {
         "credential_id": record["id"],
@@ -292,9 +359,9 @@ async def get_model_credential(credential_id: str) -> dict[str, Any]:
 
 @router.patch("/model/credential/{credential_id}")
 async def patch_model_credential(
-    credential_id: str, payload: dict[str, Any]
+    credential_id: str, payload: dict[str, Any], request: Request
 ) -> dict[str, Any]:
-    result = await update_credential(credential_id, payload)
+    result = await update_credential(credential_id, payload, request)
     for binding in await get_product_repository().list(
         BINDING, filters={"credential_id": credential_id}
     ):

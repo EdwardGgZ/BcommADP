@@ -16,6 +16,13 @@ version: 1
 # 件运行期抛异常的处理责任在件自己
 
 middlewares:
+  - use: private_skills
+    order: 5
+    scope: all
+    params:
+      # 注入提示词的最大字符数（超出截断并提示）
+      max_chars: 24000
+
   - use: tool_permission
     order: 10
     scope: all

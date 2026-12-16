@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import unquote
 
 from fastapi import APIRouter, HTTPException, Request
 
@@ -24,15 +25,20 @@ DEFAULT_USER = "admin"
 
 
 def current_user(request: Request | None = None, fallback: str = DEFAULT_USER) -> str:
-    """当前操作人：优先取 X-User-ID 请求头，缺省落到调用方给定默认值。"""
+    """当前操作人：优先取 X-User-ID 请求头，缺省落到调用方给定默认值。
+
+    前端用 ``encodeURIComponent`` 编码身份头（中文姓名等会变成百分号串），
+    读取时统一还原，避免同一用户在“编码/解码”两种形态下被当成两个人。
+    """
     if request is not None:
         raw = (
             request.headers.get("X-User-ID")
             or request.headers.get("userCode")
             or ""
-        ).strip()
-        if raw:
-            return raw
+        )
+        user_code = unquote(raw).strip()
+        if user_code:
+            return user_code
     return fallback
 
 

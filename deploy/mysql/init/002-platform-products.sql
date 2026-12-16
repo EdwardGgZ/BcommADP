@@ -121,3 +121,30 @@ CREATE TABLE IF NOT EXISTS platform_agent_credentials (
     PRIMARY KEY (id),
     UNIQUE KEY uq_pac_agent_cred (agent_code, credential_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Agent 与私有技能绑定关系（私有技能存 platform_skills，按 user_id 隔离）
+CREATE TABLE IF NOT EXISTS platform_agent_skills (
+    id          VARCHAR(255) NOT NULL,
+    user_id     VARCHAR(255) NOT NULL,
+    agent_code  VARCHAR(255) NOT NULL,
+    skill_code  VARCHAR(255) NOT NULL,
+    created_at  DATETIME(6)  NOT NULL,
+    updated_at  DATETIME(6)  NOT NULL,
+    payload     JSON         NOT NULL,
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_pas_agent_skill (agent_code, skill_code),
+    KEY ix_pas_user (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 编排归属关系（SDK intent_node 无 created_by 列，平台按 intent_type 记录 owner）
+CREATE TABLE IF NOT EXISTS platform_orchestration_owners (
+    id            VARCHAR(255) NOT NULL,
+    user_id       VARCHAR(255) NOT NULL,
+    intent_type   VARCHAR(200) NOT NULL,
+    created_at    DATETIME(6)  NOT NULL,
+    updated_at    DATETIME(6)  NOT NULL,
+    payload       JSON         NOT NULL,
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_poo_intent (intent_type),
+    KEY ix_poo_user (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

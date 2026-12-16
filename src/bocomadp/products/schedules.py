@@ -14,9 +14,19 @@ from typing import Any
 import httpx
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
 from ..config import SdkAdapterSettings
+from ..sdk.manage_client import ManageClient, ManageClientError
+from ..services.agent_service import AgentService, AgentServiceError
+from .identity import current_user
+from .ownership import (
+    OwnershipError,
+    owner_filters,
+    require_agent_owner,
+    require_record,
+    visible_owner,
+)
 from .store import get_product_repository, new_id, now_iso
 
 router = APIRouter(prefix="/api/schedule", tags=["platform-schedules"])
@@ -125,20 +135,61 @@ async def start_scheduler() -> None:
         logger.info("Scheduler started with %d jobs", len(_scheduler.get_jobs()))
 
 
+def _ownership_http_error(exc: OwnershipError) -> HTTPException:
+    return HTTPException(status_code=exc.status_code, detail=str(exc))
+
+
+async def _require_schedule(
+    schedule_id: str, request: Request
+) -> tuple[str, dict[str, Any]]:
+    operator = current_user(request)
+    try:
+        record = await require_record(
+            get_product_repository(),
+            DOMAIN,
+            schedule_id,
+            operator,
+            resource="定时任务",
+            code=schedule_id,
+        )
+    except OwnershipError as exc:
+        raise _ownership_http_error(exc) from exc
+    return operator, record
+
+
+async def _require_schedule_agent(agent_code: str, operator: str) -> None:
+    if not agent_code:
+        return
+    service = AgentService(ManageClient(SdkAdapterSettings.from_env()))
+    try:
+        await require_agent_owner(service, agent_code, operator)
+    except OwnershipError as exc:
+        raise _ownership_http_error(exc) from exc
+    except ManageClientError as exc:
+        status = 404 if exc.status_code == 404 else 502
+        raise HTTPException(status_code=status, detail=exc.detail) from exc
+    except AgentServiceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.get("/")
-async def list_schedules() -> dict[str, Any]:
-    items = await get_product_repository().list(DOMAIN)
+async def list_schedules(request: Request) -> dict[str, Any]:
+    owner = await visible_owner(current_user(request))
+    items = await get_product_repository().list(DOMAIN, filters=owner_filters(owner))
     return {"items": items, "total": len(items)}
 
 
 @router.post("/", status_code=201)
-async def create_schedule(payload: dict[str, Any]) -> dict[str, Any]:
+async def create_schedule(payload: dict[str, Any], request: Request) -> dict[str, Any]:
     if not payload.get("name") or not payload.get("cron_expression"):
         raise HTTPException(status_code=400, detail="missing name or cron_expression")
+    operator = current_user(request)
+    agent_code = str(payload.get("agent_code") or "")
+    await _require_schedule_agent(agent_code, operator)
     record = {
         "id": new_id(),
-        "user_id": str(payload.get("user_id") or "admin"),
-        "agent_code": str(payload.get("agent_code") or ""),
+        "user_id": operator,
+        "agent_code": agent_code,
         "data": {
             "name": payload["name"],
             "description": payload.get("description", ""),
@@ -160,18 +211,16 @@ async def create_schedule(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 @router.get("/{schedule_id}")
-async def get_schedule(schedule_id: str) -> dict[str, Any]:
-    record = await get_product_repository().get(DOMAIN, schedule_id)
-    if record is None:
-        raise HTTPException(status_code=404, detail="schedule not found")
+async def get_schedule(schedule_id: str, request: Request) -> dict[str, Any]:
+    _, record = await _require_schedule(schedule_id, request)
     return record
 
 
 @router.patch("/{schedule_id}")
-async def update_schedule(schedule_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-    record = await get_product_repository().get(DOMAIN, schedule_id)
-    if record is None:
-        raise HTTPException(status_code=404, detail="schedule not found")
+async def update_schedule(
+    schedule_id: str, payload: dict[str, Any], request: Request
+) -> dict[str, Any]:
+    _, record = await _require_schedule(schedule_id, request)
     data = dict(record.get("data") or {})
     for key in (
         "name", "description", "enabled", "cron_expression",
@@ -188,16 +237,15 @@ async def update_schedule(schedule_id: str, payload: dict[str, Any]) -> dict[str
 
 
 @router.delete("/{schedule_id}", status_code=204)
-async def delete_schedule(schedule_id: str) -> None:
+async def delete_schedule(schedule_id: str, request: Request) -> None:
+    await _require_schedule(schedule_id, request)
     if not await get_product_repository().delete(DOMAIN, schedule_id):
         raise HTTPException(status_code=404, detail="schedule not found")
     _unregister(schedule_id)
 
 
 @router.get("/{schedule_id}/sessions")
-async def schedule_sessions(schedule_id: str) -> dict[str, Any]:
-    record = await get_product_repository().get(DOMAIN, schedule_id)
-    if record is None:
-        raise HTTPException(status_code=404, detail="schedule not found")
+async def schedule_sessions(schedule_id: str, request: Request) -> dict[str, Any]:
+    _, record = await _require_schedule(schedule_id, request)
     sessions = (record.get("data") or {}).get("sessions") or []
     return {"sessions": sessions, "total": len(sessions)}

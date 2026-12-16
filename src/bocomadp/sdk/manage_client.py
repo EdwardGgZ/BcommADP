@@ -336,6 +336,32 @@ class ManageClient:
             "POST", f"{self.settings.manage_prefix}/skills/from-hub", payload=payload
         )
 
+    async def upload_multimodal(
+        self,
+        *,
+        filename: str,
+        content: bytes,
+        content_type: str,
+        session_id: str = "",
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """调用 SDK 原生多模态上传接口（OSS 路径）。"""
+        params = {"sessionId": session_id} if session_id else None
+        merged = self._headers()
+        if headers:
+            merged.update(headers)
+        url = self._url(f"{self.settings.api_prefix}/multimodal/upload")
+        async with httpx.AsyncClient(timeout=self.settings.timeout_seconds) as client:
+            response = await client.post(
+                url,
+                params=params,
+                files={"file": (filename, content, content_type)},
+                headers=merged,
+            )
+        if response.is_error:
+            raise ManageClientError(response.status_code, response.text)
+        return response.json()
+
     async def list_sdk_sessions(
         self, *, limit: int = 1000, offset: int = 0
     ) -> Any:

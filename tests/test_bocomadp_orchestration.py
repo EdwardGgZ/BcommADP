@@ -15,7 +15,9 @@ from bocomadp.products.orchestration import (
     OrchestrationError,
     OrchestrationService,
 )
+from bocomadp.products.store import InMemoryProductRepository
 from bocomadp.sdk.manage_client import ManageClientError
+from bocomadp.services.skill_service import SkillService
 
 
 class _FakeManageClient:
@@ -122,9 +124,12 @@ class _FakeManageClient:
 class _FakeAgentService:
     def __init__(self) -> None:
         self.agents: dict[str, dict[str, Any]] = {}
+        self.profiles: dict[str, dict[str, Any]] = {}
         self.deleted: list[str] = []
         self.created: list[tuple[str, dict[str, Any]]] = []
+        self.profile_updates: list[tuple[str, dict[str, Any]]] = []
         self.fail_create_code: str | None = None
+        self.fail_profile_update = False
 
     def seed(self, code: str, name: str = "", **extra: Any) -> None:
         self.agents[code] = {
@@ -161,9 +166,26 @@ class _FakeAgentService:
         self.agents[agent_code] = record
         return dict(record)
 
+    async def update_profile(
+        self, agent_code: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        if self.fail_profile_update:
+            raise ManageClientError(400, "profile_failed")
+        self.profile_updates.append((agent_code, dict(payload)))
+        profile = self.profiles.setdefault(
+            agent_code, {"config": {}, "skills": [], "tools": []}
+        )
+        for key, value in payload.items():
+            if key == "config":
+                profile.setdefault("config", {}).update(value or {})
+            else:
+                profile[key] = value
+        return dict(profile)
+
     async def delete_agent(self, agent_code: str) -> None:
         self.deleted.append(agent_code)
         self.agents.pop(agent_code, None)
+        self.profiles.pop(agent_code, None)
 
 
 def _seed_agents(service: _FakeAgentService) -> None:
@@ -324,10 +346,19 @@ class TestAgentFactory(unittest.TestCase):
     def setUp(self) -> None:
         self.agents = _FakeAgentService()
         self.orch = _FakeOrchFactoryService()
+        self.repo = InMemoryProductRepository()
         self._patches = [
             patch.object(agent_factory, "_service", return_value=self.agents),
             patch.object(
                 agent_factory, "_orchestration_service", return_value=self.orch
+            ),
+            patch.object(agent_factory, "_operator", return_value="alice"),
+            patch.object(
+                agent_factory,
+                "_skill_service",
+                side_effect=lambda client: SkillService(
+                    client, repository=self.repo
+                ),
             ),
             patch.object(agent_factory, "record_first_version", return_value=None),
         ]
@@ -455,6 +486,63 @@ class TestAgentFactory(unittest.TestCase):
         self.assertFalse(failed["success"])
         self.assertEqual(len(self.agents.deleted), 1)
         self.assertEqual(self.orch.created, [])
+
+    def test_member_creation_writes_profile_whitelist_and_workspace(self) -> None:
+        env = {"WORKSPACE_BACKEND": "local", "WORKSPACE_ISOLATION": "session"}
+        with patch.dict("os.environ", env, clear=False):
+            result = json.loads(asyncio.run(agent_factory.create_agent_app(
+                requirement="做个文档助手",
+                name="文档助手",
+                description="处理文档",
+                pattern_type="SINGLE_AGENT",
+                members=[{
+                    "name": "文档助手",
+                    "system_prompt": "处理文档",
+                    "skills": ["doc-processing"],
+                    "tools": ["mcp-a"],
+                    "workspace": False,
+                }],
+            )))
+        self.assertTrue(result["success"])
+        code = result["agent_code"]
+        profile = self.agents.profiles[code]
+        self.assertEqual(profile["skills"], ["doc-processing"])
+        self.assertEqual(profile["tools"], ["mcp-a"])
+        self.assertIsNone(profile["config"]["workspace"])
+
+    def test_member_default_workspace_when_undeclared(self) -> None:
+        env = {"WORKSPACE_BACKEND": "opentrek_http", "WORKSPACE_ISOLATION": "session"}
+        with patch.dict("os.environ", env, clear=False):
+            result = json.loads(asyncio.run(agent_factory.create_agent_app(
+                requirement="默认配置",
+                name="默认助手",
+                description="默认",
+                pattern_type="SINGLE_AGENT",
+                members=[{"name": "默认助手", "system_prompt": "默认"}],
+            )))
+        self.assertTrue(result["success"])
+        code = result["agent_code"]
+        update_payload = self.agents.profile_updates[0][1]
+        self.assertNotIn("skills", update_payload)
+        self.assertNotIn("tools", update_payload)
+        profile = self.agents.profiles[code]
+        self.assertEqual(
+            profile["config"]["workspace"],
+            {"enabled": True, "backend": "opentrek_http", "isolation": "session"},
+        )
+
+    def test_profile_write_failure_rolls_back_created_agents(self) -> None:
+        self.agents.fail_profile_update = True
+        result = json.loads(asyncio.run(agent_factory.create_agent_app(
+            requirement="失败回滚",
+            name="失败应用",
+            members=[{"name": "A", "system_prompt": "a"}],
+            pattern_type="SINGLE_AGENT",
+        )))
+        self.assertFalse(result["success"])
+        self.assertEqual(self.agents.agents, {})
+        self.assertEqual(self.agents.profiles, {})
+        self.assertEqual(len(self.agents.deleted), 1)
 
 
 if __name__ == "__main__":

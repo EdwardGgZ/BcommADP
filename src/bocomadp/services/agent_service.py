@@ -179,11 +179,13 @@ class AgentService:
         limit: int = 100,
         offset: int = 0,
         keyword: str | None = None,
+        owner: str | None = None,
     ) -> dict[str, Any]:
         """列出用户可见的 Agent；平台内置智能体不进入任何列表。
 
-        SDK 列表接口不支持排除内置项，因此先取全量再过滤，最后按平台分页
-        参数切片，保证 ``total`` 与可见项一致。
+        ``owner`` 非空时只返回 ``created_by == owner`` 的智能体（归档 owner
+        隔离口径，与 SDK 列表接口互补）。SDK 列表接口不支持排除内置项，
+        因此先取全量再过滤，最后按平台分页参数切片，保证 ``total`` 与可见项一致。
         """
         result = await self.client.list_agents(
             limit=1000, offset=0, keyword=keyword
@@ -196,6 +198,12 @@ class AgentService:
             item for item in platform_items
             if not is_builtin_agent(item.get("agent_code"))
         ]
+        if owner is not None:
+            visible = [
+                item
+                for item in visible
+                if str(item.get("created_by") or "").strip() == owner
+            ]
         start = max(offset, 0)
         end = start + max(limit, 0)
         return {"total": len(visible), "items": visible[start:end]}

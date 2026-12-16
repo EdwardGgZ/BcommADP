@@ -42,6 +42,11 @@ from bocomadp.routers.scenarios import router as platform_scenarios_router  # no
 from bocomadp.routers.versions import router as platform_versions_router  # noqa: E402
 
 ensure_patch_ready()
+from bocomadp.adapters.bocomagent.workspace_k8s import (  # noqa: E402
+    install_k8s_workspace_support,
+)
+
+install_k8s_workspace_support()
 app = create_app()
 app.include_router(platform_agent_router)
 app.include_router(platform_scenarios_router)
@@ -69,10 +74,27 @@ def _assert_agent_factories_on_startup() -> None:
 
 
 @app.on_event("startup")
+def _validate_platform_runtime_config() -> None:
+    import logging
+
+    from bocomadp.config import PlatformSettings
+
+    for warning in PlatformSettings.from_env().validate():
+        logging.getLogger("bocomadp.config").warning(warning)
+
+
+@app.on_event("startup")
 async def _start_product_scheduler() -> None:
     from bocomadp.products.schedules import start_scheduler
 
     await start_scheduler()
+
+
+@app.on_event("shutdown")
+async def _close_k8s_workspaces() -> None:
+    from bocomadp.adapters.bocomagent.workspace_k8s import close_k8s_workspaces
+
+    await close_k8s_workspaces()
 
 _models_dir = Path("./models")
 if _models_dir.is_dir():

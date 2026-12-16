@@ -1,85 +1,54 @@
-"""平台侧 SkillHub 补充能力。
+"""平台侧技能工作台路由。
 
-SkillHub 的列表/详情/下载与 skill_config 均由 SDK 承接；本模块只做两件平台侧的事：
-把一批已安装技能装配到 Agent，以及接收用户上传的技能包后转成 SDK skill_config。
-平台不保存技能正文副本，技能真源始终是 SDK manage 的 skills 资源。
+上传、列表、详情、删除与装配都面向当前用户的私有技能空间；上架公共
+技能库需审批人角色。SkillHub 列表/详情读取仍由 SDK 承接，下载安装
+统一落当前用户私有空间。
 """
 
 from __future__ import annotations
 
-import io
-import re
-import zipfile
-from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 
 from ..config import SdkAdapterSettings
 from ..sdk.manage_client import ManageClient, ManageClientError
+from ..services.skill_service import (
+    SkillConflictError,
+    SkillForbiddenError,
+    SkillNotFoundError,
+    SkillService,
+    SkillServiceError,
+)
+from .identity import current_user
 
 router = APIRouter(prefix="/api", tags=["platform-skillhub"])
 
-SKILL_CODE_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,99}$")
+
+def _skill_service() -> SkillService:
+    return SkillService(ManageClient(SdkAdapterSettings.from_env()))
 
 
-def _frontmatter(text: str) -> dict[str, str]:
-    if not text.startswith("---"):
-        return {}
-    end = text.find("\n---", 3)
-    if end < 0:
-        return {}
-    meta: dict[str, str] = {}
-    for line in text[3:end].splitlines():
-        if ":" not in line:
-            continue
-        key, value = line.split(":", 1)
-        key = key.strip().lower()
-        value = value.strip().strip("\"'")
-        if key and value:
-            meta[key] = value
-    return meta
-
-
-def _strip_frontmatter(text: str) -> str:
-    if not text.startswith("---"):
-        return text
-    end = text.find("\n---", 3)
-    if end < 0:
-        return text
-    return text[end + 4:].lstrip("\r\n")
-
-
-def _extract_skill_md(filename: str, raw: bytes) -> tuple[str, str]:
-    name = filename.lower()
-    if name.endswith(".zip"):
-        try:
-            with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-                candidates = [
-                    item for item in archive.namelist()
-                    if Path(item).name == "SKILL.md" and not item.endswith("/")
-                ]
-                if not candidates:
-                    raise HTTPException(status_code=400, detail="技能包中缺少 SKILL.md")
-                target = sorted(candidates, key=lambda item: (item.count("/"), len(item)))[0]
-                markdown = archive.read(target).decode("utf-8")
-                folder = Path(target).parent.name if "/" in target else ""
-                return markdown, folder
-        except (zipfile.BadZipFile, UnicodeDecodeError) as exc:
-            raise HTTPException(status_code=400, detail="技能包格式无效") from exc
-    try:
-        return raw.decode("utf-8"), ""
-    except UnicodeDecodeError as exc:
-        raise HTTPException(status_code=400, detail="技能文件必须为 UTF-8 文本或 zip 包") from exc
+def _http_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, SkillNotFoundError):
+        return HTTPException(status_code=404, detail=str(exc))
+    if isinstance(exc, SkillConflictError):
+        return HTTPException(status_code=409, detail=str(exc))
+    if isinstance(exc, SkillForbiddenError):
+        return HTTPException(status_code=403, detail=str(exc))
+    if isinstance(exc, SkillServiceError):
+        return HTTPException(status_code=400, detail=str(exc))
+    if isinstance(exc, ManageClientError):
+        status = 409 if exc.status_code == 409 else 502
+        return HTTPException(status_code=status, detail=exc.detail)
+    raise exc
 
 
 @router.post("/workspace/skill/ensure")
-async def ensure_skill(payload: dict[str, Any]) -> dict[str, Any]:
-    """把一批已安装技能装配到指定 agent：读一次 profile、一次写回。
-
-    请求体：``{"agent_code": "...", "skill_codes": ["..."]}``；技能装配沿用
-    SDK manage 的 profile 全量覆盖语义，写后由 SDK 热更新。
-    """
+async def ensure_skill(
+    payload: dict[str, Any], request: Request
+) -> dict[str, Any]:
+    """把一批技能装配到当前用户的智能体（公共走 profile，私有走平台绑定）。"""
     agent_code = str(payload.get("agent_code") or "").strip()
     raw_codes = payload.get("skill_codes") or []
     if isinstance(raw_codes, str):
@@ -90,58 +59,77 @@ async def ensure_skill(payload: dict[str, Any]) -> dict[str, Any]:
     if not skill_codes:
         raise HTTPException(status_code=400, detail="missing skill_codes")
     try:
-        client = ManageClient(SdkAdapterSettings.from_env())
-        await client.bind_skills_via_profile(agent_code, skill_codes)
-    except ManageClientError as exc:
-        raise HTTPException(status_code=502, detail=exc.detail) from exc
+        await _skill_service().bind_many_for_user(
+            agent_code, skill_codes, user_id=current_user(request)
+        )
+    except (ManageClientError, SkillServiceError) as exc:
+        raise _http_error(exc) from exc
     return {"agent_code": agent_code, "skill_codes": skill_codes, "ready": True}
+
+
+@router.get("/workspace/skill")
+async def list_my_skills(
+    request: Request, keyword: str = ""
+) -> dict[str, Any]:
+    """列出当前用户的私有技能。"""
+    try:
+        return await _skill_service().list_my_skills(
+            current_user(request), keyword or None
+        )
+    except (ManageClientError, SkillServiceError) as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/workspace/skill/{skill_code}")
+async def get_my_skill(skill_code: str, request: Request) -> dict[str, Any]:
+    """读取当前用户私有技能详情（含 SKILL.md 与配套文件）。"""
+    try:
+        return await _skill_service().get_my_skill(
+            current_user(request), skill_code, detail=True
+        )
+    except (ManageClientError, SkillServiceError) as exc:
+        raise _http_error(exc) from exc
+
+
+@router.delete("/workspace/skill/{skill_code}", status_code=204)
+async def delete_my_skill(skill_code: str, request: Request) -> None:
+    """删除当前用户私有技能及其绑定。"""
+    try:
+        await _skill_service().delete_private_skill(
+            current_user(request), skill_code
+        )
+    except (ManageClientError, SkillServiceError) as exc:
+        raise _http_error(exc) from exc
 
 
 @router.post("/workspace/skill/upload", status_code=201)
 async def upload_skill(
+    request: Request,
     file: UploadFile = File(...),
     skill_code: str = Form(""),
     skill_name: str = Form(""),
     description: str = Form(""),
     user_code: str = Form("admin"),
 ) -> dict[str, Any]:
-    """接收 SKILL.md 或技能 zip，转成 SDK skill_config。
-
-    SKILL.md frontmatter 的 ``name``/``description`` 可作为缺省；上传入口只负责
-    解析与校验，正文写入 SDK manage 的 ``skills`` 资源，绑定仍走 profile。
-    """
+    """接收 SKILL.md 或技能归档，保存到当前用户私有技能空间。"""
     raw = await file.read()
-    if not raw:
-        raise HTTPException(status_code=400, detail="技能文件为空")
-    markdown, folder = _extract_skill_md(file.filename or "", raw)
-    meta = _frontmatter(markdown)
-    code = (skill_code or meta.get("name") or folder or Path(file.filename or "skill").stem).strip()
-    if not SKILL_CODE_RE.fullmatch(code):
-        raise HTTPException(
-            status_code=400,
-            detail="skill_code 必须以字母、数字或下划线开头，仅含字母、数字、下划线、短横线，最长 100 位",
-        )
-    name = (skill_name or meta.get("name") or code).strip()
-    desc = (description or meta.get("description") or "").strip()
+    operator = current_user(
+        request, fallback=(user_code or "").strip() or "admin"
+    )
     try:
-        client = ManageClient(SdkAdapterSettings.from_env())
-        await client.create_resource(
-            "skills",
-            {
-                "skill_code": code,
-                "skill_name": name,
-                "description": desc,
-                "source": "manual",
-                "content": _strip_frontmatter(markdown),
-            },
-            operator=user_code,
+        skill = await _skill_service().create_private_from_upload(
+            operator,
+            file.filename or "",
+            raw,
+            skill_code=skill_code,
+            skill_name=skill_name,
+            description=description,
         )
-    except ManageClientError as exc:
-        status = 409 if exc.status_code == 409 else 502
-        raise HTTPException(status_code=status, detail=exc.detail) from exc
+    except (ManageClientError, SkillServiceError) as exc:
+        raise _http_error(exc) from exc
     return {
-        "skill_code": code,
-        "skill_name": name,
-        "description": desc,
-        "source": "manual",
+        "skill_code": skill["skill_code"],
+        "skill_name": skill["skill_name"],
+        "description": skill["description"],
+        "source": skill["source"],
     }

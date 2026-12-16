@@ -22,3 +22,8 @@ agentscope:
       skill_dir: knowledge-search-connector
       source: skillhub
       mcp_tools: []
+    - name: skill-creator
+      description: 当用户要求创建、编写、整理或上传技能（Skill）时使用。指导产出符合平台规范的 SKILL.md 与配套脚本/参考资料，并通过平台技能工具落地并绑定到智能体。
+      skill_dir: skill-creator
+      source: skill-dir
+      mcp_tools: []

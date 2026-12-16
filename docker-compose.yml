@@ -72,6 +72,13 @@ services:
       BOCOMADP_STORAGE_BACKEND: mysql
       BOCOMADP_SDK_BASE_URL: http://127.0.0.1:8012
       BOCOMADP_ADMIN_TOKEN: ${BOCOMADP_ADMIN_TOKEN:-}
+      WORKSPACE_ENABLED: ${WORKSPACE_ENABLED:-true}
+      WORKSPACE_BASEDIR: ${WORKSPACE_BASEDIR:-/tmp/finx-workspaces}
+      # 本地 compose 默认 local（仅联调）；生产部署（.env.sit）使用 k8s，后续可改 opentrek_http
+      WORKSPACE_BACKEND: ${WORKSPACE_BACKEND:-local}
+      WORKSPACE_ISOLATION: ${WORKSPACE_ISOLATION:-session}
+      ONLINE_SEARCH_API_BASE_URL: ${ONLINE_SEARCH_API_BASE_URL:-}
+      ONLINE_SEARCH_API_TIMEOUT: ${ONLINE_SEARCH_API_TIMEOUT:-15}
       FAQ_ENABLED: ${FAQ_ENABLED:-true}
       FAQ_API_BASE_URL: ${FAQ_API_BASE_URL:-http://host.docker.internal:9400/searchKnowledgeStandard.do}
       KNOWLEDGE_ENABLED: ${KNOWLEDGE_ENABLED:-true}

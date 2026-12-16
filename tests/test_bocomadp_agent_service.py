@@ -197,7 +197,7 @@ class _FakePlatformAgentService:
         self.calls.append(("get", agent_code))
         if agent_code not in self.existing:
             raise ManageClientError(404, "agent_not_found")
-        return {"agent_code": agent_code}
+        return {"agent_code": agent_code, "created_by": "admin"}
 
     async def create_agent(
         self, agent_code: str, payload: dict[str, Any], *, operator: str | None = None
@@ -252,7 +252,7 @@ class TestAgentSceneRoutes(unittest.TestCase):
                         "/platform/agents/scened-agent",
                         json={"name": "场景助手", "scene_code": "P2024146"},
                     )
-                bind.assert_awaited_once_with("scened-agent", "P2024146")
+                bind.assert_awaited_once_with("scened-agent", "P2024146", user_id="admin")
             return response
 
         response = asyncio.run(run())
@@ -261,7 +261,7 @@ class TestAgentSceneRoutes(unittest.TestCase):
         self.assertEqual(version_service.records, [("scened-agent", "P2024146")])
 
     def test_copy_to_scene_creates_fresh_version_without_touching_source(self) -> None:
-        agent_service = _FakePlatformAgentService()
+        agent_service = _FakePlatformAgentService(existing={"source-agent"})
         version_service = _FakeVersionService()
 
         async def run() -> httpx.Response:
@@ -278,14 +278,15 @@ class TestAgentSceneRoutes(unittest.TestCase):
                         "/platform/agents/source-agent/copy/copied-agent",
                         json={"name": "复制助手", "scene_code": "P2024147"},
                     )
-                bind.assert_awaited_once_with("copied-agent", "P2024147")
+                bind.assert_awaited_once_with("copied-agent", "P2024147", user_id="admin")
             return response
 
         response = asyncio.run(run())
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(agent_service.calls[0][1], "source-agent")
-        self.assertEqual(agent_service.calls[0][2], "copied-agent")
-        self.assertEqual(agent_service.calls[0][3]["scene_code"], "P2024147")
+        copy_call = next(c for c in agent_service.calls if c[0] == "copy")
+        self.assertEqual(copy_call[1], "source-agent")
+        self.assertEqual(copy_call[2], "copied-agent")
+        self.assertEqual(copy_call[3]["scene_code"], "P2024147")
         self.assertEqual(version_service.records, [("copied-agent", "P2024147")])
 
     def test_unscoped_create_has_no_scene_credential(self) -> None:
@@ -325,7 +326,11 @@ class TestAgentSceneRoutes(unittest.TestCase):
 
         async def run() -> httpx.Response:
             with (
-                patch.object(agent_routes, "_service", return_value=_UpdateService()),
+                patch.object(
+                    agent_routes,
+                    "_service",
+                    return_value=_UpdateService(existing={"scened-agent"}),
+                ),
                 patch.object(agent_routes, "_version_service", return_value=_FakeVersionService()),
                 patch.object(agent_routes, "bind_scene", new_callable=AsyncMock) as bind,
                 patch.object(agent_routes, "unbind_scene", new_callable=AsyncMock) as unbind,
@@ -338,7 +343,7 @@ class TestAgentSceneRoutes(unittest.TestCase):
                         "/platform/agents/scened-agent",
                         json={"scene_code": "P2024146"},
                     )
-                bind.assert_awaited_once_with("scened-agent", "P2024146")
+                bind.assert_awaited_once_with("scened-agent", "P2024146", user_id="admin")
                 unbind.assert_not_awaited()
             return response
 
@@ -349,6 +354,13 @@ class TestAgentSceneRoutes(unittest.TestCase):
     def test_get_agent_scene_returns_resolved_scene_code(self) -> None:
         async def run() -> httpx.Response:
             with (
+                patch.object(
+                    agent_routes,
+                    "_service",
+                    return_value=_FakePlatformAgentService(
+                        existing={"scened-agent"}
+                    ),
+                ),
                 patch.object(
                     agent_routes,
                     "resolve_agent_scene_code",
@@ -387,7 +399,7 @@ class TestAgentSceneRoutes(unittest.TestCase):
                         "/platform/agents",
                         json={"name": "Writer Agent", "scene_code": "P2024146"},
                     )
-                bind.assert_awaited_once_with("P2024146_writer_agent", "P2024146")
+                bind.assert_awaited_once_with("P2024146_writer_agent", "P2024146", user_id="admin")
             return response
 
         response = asyncio.run(run())
@@ -431,7 +443,7 @@ class TestAgentSceneRoutes(unittest.TestCase):
         self.assertEqual(agent_service.calls[0][1], "fixed-agent")
 
     def test_copy_generates_agent_code_for_target_scene(self) -> None:
-        agent_service = _FakePlatformAgentService()
+        agent_service = _FakePlatformAgentService(existing={"source-agent"})
         version_service = _FakeVersionService()
 
         async def run() -> httpx.Response:
@@ -448,12 +460,13 @@ class TestAgentSceneRoutes(unittest.TestCase):
                         "/platform/agents/source-agent/copy",
                         json={"name": "Copy Agent", "scene_code": "P2024147"},
                     )
-                bind.assert_awaited_once_with("P2024147_copy_agent", "P2024147")
+                bind.assert_awaited_once_with("P2024147_copy_agent", "P2024147", user_id="admin")
             return response
 
         response = asyncio.run(run())
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(agent_service.calls[0][2], "P2024147_copy_agent")
+        copy_call = next(c for c in agent_service.calls if c[0] == "copy")
+        self.assertEqual(copy_call[2], "P2024147_copy_agent")
         self.assertEqual(version_service.records, [("P2024147_copy_agent", "P2024147")])
 
     def test_illegal_explicit_code_returns_400_before_sdk_call(self) -> None:
@@ -555,7 +568,8 @@ class TestAgentSceneRoutes(unittest.TestCase):
                     )
 
         self.assertEqual(asyncio.run(run()).status_code, 200)
-        self.assertEqual(agent_service.calls[1][2], "fixed-copy")
+        copy_call = next(c for c in agent_service.calls if c[0] == "copy")
+        self.assertEqual(copy_call[2], "fixed-copy")
 
 class TestSceneCredentialBinding(unittest.TestCase):
     def test_ensure_scene_credential_returns_created_id(self) -> None:
@@ -572,15 +586,16 @@ class TestSceneCredentialBinding(unittest.TestCase):
                 ),
                 patch.object(
                     product_credentials,
-                    "create_credential",
+                    "_insert_credential",
                     new_callable=AsyncMock,
-                    return_value={"credential_id": "cred-1"},
+                    return_value={"id": "cred-1"},
                 ) as create,
             ):
                 credential_id = await product_credentials.ensure_scene_credential(
                     "P2024146"
                 )
                 create.assert_awaited_once()
+                self.assertEqual(create.await_args.kwargs["user_id"], "admin")
             return credential_id
 
         self.assertEqual(asyncio.run(run()), "cred-1")

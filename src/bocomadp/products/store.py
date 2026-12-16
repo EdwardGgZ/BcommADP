@@ -29,6 +29,8 @@ TABLES: dict[str, str] = {
     "knowledge_documents": "platform_knowledge_documents",
     "mcps": "platform_mcps",
     "skills": "platform_skills",
+    "agent_skills": "platform_agent_skills",
+    "orchestration_owners": "platform_orchestration_owners",
     "schedules": "platform_schedules",
     "hub_cards": "platform_hub_cards",
     "operation_logs": "platform_operation_logs",
@@ -56,6 +58,14 @@ _COLUMNS: dict[str, tuple[str, ...]] = {
     ),
     "mcps": ("id", "user_id", "name", "created_at", "updated_at", "payload"),
     "skills": ("id", "user_id", "name", "created_at", "updated_at", "payload"),
+    "agent_skills": (
+        "id", "user_id", "agent_code", "skill_code",
+        "created_at", "updated_at", "payload",
+    ),
+    "orchestration_owners": (
+        "id", "user_id", "intent_type",
+        "created_at", "updated_at", "payload",
+    ),
     "schedules": ("id", "user_id", "agent_code", "created_at", "updated_at", "payload"),
     "hub_cards": ("id", "hub_id", "card_type", "created_at", "updated_at", "payload"),
     "operation_logs": ("id", "user_id", "agent_code", "action", "created_at", "payload"),
@@ -186,6 +196,8 @@ class MySqlProductRepository:
             "user_id": record.get("user_id", ""),
             "name": record.get("name", ""),
             "agent_code": record.get("agent_code", ""),
+            "skill_code": record.get("skill_code", ""),
+            "intent_type": record.get("intent_type", ""),
             "knowledge_base_id": record.get("knowledge_base_id", ""),
             "status": record.get("status", "pending"),
             "review_type": record.get("review_type", "publish"),
@@ -282,9 +294,9 @@ def _json(value: Any) -> str:
 def _payload(record: dict[str, Any]) -> dict[str, Any]:
     """提升到列以外的字段进 payload。"""
     lifted = {
-        "id", "user_id", "name", "agent_code", "knowledge_base_id",
-        "status", "hub_id", "card_type", "action", "created_at", "updated_at",
-        "config_type", "credential_id", "review_type",
+        "id", "user_id", "name", "agent_code", "skill_code", "intent_type",
+        "knowledge_base_id", "status", "hub_id", "card_type", "action",
+        "created_at", "updated_at", "config_type", "credential_id", "review_type",
     }
     return {k: v for k, v in record.items() if k not in lifted}
 
@@ -338,6 +350,21 @@ CREATE TABLE IF NOT EXISTS platform_skills (
     id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL, name VARCHAR(255) NOT NULL,
     created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
     payload JSON NOT NULL, PRIMARY KEY (id), UNIQUE KEY uq_pskill_user_name (user_id, name)
+);
+CREATE TABLE IF NOT EXISTS platform_agent_skills (
+    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL, agent_code VARCHAR(255) NOT NULL,
+    skill_code VARCHAR(255) NOT NULL,
+    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
+    payload JSON NOT NULL, PRIMARY KEY (id),
+    UNIQUE KEY uq_pas_agent_skill (agent_code, skill_code),
+    KEY ix_pas_user (user_id)
+);
+CREATE TABLE IF NOT EXISTS platform_orchestration_owners (
+    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
+    intent_type VARCHAR(200) NOT NULL,
+    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
+    payload JSON NOT NULL, PRIMARY KEY (id),
+    UNIQUE KEY uq_poo_intent (intent_type), KEY ix_poo_user (user_id)
 );
 CREATE TABLE IF NOT EXISTS platform_schedules (
     id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL, agent_code VARCHAR(255) NOT NULL,

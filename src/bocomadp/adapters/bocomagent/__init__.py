@@ -19,7 +19,10 @@ from ...sdk.ports import (
     HitlStatusPort,
     RuntimeConfigPort,
     RuntimeToolsPort,
+    SessionContextPort,
+    SkillHubPort,
     UserOrgPort,
+    WorkspaceFilesPort,
 )
 
 __all__ = [
@@ -29,7 +32,10 @@ __all__ = [
     "get_hitl_status",
     "get_runtime_config",
     "get_runtime_tools",
+    "get_session_context",
+    "get_skill_hub",
     "get_user_org",
+    "get_workspace_files",
 ]
 
 
@@ -80,3 +86,27 @@ def get_bootstrap() -> BootstrapPort:
     from .bootstrap import BocomAgentBootstrap
 
     return BocomAgentBootstrap()
+
+
+    return BocomAgentSkillAssets()
+
+
+@lru_cache(maxsize=1)
+def get_workspace_files() -> WorkspaceFilesPort:
+    from .workspace_files import BocomAgentWorkspaceFiles
+
+    return BocomAgentWorkspaceFiles()
+
+
+@lru_cache(maxsize=1)
+def get_session_context() -> SessionContextPort:
+    from .session_context import BocomAgentSessionContext
+
+    return BocomAgentSessionContext()
+
+
+@lru_cache(maxsize=1)
+def get_skill_hub() -> SkillHubPort:
+    from .skill_hub import BocomAgentSkillHub
+
+    return BocomAgentSkillHub()

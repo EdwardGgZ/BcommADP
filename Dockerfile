@@ -29,7 +29,9 @@ RUN pip install --no-cache-dir \
         --find-links=/app/wheels \
         ${BOCOM_WHEEL_INDEX:+--extra-index-url $BOCOM_WHEEL_INDEX} \
         -r /app/config/sdk-requirements.txt \
-    && pip install --no-cache-dir "fastapi>=0.115" "uvicorn>=0.34" "httpx>=0.28"
+    && pip install --no-cache-dir "fastapi>=0.115" "uvicorn>=0.34" "httpx>=0.28" \
+        "python-docx>=1.1" "openpyxl>=3.1" "python-pptx>=1.0" \
+        "reportlab>=4.2" "pandas>=2.2" "matplotlib>=3.9"
 
 COPY pyproject.toml README.md ./
 COPY src ./src

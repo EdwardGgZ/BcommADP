@@ -57,6 +57,34 @@ class RuntimeConfigPort(Protocol):
         """知识检索服务地址；未配置返回空串。"""
         ...
 
+    def faq_params(self) -> dict[str, Any]:
+        """FAQ 检索全局参数（``FAQ_PARAMS`` 解析结果）。"""
+        ...
+
+    def faq_timeout(self) -> float:
+        """FAQ 检索单次超时（秒）。"""
+        ...
+
+    def knowledge_api_base_url(self) -> str:
+        """知识库混合检索服务地址；未配置返回空串。"""
+        ...
+
+    def knowledge_params(self) -> dict[str, Any]:
+        """知识库检索全局参数（``KNOWLEDGE_PARAMS`` 解析结果）。"""
+        ...
+
+    def knowledge_timeout(self) -> float:
+        """知识库检索单次超时（秒）。"""
+        ...
+
+    def workspace_enabled(self) -> bool:
+        """全局 Workspace 沙箱开关。"""
+        ...
+
+    def oss_configured(self) -> bool:
+        """对象存储是否已配置可用。"""
+        ...
+
 
 @runtime_checkable
 class HitlStatusPort(Protocol):
@@ -94,6 +122,85 @@ class RuntimeToolsPort(Protocol):
         agent_codes: list[str] | None = None,
     ) -> None:
         """注册工具并可按 Agent 绑定。"""
+        ...
+
+
+@runtime_checkable
+class SessionContextPort(Protocol):
+    """当前请求会话上下文（用于运行期身份识别）。"""
+
+    def user_id(self) -> str:
+        """当前会话用户标识；匿名或缺失返回空串。"""
+        ...
+
+    def session_id(self) -> str:
+        """当前会话标识；缺失返回空串。"""
+        ...
+
+
+@runtime_checkable
+class SkillHubPort(Protocol):
+    """SkillHub 技能包下载（只取归档，不写公共技能库）。"""
+
+    async def download_archive(
+        self,
+        name: str,
+        *,
+        namespace_slug: str = "Global",
+        channel: str = "",
+        version: str | None = None,
+    ) -> tuple[str, bytes]:
+        """下载技能归档，返回 ``(format, raw_bytes)``。"""
+        ...
+
+
+@runtime_checkable
+class WorkspaceFilesPort(Protocol):
+    """Workspace 文件链路（本地主机目录 / K8s 沙箱统一门面）。"""
+
+    def enabled(self) -> bool:
+        """全局 Workspace 沙箱开关。"""
+        ...
+
+    async def write_input(
+        self,
+        *,
+        user_id: str,
+        agent_code: str,
+        session_id: str,
+        isolation: str,
+        filename: str,
+        content: bytes,
+    ) -> str | None:
+        """把附件写入会话 workspace 的 inputs 目录，返回相对路径。"""
+        ...
+
+    async def list_outputs(
+        self,
+        *,
+        user_id: str,
+        agent_code: str,
+        session_id: str,
+        isolation: str,
+    ) -> list[dict[str, Any]]:
+        """列出会话 workspace 的 outputs 文件（name/size）。"""
+        ...
+
+    async def read_output(
+        self,
+        *,
+        user_id: str,
+        agent_code: str,
+        session_id: str,
+        isolation: str,
+        filename: str,
+    ) -> bytes | None:
+        """读取会话 workspace 的 outputs 文件；不存在返回 ``None``。"""
+        ...
+
+
+    def skills_dir(self) -> str:
+        """返回技能包共享目录的绝对路径（可写）。"""
         ...
 
 
