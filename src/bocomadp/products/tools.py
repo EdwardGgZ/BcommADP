@@ -36,18 +36,17 @@ def _as_http_error(exc: ManageClientError) -> HTTPException:
 
 
 def _sdk_skill_view(item: dict[str, Any]) -> dict[str, Any]:
-    """兼容 manage 资源（skillCode/status=1）与 config 视图（skillName/ONLINE）。"""
-    code = item.get("skillCode") or item.get("skillName") or ""
-    raw_status = item.get("status")
-    enabled = raw_status == 1 or raw_status == "ONLINE"
+    """把 SDK manage ``skills`` 资源（驼峰契约）转换为平台技能视图。"""
+    code = item.get("skillCode") or ""
+    enabled = item.get("status") == 1
     return {
         "id": code,
         "name": code,
-        "displayName": item.get("displayName") or item.get("skillName") or code,
+        "displayName": item.get("skillName") or code,
         "description": item.get("description", ""),
         "status": "ONLINE" if enabled else "OFFLINE",
         "enabled": enabled,
-        "mcpTools": item.get("tools") or item.get("mcpTools") or [],
+        "mcpTools": item.get("tools") or [],
         "version": item.get("version"),
         "skillDir": item.get("skillDir"),
         "source": item.get("source") or "sdk",
@@ -55,19 +54,17 @@ def _sdk_skill_view(item: dict[str, Any]) -> dict[str, Any]:
 
 
 def _sdk_mcp_view(item: dict[str, Any]) -> dict[str, Any]:
-    """兼容 manage 资源（toolCode/toolConfig）与 config 视图（toolName/serverUrl）。"""
-    code = item.get("toolCode") or item.get("toolName") or ""
-    raw_status = item.get("status")
-    enabled = raw_status == 1 or raw_status == "ONLINE"
+    """把 SDK manage ``tools`` 资源（驼峰契约）转换为平台 MCP 工具视图。"""
+    code = item.get("toolCode") or ""
     config = item.get("toolConfig") or {}
     return {
         "id": code,
         "name": code,
-        "displayName": item.get("displayName") or item.get("toolName") or code,
+        "displayName": item.get("toolName") or code,
         "description": item.get("description", ""),
-        "enabled": enabled,
+        "enabled": item.get("status") == 1,
         "isStateful": bool(config.get("isStateful", False)),
-        "serverUrl": config.get("baseUrl") or item.get("serverUrl", ""),
+        "serverUrl": config.get("baseUrl", ""),
         "toolType": item.get("toolType"),
         "version": item.get("version"),
         "source": "sdk",
@@ -75,62 +72,53 @@ def _sdk_mcp_view(item: dict[str, Any]) -> dict[str, Any]:
 
 
 def _skill_hub_card_view(item: dict[str, Any]) -> dict[str, Any]:
-    """把 SDK SkillHub 卡片转换为技能页面直接消费的契约。"""
-    code = item.get("skillCode") or item.get("slug") or item.get("name") or ""
+    """把交心技能市场卡片（上游字段）转换为技能页面直接消费的契约。"""
+    code = item.get("name") or ""
     versions = item.get("versions") or []
     latest = next(
         (version for version in versions if version.get("latest")), {}
     )
+    version = latest.get("version") or ""
     return {
         "cardId": code,
         "skillCode": code,
-        "slug": item.get("slug") or code,
+        "slug": code,
         "name": code,
         "displayName": item.get("displayName") or code,
-        "summary": item.get("summary") or item.get("displayDescription", ""),
-        "description": item.get("description", ""),
+        "summary": item.get("displayDescription") or "",
+        "description": item.get("description") or "",
         "labels": item.get("labels") or [],
         "downloadCount": item.get("downloadCount", 0),
         "starCount": item.get("starCount", 0),
         "ratingAvg": item.get("ratingAvg", 0),
-        "publisherName": item.get("developerName", ""),
-        "namespace": item.get("namespaceName", ""),
-        "version": latest.get("version") or item.get("version", ""),
-        "headlineVersion": {"version": latest.get("version") or item.get("version", "")},
-        "publishedVersion": {"version": latest.get("version") or item.get("version", "")},
+        "publisherName": item.get("developerName") or "",
+        "namespace": item.get("namespaceName") or "",
+        "version": version,
+        "headlineVersion": {"version": version},
+        "publishedVersion": {"version": version},
     }
 
 
 def _extract_skill_hub_cards(result: Any) -> tuple[list[dict[str, Any]], int]:
-    """兼容 SDK 原生 EAGP 信封与平台列表契约。"""
-    if isinstance(result, dict):
-        body = result.get("RSP_BODY")
-        if isinstance(body, dict) and isinstance(body.get("result"), dict):
-            payload = body["result"]
-            cards = payload.get("list") or []
-            total = (payload.get("pageCond") or {}).get("total", len(cards))
-            return [c for c in cards if isinstance(c, dict)], int(total)
-        cards = result.get("items") or result.get("skills") or []
-        return [c for c in cards if isinstance(c, dict)], int(
-            result.get("total", len(cards))
-        )
-    return [], 0
+    """从交心技能市场 EAGP 响应信封中提取卡片列表与总数。"""
+    if not isinstance(result, dict):
+        return [], 0
+    body = result.get("RSP_BODY")
+    payload = body.get("result") if isinstance(body, dict) else None
+    if not isinstance(payload, dict):
+        return [], 0
+    cards = payload.get("list") or []
+    total = (payload.get("pageCond") or {}).get("total", len(cards))
+    return [c for c in cards if isinstance(c, dict)], int(total)
 
 
 def _extract_skill_hub_content(result: Any) -> str:
-    """把 SDK 原生 EAGP 信封中的 SKILL.md 正文转成平台 markdown 字段。"""
-    if isinstance(result, dict):
-        body = result.get("RSP_BODY")
-        if isinstance(body, dict):
-            raw = body.get("result")
-            if isinstance(raw, dict):
-                raw = raw.get("content") or raw.get("skillMd") or raw.get("markdown")
-            if isinstance(raw, str):
-                return raw
-        raw = result.get("markdown") or result.get("content")
-        if isinstance(raw, str):
-            return raw
-    return ""
+    """读取交心技能市场 EAGP 响应信封中的 SKILL.md 正文。"""
+    if not isinstance(result, dict):
+        return ""
+    body = result.get("RSP_BODY")
+    raw = body.get("result") if isinstance(body, dict) else None
+    return raw if isinstance(raw, str) else ""
 
 
 def _skill_hub_failure(result: Any) -> str:
@@ -138,20 +126,15 @@ def _skill_hub_failure(result: Any) -> str:
     if not isinstance(result, dict):
         return ""
     head = result.get("RSP_HEAD")
-    if isinstance(head, dict):
-        success = str(head.get("TRAN_SUCCESS", "1"))
-        if success not in ("1", "true", "True"):
-            body = result.get("RSP_BODY")
-            detail = head.get("TRAN_MSG") or head.get("TRAN_MESSAGE")
-            if isinstance(body, dict):
-                detail = detail or body.get("errorMsg") or body.get("error")
-            return str(detail or "技能市场返回业务失败")
+    if not isinstance(head, dict):
+        return ""
+    if str(head.get("TRAN_SUCCESS", "1")) == "1":
+        return ""
     body = result.get("RSP_BODY")
-    if isinstance(body, dict):
-        detail = body.get("errorMsg") or body.get("error")
-        if detail:
-            return str(detail)
-    return ""
+    detail = head.get("TRAN_MSG")
+    if not detail and isinstance(body, dict):
+        detail = body.get("errorMsg")
+    return str(detail or "技能市场返回业务失败")
 
 
 def _platform_mcp_view(item: dict[str, Any]) -> dict[str, Any]:
@@ -179,9 +162,11 @@ async def list_skills() -> dict[str, Any]:
             result = await _client().list_skills()
         except ManageClientError as exc:
             raise _as_http_error(exc) from exc
-        items = (result.get("items") or []) if isinstance(result, dict) else result
-        total = result.get("total", len(items)) if isinstance(result, dict) else len(items)
-        return {"items": [_sdk_skill_view(i) for i in items], "total": total}
+        items = result.get("items") or []
+        return {
+            "items": [_sdk_skill_view(i) for i in items],
+            "total": result.get("total", len(items)),
+        }
     items = await get_product_repository().list(SKILL)
     return {"items": items, "total": len(items)}
 
@@ -221,17 +206,13 @@ async def list_mcps() -> dict[str, Any]:
             result = await _client().list_tools()
         except ManageClientError as exc:
             raise _as_http_error(exc) from exc
-        items = (result.get("items") or []) if isinstance(result, dict) else result
-        total = result.get("total", len(items)) if isinstance(result, dict) else len(items)
-        return {"items": [_sdk_mcp_view(i) for i in items], "total": total}
+        items = result.get("items") or []
+        return {
+            "items": [_sdk_mcp_view(i) for i in items],
+            "total": result.get("total", len(items)),
+        }
     items = await get_product_repository().list(MCP)
     return {"items": [_platform_mcp_view(i) for i in items], "total": len(items)}
-
-
-@router.get("/mcp")
-async def list_mcp_legacy() -> list[dict[str, Any]]:
-    result = await list_mcps()
-    return result["items"]
 
 
 @router.get("/mcp/{mcp_id}")
@@ -379,8 +360,7 @@ async def install_skill_card(
                     "description": body.get("description", ""),
                 }
             )
-            item = installed.get("item") if isinstance(installed, dict) else None
-            return {"success": True, "skill": _sdk_skill_view(item or installed)}
+            return {"success": True, "skill": _sdk_skill_view(installed["item"])}
         except ManageClientError as exc:
             logger.warning("SkillHub 安装不可用: %s", str(exc.detail)[:200])
             raise HTTPException(status_code=502, detail=exc.detail) from exc

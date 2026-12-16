@@ -29,7 +29,7 @@ class _FakeAgentService:
             "agent_code": agent_code,
             "name": extra.pop("name", "测试助手"),
             "description": extra.pop("description", "助手描述"),
-            "createdBy": owner,
+            "created_by": owner,
             **extra,
         }
 
@@ -69,7 +69,7 @@ class _FakeAgentService:
         if overrides:
             payload.update(overrides)
         payload["agent_code"] = new_agent_code
-        payload["createdBy"] = operator or ""
+        payload["created_by"] = operator or ""
         self.agents[new_agent_code] = payload
         self.copied.append((source_agent_code, new_agent_code, operator))
         return dict(payload)
@@ -83,7 +83,7 @@ class _FakeAgentService:
     ) -> dict[str, Any]:
         if agent_code in self.agents:
             raise ManageClientError(409, "duplicate agent_code")
-        record = {"agent_code": agent_code, **payload, "createdBy": operator or ""}
+        record = {"agent_code": agent_code, **payload, "created_by": operator or ""}
         self.agents[agent_code] = record
         return dict(record)
 
@@ -646,7 +646,7 @@ class TestMarketReviewFlow(unittest.TestCase):
         copied = self.sdk.agents[new_code]
         self.assertEqual(copied["name"], "模板助手-副本")
         self.assertEqual(copied["scene_code"], "")
-        self.assertEqual(copied["createdBy"], "bob")
+        self.assertEqual(copied["created_by"], "bob")
         self.assertIn(new_code, self.version_codes)
         self.assertEqual(self.sdk.agents["tpl_agent"]["name"], "模板助手")
 
@@ -745,7 +745,7 @@ class TestMarketReviewFlow(unittest.TestCase):
         self.assertEqual(len(result["agents"]), 3)
         new_codes = result["agent_codes"]
         self.assertTrue(all(code.startswith("unscoped_") for code in new_codes))
-        self.assertTrue(all(self.sdk.agents[code]["createdBy"] == "bob" for code in new_codes))
+        self.assertTrue(all(self.sdk.agents[code]["created_by"] == "bob" for code in new_codes))
         self.assertTrue(all(code in self.version_codes for code in new_codes))
         self.assertEqual(
             sorted(self.sdk.agents[code]["name"] for code in new_codes),

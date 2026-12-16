@@ -13,6 +13,7 @@ import secrets
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
+from pydantic.alias_generators import to_snake
 
 from ..config import SdkAdapterSettings
 from ..ids import InvalidAgentCodeError, normalize_agent_code
@@ -165,10 +166,19 @@ class OrchestrationService:
 
     @staticmethod
     def _items(response: Any) -> list[dict[str, Any]]:
+        """读取 SDK 资源列表，并把读接口的驼峰契约归一到平台 snake 契约。
+
+        SDK manage 读接口经 ``camel_keys`` 返回驼峰，写入接口用 DB snake 列名；
+        平台内部统一 snake，转换只在读取边界发生一次。
+        """
         if not isinstance(response, dict):
             return []
         items = response.get("items") or []
-        return [dict(item) for item in items if isinstance(item, dict)]
+        return [
+            {to_snake(str(key)): value for key, value in item.items()}
+            for item in items
+            if isinstance(item, dict)
+        ]
 
     async def _raw_intents(self) -> list[dict[str, Any]]:
         try:
@@ -188,7 +198,7 @@ class OrchestrationService:
         except ManageClientError as exc:
             _raise_manage(exc)
         return {
-            str(row.get("intentType") or row.get("intent_type") or ""): row
+            str(row.get("intent_type") or ""): row
             for row in rows
         }
 
@@ -212,7 +222,7 @@ class OrchestrationService:
     ) -> dict[str, Any]:
         sub_agents = [
             str(code)
-            for code in (item.get("subAgentNames") or item.get("sub_agent_names") or [])
+            for code in (item.get("sub_agent_names") or [])
             if str(code or "").strip()
         ]
         agent_code = str((mapping or {}).get("agent") or "")
@@ -226,23 +236,17 @@ class OrchestrationService:
             })
         main_profile = agents.get(agent_code) or {}
         return {
-            "intent_type": str(item.get("intentType") or item.get("intent_type") or ""),
-            "name": str(item.get("intentName") or item.get("intent_name") or ""),
+            "intent_type": str(item.get("intent_type") or ""),
+            "name": str(item.get("intent_name") or ""),
             "category": str(item.get("category") or ""),
             "description": str(item.get("description") or ""),
-            "parent_code": item.get("parentCode") or item.get("parent_code"),
+            "parent_code": item.get("parent_code"),
             "level": item.get("level", 1),
-            "typical_questions": list(
-                item.get("typicalQuestions")
-                or item.get("typical_questions")
-                or []
-            ),
-            "pattern_type": str(
-                item.get("patternType") or item.get("pattern_type") or SINGLE_AGENT
-            ),
+            "typical_questions": list(item.get("typical_questions") or []),
+            "pattern_type": str(item.get("pattern_type") or SINGLE_AGENT),
             "sub_agent_names": sub_agents,
             "participants": participants,
-            "max_rounds": item.get("maxRounds", item.get("max_rounds")),
+            "max_rounds": item.get("max_rounds"),
             "agent": agent_code,
             "main_agent": {
                 "agent_code": agent_code,
@@ -252,16 +256,14 @@ class OrchestrationService:
             if agent_code
             else None,
             "status": item.get("status", 1),
-            "sort_order": item.get("sortOrder", item.get("sort_order", 0)),
-            "created_time": item.get("createdTime") or item.get("created_time"),
-            "updated_time": item.get("updatedTime") or item.get("updated_time"),
+            "sort_order": item.get("sort_order", 0),
+            "created_time": item.get("created_time"),
+            "updated_time": item.get("updated_time"),
         }
 
     @staticmethod
     def is_orchestration(item: dict[str, Any]) -> bool:
-        pattern = str(
-            item.get("patternType") or item.get("pattern_type") or ""
-        ).strip().upper()
+        pattern = str(item.get("pattern_type") or "").strip().upper()
         return bool(pattern) and pattern != SINGLE_AGENT
 
     async def list_orchestrations(
@@ -274,7 +276,7 @@ class OrchestrationService:
         for item in intents:
             if not self.is_orchestration(item):
                 continue
-            code = str(item.get("intentType") or item.get("intent_type") or "")
+            code = str(item.get("intent_type") or "")
             view = self._view(item, mappings.get(code), agents)
             if keyword:
                 needle = keyword.lower()
@@ -303,7 +305,7 @@ class OrchestrationService:
             (
                 row
                 for row in intents
-                if str(row.get("intentType") or row.get("intent_type") or "")
+                if str(row.get("intent_type") or "")
                 == normalized
             ),
             None,
@@ -331,8 +333,7 @@ class OrchestrationService:
             return default
 
         intent_type = str(
-            (existing_intent or {}).get("intentType")
-            or (existing_intent or {}).get("intent_type")
+            (existing_intent or {}).get("intent_type")
             or pick("intent_type", "")
         ).strip()
         if not intent_type:
@@ -453,7 +454,7 @@ class OrchestrationService:
     ) -> dict[str, Any]:
         intents = await self._raw_intents()
         existing_types = {
-            str(item.get("intentType") or item.get("intent_type") or "")
+            str(item.get("intent_type") or "")
             for item in intents
         }
         _, agents = await self._agents()
@@ -506,7 +507,7 @@ class OrchestrationService:
         existing = self._view(item, mapping, agents)
         intents = await self._raw_intents()
         existing_types = {
-            str(row.get("intentType") or row.get("intent_type") or "")
+            str(row.get("intent_type") or "")
             for row in intents
         }
         fields, agent = self._normalize_payload(
@@ -542,10 +543,10 @@ class OrchestrationService:
         for item in intents:
             if not self.is_orchestration(item):
                 continue
-            intent_type = str(item.get("intentType") or item.get("intent_type") or "")
+            intent_type = str(item.get("intent_type") or "")
             codes = [
                 str(code)
-                for code in (item.get("subAgentNames") or [])
+                for code in (item.get("sub_agent_names") or [])
                 if str(code or "").strip()
             ]
             main = str((mappings.get(intent_type) or {}).get("agent") or "").strip()
@@ -565,8 +566,8 @@ class OrchestrationService:
             return []
         intents = await self._raw_intents()
         by_code = {
-            str(item.get("intentType") or item.get("intent_type") or ""): str(
-                item.get("intentName") or item.get("intent_name") or ""
+            str(item.get("intent_type") or ""): str(
+                item.get("intent_name") or ""
             )
             for item in intents
         }

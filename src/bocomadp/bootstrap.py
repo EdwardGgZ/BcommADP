@@ -39,10 +39,3 @@ def assert_agent_factories() -> int:
     return count
 
 
-def ensure_sdk_ready() -> None:
-    """兼容旧调用：仅保证 patch 已加载。
-
-    工厂断言由 ``assert_agent_factories()`` 在启动后单独执行，避免 lifespan
-    尚未注册工厂时误判为空。
-    """
-    ensure_patch_ready()

@@ -379,7 +379,7 @@ async def publish_agent(
     if is_builtin_agent(agent_code):
         raise HTTPException(status_code=403, detail="内置智能体不能发布到市场")
     agent = await _load_agent(agent_code)
-    owner = str(agent.get("createdBy") or agent.get("created_by") or "").strip()
+    owner = str(agent.get("created_by") or "").strip()
     if owner != operator:
         raise HTTPException(
             status_code=403, detail="只有智能体创建者可以发布/撤回发布"

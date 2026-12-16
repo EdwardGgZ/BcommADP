@@ -14,7 +14,7 @@ def _envelope(names: list[str], total: int) -> dict:
         "RSP_HEAD": {"TRAN_SUCCESS": "1"},
         "RSP_BODY": {
             "result": {
-                "list": [{"skillCode": name, "displayName": name} for name in names],
+                "list": [{"name": name, "displayName": name} for name in names],
                 "pageCond": {"total": total},
             }
         },

@@ -185,7 +185,7 @@ async def delete_credential(credential_id: str) -> None:
         raise HTTPException(status_code=404, detail="credential not found")
 
 
-# ── 前端兼容端点 ──────────────────────────────────────────────
+# ── 模型凭证与绑定端点 ────────────────────────────────────────
 
 @router.get("/ellm-models")
 async def list_ellm_models() -> dict[str, Any]:
