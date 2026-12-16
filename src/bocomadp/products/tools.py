@@ -133,6 +133,27 @@ def _extract_skill_hub_content(result: Any) -> str:
     return ""
 
 
+def _skill_hub_failure(result: Any) -> str:
+    """读取 EAGP 信封中的业务失败信息；空串表示成功。"""
+    if not isinstance(result, dict):
+        return ""
+    head = result.get("RSP_HEAD")
+    if isinstance(head, dict):
+        success = str(head.get("TRAN_SUCCESS", "1"))
+        if success not in ("1", "true", "True"):
+            body = result.get("RSP_BODY")
+            detail = head.get("TRAN_MSG") or head.get("TRAN_MESSAGE")
+            if isinstance(body, dict):
+                detail = detail or body.get("errorMsg") or body.get("error")
+            return str(detail or "技能市场返回业务失败")
+    body = result.get("RSP_BODY")
+    if isinstance(body, dict):
+        detail = body.get("errorMsg") or body.get("error")
+        if detail:
+            return str(detail)
+    return ""
+
+
 def _platform_mcp_view(item: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": item.get("id"),
@@ -261,41 +282,69 @@ async def delete_mcp(mcp_id: str) -> None:
 
 @router.get("/hub/skill")
 async def list_skill_hubs() -> list[dict[str, Any]]:
+    """平台对外固定使用 local hub；SDK 后端的交心市场只是其实现。"""
     if get_backend("skill_hub") == "sdk":
-        return [{"hub_id": "jiaoxin", "display_name": "交心技能市场", "description": "SDK SkillHub"}]
-    return [{"hub_id": "local", "display_name": "本地技能 Hub", "description": "平台内置"}]
+        return [{"hubId": "local", "displayName": "交心技能市场", "description": "SDK SkillHub"}]
+    return [{"hubId": "local", "displayName": "本地技能 Hub", "description": "平台内置"}]
 
 
 @router.get("/hub/mcp")
 async def list_mcp_hubs() -> list[dict[str, Any]]:
     # SDK 无 MCP Hub 目录，始终走平台实现
-    return [{"hub_id": "local", "display_name": "本地 MCP Hub", "description": "平台内置"}]
+    return [{"hubId": "local", "displayName": "本地 MCP Hub", "description": "平台内置"}]
 
 
 @router.get("/hub/skill/{hub_id}/cards")
 async def list_skill_cards(
-    hub_id: str, q: str = "", page: int = 1, size: int = 20
+    hub_id: str,
+    q: str = "",
+    page: int = 1,
+    size: int = 20,
+    label: str = "",
+    sort: str = "",
 ) -> dict[str, Any]:
-    """分页返回技能卡片；page 从 1 开始，透传给 SDK 的 page/size。"""
+    """分页返回技能卡片；筛选条件透传给 SDK 的上游查询参数。"""
     page = max(page, 1)
     if get_backend("skill_hub") == "sdk":
+        payload: dict[str, Any] = {"keyword": q, "page": page, "size": size}
+        if label:
+            payload["labelSlugs"] = label
+        if sort:
+            payload["sort"] = sort
         try:
-            result = await _client().list_skill_hub(
-                {"keyword": q, "page": page, "size": size}
-            )
+            result = await _client().list_skill_hub(payload)
         except ManageClientError as exc:
-            logger.warning("SkillHub 不可用，降级为空列表: %s", str(exc.detail)[:200])
-            return {"items": [], "total": 0}
+            detail = str(exc.detail)[:200]
+            logger.warning("SkillHub 不可用，降级为空列表: %s", detail)
+            return {"items": [], "total": 0, "degraded": True, "detail": detail}
+        failure = _skill_hub_failure(result)
+        if failure:
+            detail = failure[:200]
+            logger.warning("SkillHub 业务失败，降级为空列表: %s", detail)
+            return {"items": [], "total": 0, "degraded": True, "detail": detail}
         raw_cards, total = _extract_skill_hub_cards(result)
         cards = [_skill_hub_card_view(card) for card in raw_cards]
-        return {"items": cards, "total": total}
+        return {"items": cards, "total": total, "degraded": False}
     cards = await get_product_repository().list(
         "hub_cards", filters={"hub_id": hub_id, "card_type": "skill"}
     )
     if q:
         cards = [c for c in cards if q.lower() in str(c.get("name", "")).lower()]
+    if label:
+        wanted = {item.strip().lower() for item in label.split(",") if item.strip()}
+        cards = [
+            card for card in cards
+            if wanted & {
+                str(item).lower()
+                for item in (card.get("payload") or {}).get("labels") or []
+            }
+        ]
     start = (page - 1) * size
-    return {"items": cards[start : start + size], "total": len(cards)}
+    return {
+        "items": cards[start : start + size],
+        "total": len(cards),
+        "degraded": False,
+    }
 
 
 @router.get("/hub/skill/{hub_id}/cards/{card_id}")
