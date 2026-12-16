@@ -101,12 +101,16 @@ class TestAgentService(unittest.TestCase):
 
     def test_list_hides_builtin_agents_and_paginates_visible_items(self) -> None:
         def handler(_: httpx.Request) -> httpx.Response:
+            # 真实 SDK /api/manage/agents 返回驼峰字段并附带 id/appId 等内部列。
             return httpx.Response(200, json={
                 "total": 3,
                 "items": [
-                    {"agent_code": "a-1", "agent_name": "助手一"},
-                    {"agent_code": "_agent-creator", "agent_name": "智能体工厂"},
-                    {"agent_code": "a-2", "agent_name": "助手二"},
+                    {"id": 1, "appId": "default", "agentCode": "a-1",
+                     "agentName": "助手一", "agentId": "id-a1"},
+                    {"id": 8, "appId": "default", "agentCode": "_agent-creator",
+                     "agentName": "智能体工厂", "agentId": "id-creator"},
+                    {"id": 2, "appId": "default", "agentCode": "a-2",
+                     "agentName": "助手二", "agentId": "id-a2"},
                 ],
             })
 

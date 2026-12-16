@@ -12,6 +12,8 @@ from bocomadp.services.monitor_service import MonitorService
 
 
 class FakeSdkClient:
+    """报表所需的 SDK 读取端口；list_agents 返回 SDK 原始驼峰形态。"""
+
     def __init__(self) -> None:
         self.agents = [
             {"agentCode": "active", "status": 1},
@@ -67,6 +69,23 @@ class MonitorServiceTests(TestCase):
         self.assertEqual(data["active_agents"], 1)
         self.assertEqual(data["active_users"], 1)
         self.assertEqual(data["call_count"], 1)
+
+    def test_overview_excludes_builtin_agent_from_kpi(self):
+        client = FakeSdkClient()
+        client.agents = [
+            {"agentCode": "active", "status": 1},
+            {"agentCode": "_agent-creator", "status": 1},
+        ]
+
+        async def scenario() -> dict:
+            return await MonitorService(client).overview(
+                start=date(2026, 12, 1),
+                end=date(2026, 12, 3),
+            )
+
+        data = asyncio.run(scenario())
+        self.assertEqual(data["total_agents"], 1)
+        self.assertEqual(data["published_agents"], 1)
 
     def test_trend_fields(self):
         async def scenario() -> dict:

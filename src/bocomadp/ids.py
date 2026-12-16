@@ -25,7 +25,11 @@ BUILTIN_AGENT_CODES: frozenset[str] = frozenset({AGENT_CREATOR_CODE})
 
 
 def is_builtin_agent(agent_code: str | None) -> bool:
-    """判断是否为平台内置智能体。"""
+    """判断是否为平台内置智能体。
+
+    入参是平台规范字段 ``agent_code`` 的值，调用方须先完成 SDK→平台契约
+    转换；本函数不猜测字段名，避免同一概念的多形态兜底。
+    """
     return str(agent_code or "").strip() in BUILTIN_AGENT_CODES
 
 

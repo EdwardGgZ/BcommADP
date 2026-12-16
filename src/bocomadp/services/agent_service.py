@@ -189,12 +189,12 @@ class AgentService:
             limit=1000, offset=0, keyword=keyword
         )
         items, _ = self._extract_items(result)
+        # 先把 SDK 契约统一转换为平台契约（agentCode → agent_code），
+        # 再按规范字段过滤，避免对原始字典做双形态猜测。
+        platform_items = [self.to_platform(item) for item in items]
         visible = [
-            self.to_platform(item)
-            for item in items
-            if not is_builtin_agent(
-                item.get("agent_code") or item.get("agentCode")
-            )
+            item for item in platform_items
+            if not is_builtin_agent(item.get("agent_code"))
         ]
         start = max(offset, 0)
         end = start + max(limit, 0)

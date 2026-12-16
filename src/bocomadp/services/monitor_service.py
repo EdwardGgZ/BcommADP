@@ -1,7 +1,8 @@
 """平台级运营监控服务。
 
-指标全部来自 SDK 原生 manage/会话/消息接口：
-- Agent 总数、已发布/未发布：``/api/manage/agents``；
+指标来源：
+- Agent 总数、已发布/未发布：复用 ``AgentService.list_agents`` 的平台契约
+  视图（已排除内置智能体，与用户可见列表同源同口径）；
 - 活跃应用、活跃用户、调用次数：``/api/sessions``；
 - 对话轮数、模型调用次数：``/api/sessions/{id}/messages``。
 
@@ -14,6 +15,8 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from typing import Any, Protocol
+
+from .agent_service import AgentService
 
 
 class MonitorSdkClient(Protocol):
@@ -33,10 +36,11 @@ class MonitorSdkClient(Protocol):
 
 
 class MonitorService:
-    """汇总平台侧运营指标。"""
+    """汇总平台侧运营指标；agent 口径复用 AgentService，不直读 SDK 原始字典。"""
 
     def __init__(self, client: MonitorSdkClient) -> None:
         self.client = client
+        self.agents = AgentService(client)  # type: ignore[arg-type]
 
     @staticmethod
     def _day(value: Any) -> str:
@@ -94,12 +98,8 @@ class MonitorService:
         first, last = self._range(
             start=start, end=end, days=days, now=current
         )
-        result = await self.client.list_agents(limit=1000)
-        agents = [
-            dict(item)
-            for item in (result.get("items") or [])
-            if isinstance(item, dict)
-        ]
+        result = await self.agents.list_agents(limit=1000)
+        agents = [dict(item) for item in result.get("items", [])]
         sessions, _ = await self._collect(
             start=first, end=last, agent_code=agent_code
         )
