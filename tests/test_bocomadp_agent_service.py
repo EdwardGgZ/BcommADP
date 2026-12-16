@@ -99,6 +99,32 @@ class TestAgentService(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_list_hides_builtin_agents_and_paginates_visible_items(self) -> None:
+        def handler(_: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={
+                "total": 3,
+                "items": [
+                    {"agent_code": "a-1", "agent_name": "助手一"},
+                    {"agent_code": "_agent-creator", "agent_name": "智能体工厂"},
+                    {"agent_code": "a-2", "agent_name": "助手二"},
+                ],
+            })
+
+        async def run() -> tuple[dict[str, Any], dict[str, Any]]:
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(handler)
+            ) as http_client:
+                service = AgentService(ManageClient(SETTINGS, http_client))
+                first = await service.list_agents(limit=1, offset=0)
+                second = await service.list_agents(limit=1, offset=1)
+                return first, second
+
+        first, second = asyncio.run(run())
+        self.assertEqual(first["total"], 2)
+        self.assertEqual([i["agent_code"] for i in first["items"]], ["a-1"])
+        self.assertEqual([i["agent_code"] for i in second["items"]], ["a-2"])
+        self.assertNotIn("_agent-creator", [i["agent_code"] for i in first["items"] + second["items"]])
+
     def test_copy_creates_new_agent_from_source(self) -> None:
         calls: list[tuple[str, dict[str, Any] | None]] = []
 

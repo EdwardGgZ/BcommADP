@@ -8,7 +8,8 @@ import unittest
 from typing import Any
 from unittest.mock import patch
 
-from bocomadp.products import agent_factory
+from bocomadp.ids import AGENT_CREATOR_CODE
+from bocomadp.products import agent_factory, agent_tools
 from bocomadp.products.orchestration import (
     EXECUTABLE_PATTERNS,
     OrchestrationError,
@@ -356,6 +357,27 @@ class TestAgentFactory(unittest.TestCase):
         )
         self.assertEqual(
             agent_factory.auto_select_pattern("把任务拆解成子任务", 2), "TODO_LIST"
+        )
+
+    def test_creator_tool_bound_to_builtin_agent(self) -> None:
+        bindings: list[tuple[str, list[str] | None]] = []
+
+        class _RuntimeTools:
+            async def register(
+                self, name, func, *, description, json_schema, agent_codes=None
+            ) -> None:
+                bindings.append((name, agent_codes))
+
+        with patch.object(
+            agent_tools, "get_runtime_tools", return_value=_RuntimeTools()
+        ):
+            asyncio.run(agent_tools.register_platform_tools())
+
+        self.assertIn(
+            (agent_factory.TOOL_NAME, [AGENT_CREATOR_CODE]), bindings
+        )
+        self.assertEqual(
+            len([b for b in bindings if b[0] == agent_factory.TOOL_NAME]), 1
         )
 
     def test_single_agent_creation_returns_generated_code(self) -> None:

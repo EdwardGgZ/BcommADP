@@ -10,6 +10,7 @@ import logging
 from typing import Any
 
 from ..adapters.bocomagent import get_runtime_tools
+from ..ids import AGENT_CREATOR_CODE
 from .store import get_product_repository
 
 logger = logging.getLogger("bocomadp.agent_tools")
@@ -76,6 +77,6 @@ async def register_platform_tools(agent_codes: list[str] | None = None) -> None:
             "并自动创建成员智能体与意图映射"
         ),
         json_schema=CREATE_AGENT_APP_SCHEMA,
-        agent_codes=["_agent-creator"],
+        agent_codes=[AGENT_CREATOR_CODE],
     )
     logger.info("已注册 SDK 平台工具 %s / %s", TOOL_NAME, CREATE_APP_TOOL_NAME)

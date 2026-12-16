@@ -144,6 +144,14 @@
 - **THEN** MUST 使用普通 Agent + `@tool` 调用 manage API；一句话创建 MUST 支持单智能体与 7 种可执行编排模式并能自动选择
 - **AND** 复制 MUST 读取源 Agent 配置并创建新 `agent_code`，MUST NOT 复制技能、工具绑定与凭证
 
+#### Scenario: 内置智能体工厂的可见性与发布
+
+- **GIVEN** 平台配置供给的内置智能体 `_agent-creator` 用于智能工作台的对话式创建
+- **WHEN** 管理端列出智能体或对该智能体发起发布
+- **THEN** `_agent-creator` MUST NOT 出现在智能体开发、个人创建与编排成员选择的列表中
+- **AND** 发布接口 MUST 以 403 拒绝内置智能体，MUST NOT 写入市场或审批记录
+- **AND** 按 `agent_code` 读取 profile、创建会话与调用 `create_agent_app` 工厂工具 MUST 保持可用
+
 ### Requirement: 知识库与模型配置
 
 平台 MUST 提供知识库管理与文档召回闭环，并保证模型配置与实际可用模型卡一致。

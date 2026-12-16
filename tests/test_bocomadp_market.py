@@ -277,6 +277,17 @@ class TestMarketReviewFlow(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 200)
 
+    def test_builtin_agent_cannot_be_published(self) -> None:
+        self.sdk.seed("_agent-creator", owner="alice")
+        response = self._publish("_agent-creator")
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(
+            asyncio.run(self.repo.list("market_agents")), []
+        )
+        self.assertEqual(
+            asyncio.run(self.repo.list("market_reviews")), []
+        )
+
     def test_empty_market_and_template_lists_return_200(self) -> None:
         market = self._call("GET", "/api/agent/market")
         self.assertEqual(market.status_code, 200)

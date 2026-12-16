@@ -230,10 +230,11 @@
 - **发布**：仅 owner（SDK `createdBy` 取自请求头 `X-User-ID`）可提交发布/撤回发布；发布弹窗部门、系统、业务条线、说明四项必填；提交写入 `platform_market_reviews(review_type=publish, status=pending)`，市场行置 `reviewing` 并从默认市场列表隐藏；重新发布复用同一审批记录并回到待审。
 - **审批**：审批人来自 `platform_reviewers`（一行一个工号，冷启动种子 `admin`，末位保护至少保留一人）；`GET /api/agent/market/my-role` 以 `X-User-ID` 优先判定角色；非 reviewer 调用审批及名单接口 403。通过后市场行置 `published`；驳回必须填写理由，市场行置 `rejected`；已办结重复审批 409；审批通过不修改 SDK 运行态 `status`。
 - **市场可见性**：`GET /api/agent/market` 默认仅返回 `published`，管理侧查状态传 `status=all`；`GET /platform/agents` 与 `GET /platform/agents/{agent_code}` 直接回传 `publish_status`（`not_submitted/pending/approved/rejected`）、`publish_info`、`review_reason` 与在途删除状态 `delete_status=pending`。
+- **内置工厂可见性**：`_agent-creator` 是平台配置供给的内置智能体，只服务智能工作台的对话式创建；`AgentService.list_agents` MUST 将其从用户可见列表（含智能体开发、个人创建、编排成员选择）过滤，发布接口 MUST 返回 403；按 `agent_code` 读取 profile 与创建会话仍可用，工厂工具 `create_agent_app` 继续只绑定该内置 Agent。
 - **删除审批**：`DELETE /platform/agents/{agent_code}` 按状态分流——未上架直删并清理平台关联记录；发布审批中 409；已上架（或发布审批已通过）写入 `review_type=delete` 待审并由审批人决定，通过后真删 SDK 智能体并清理平台记录，驳回保留智能体。
 - **前端入口**：市场卡片对 reviewer 展示「收录」打开模板收录弹窗，模板类型仅「单个智能体（`agent`）」与「编排（`orchestration`）」；普通用户只保留「对话」。「智能体开发」按编排集合折叠展示被引用成员（成员不再单列），保留查看、编辑、调试、发布与删除能力；删除编排只删意图不删成员，被编排引用的智能体删除返回 409。
 - **模板收录与复用**：收录仅 reviewer 可操作，单智能体模板引用 `source_agent_code` 并拒绝已被编排引用的成员（422）；编排模板选择已有编排 intent，保存意图元数据与成员基础配置快照（`name/agent_type/description/system_prompt/model_name/local_tools/config_json/hitl` 等，MUST NOT 含技能、工具绑定与凭证）并记录主控映射。模板页「使用模板」经 `POST /api/agent/template/{id}/use` 复制到当前用户的无归属开发空间：单智能体模板按来源配置创建新 `agent_code`；编排模板按快照为每个成员创建新 `agent_code`、重建意图与 `sub_agent_names`/主控映射，全部新建项记录首版本，失败回滚已创建项；MUST NOT 复制技能、工具绑定与凭证；已下架模板使用返回 404。
-- **空数据契约**：市场、模板、编排及审核列表在无记录时 MUST 返回 200 与空集合（`items/agents/reviews` 为空数组、`total=0`），前端展示空状态且不得弹出请求失败提示。
+- **空数据契约**：市场、模板、编排及审核列表在无记录时 MUST 返回 200 与空集合（`items/agents/reviews` 为空数组、`total=0`），前端展示空状态且不得弹出请求失败提示；会话 AI 产物清单作为后台刷新，无产物或查询失败时前端同样不弹请求失败提示。
 - **依据**：原平台 `routers/market.py` 发布审批、`market_review_store.py` 的 `(agent_id, review_type)` 复合键、`role_store.py` reviewer 白名单、`routers/agent.py` 删除分流与 `docs/智能体发布流程.md`。
 - **Alternatives**：发布即上架（跳过审核）——与原平台市场准入口径不符，否决；用 `scene_code` 控制市场可见性——原平台 `scene_code` 仅用于 ELLM 凭证参数且无场景码应属无归属状态，否决。
 

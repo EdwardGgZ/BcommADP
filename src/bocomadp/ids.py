@@ -18,10 +18,24 @@ normalize_agent_code = validate_agent_code
 to_agent_code = validate_agent_code
 from_agent_code = validate_agent_code
 
+#: 平台内置智能体：由平台配置供给，只服务智能工作台，不进入用户可见的
+#: 开发列表与市场，也不参与发布审批。
+AGENT_CREATOR_CODE = "_agent-creator"
+BUILTIN_AGENT_CODES: frozenset[str] = frozenset({AGENT_CREATOR_CODE})
+
+
+def is_builtin_agent(agent_code: str | None) -> bool:
+    """判断是否为平台内置智能体。"""
+    return str(agent_code or "").strip() in BUILTIN_AGENT_CODES
+
+
 __all__ = [
+    "AGENT_CREATOR_CODE",
+    "BUILTIN_AGENT_CODES",
     "InvalidAgentCodeError",
     "InvalidSdkAgentIdError",
     "from_agent_code",
+    "is_builtin_agent",
     "normalize_agent_code",
     "to_agent_code",
     "validate_agent_code",

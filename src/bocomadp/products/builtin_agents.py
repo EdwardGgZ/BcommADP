@@ -11,10 +11,11 @@ from __future__ import annotations
 import logging
 
 from ..adapters.bocomagent import get_agent_directory
+from ..ids import AGENT_CREATOR_CODE
 
 logger = logging.getLogger("bocomadp.builtin_agents")
 
-AGENT_CODE = "_agent-creator"
+AGENT_CODE = AGENT_CREATOR_CODE
 AGENT_CONFIG: dict[str, object] = {
     "agent_name": "智能体工厂",
     "agent_type": "NORMAL",

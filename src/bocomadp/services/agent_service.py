@@ -10,7 +10,12 @@ import re
 from typing import Any
 
 from ..adapters.bocomagent import get_agent_config_policy
-from ..ids import from_agent_code, normalize_agent_code, to_agent_code
+from ..ids import (
+    from_agent_code,
+    is_builtin_agent,
+    normalize_agent_code,
+    to_agent_code,
+)
 from ..sdk.manage_client import ManageClient
 
 
@@ -175,11 +180,25 @@ class AgentService:
         offset: int = 0,
         keyword: str | None = None,
     ) -> dict[str, Any]:
+        """列出用户可见的 Agent；平台内置智能体不进入任何列表。
+
+        SDK 列表接口不支持排除内置项，因此先取全量再过滤，最后按平台分页
+        参数切片，保证 ``total`` 与可见项一致。
+        """
         result = await self.client.list_agents(
-            limit=limit, offset=offset, keyword=keyword
+            limit=1000, offset=0, keyword=keyword
         )
-        items, total = self._extract_items(result)
-        return {"total": total, "items": [self.to_platform(i) for i in items]}
+        items, _ = self._extract_items(result)
+        visible = [
+            self.to_platform(item)
+            for item in items
+            if not is_builtin_agent(
+                item.get("agent_code") or item.get("agentCode")
+            )
+        ]
+        start = max(offset, 0)
+        end = start + max(limit, 0)
+        return {"total": len(visible), "items": visible[start:end]}
 
     async def get_agent(self, agent_code: str) -> dict[str, Any]:
         normalized = normalize_agent_code(agent_code)

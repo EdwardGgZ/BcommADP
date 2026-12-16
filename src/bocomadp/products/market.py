@@ -16,7 +16,11 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 
 from ..config import SdkAdapterSettings
-from ..ids import InvalidAgentCodeError, normalize_agent_code
+from ..ids import (
+    InvalidAgentCodeError,
+    is_builtin_agent,
+    normalize_agent_code,
+)
 from ..scenarios import UNSCOPED_SCENE, generated_agent_code
 from ..sdk.manage_client import ManageClient, ManageClientError
 from ..services.agent_service import AgentService, AgentServiceError
@@ -372,6 +376,8 @@ async def publish_agent(
 ) -> dict[str, Any]:
     """发布 = 提交审批；仅创建者（owner）可提交，审批通过后才上架。"""
     operator = current_user(request)
+    if is_builtin_agent(agent_code):
+        raise HTTPException(status_code=403, detail="内置智能体不能发布到市场")
     agent = await _load_agent(agent_code)
     owner = str(agent.get("createdBy") or agent.get("created_by") or "").strip()
     if owner != operator:
