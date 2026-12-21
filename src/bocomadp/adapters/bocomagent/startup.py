@@ -39,3 +39,100 @@ class PlatformToolsStartup(StartupStep):
         from ...products.agent_tools import register_platform_tools
 
         await register_platform_tools()
+
+
+class WorkspacePrewarmStartup(StartupStep):
+    """本地 Docker 池启动预热（仅 WORKSPACE_BACKEND=local_docker 生效）。"""
+
+    name = "bocomadp.workspace_prewarm"
+    description = "启动期预热本地 Docker workspace 池容器与网关"
+
+    def order(self) -> int:
+        # workspace.runtime=1100 之后，配置快照/agent runner 已就绪
+        return 1150
+
+    async def init(self, ctx: StartupContext) -> None:
+        from .workspace.workspace_k8s import prewarm_local_docker_pools
+
+        await prewarm_local_docker_pools()
+
+    async def shutdown(self, ctx: StartupContext) -> None:
+        from .workspace.workspace_k8s import close_k8s_workspaces
+        from .session_slot.session_slot_workspace import close_session_slot_workspace
+
+        await close_session_slot_workspace()
+        await close_k8s_workspaces()
+
+
+class MockDataStartup(StartupStep):
+    """非生产环境种入固定测试身份与业务样例。"""
+
+    name = "bocomadp.mock_data"
+    description = "种入 mock 身份与市场/审核/并发样例（生产跳过）"
+
+    def order(self) -> int:
+        # manage.tables=200 之后建表完成；config.snapshot=400 之前角色即可用。
+        return 210
+
+    async def init(self, ctx: StartupContext) -> None:
+        from ...products.mock_data import ensure_mock_data
+
+        await ensure_mock_data()
+
+
+class PlatformConfigStartup(StartupStep):
+    """启动期平台配置校验（prd 非法配置终止启动）。"""
+
+    name = "bocomadp.config_validate"
+    description = "校验平台运行配置并输出非生产告警"
+    critical = True
+
+    def order(self) -> int:
+        # infra.boot=100，manage.tables=200 之前
+        return 120
+
+    async def init(self, ctx: StartupContext) -> None:
+        import logging
+
+        from ...config import PlatformSettings
+
+        for warning in PlatformSettings.from_env().validate():
+            logging.getLogger("bocomadp.config").warning(warning)
+
+
+class ConcurrencyRuntimeStartup(StartupStep):
+    """启动期把并发配置真源回填到闸机/池大小热层。"""
+
+    name = "bocomadp.concurrency_runtime"
+    description = "回填并发限额真源到 Redis 热层"
+
+    def order(self) -> int:
+        return 1120
+
+    async def init(self, ctx: StartupContext) -> None:
+        from .concurrency.concurrency_config import sync_runtime
+
+        await sync_runtime()
+
+
+class PlatformRuntimeStartup(StartupStep):
+    """平台运行态装配自检与定时任务启动。"""
+
+    name = "bocomadp.runtime_lifecycle"
+    description = "校验 Agent 工厂装配并启动平台定时任务"
+    critical = True
+
+    def order(self) -> int:
+        return 1160
+
+    async def init(self, ctx: StartupContext) -> None:
+        from ...bootstrap import assert_agent_factories
+        from ...products.schedules import start_scheduler
+
+        assert_agent_factories()
+        await start_scheduler()
+
+    async def shutdown(self, ctx: StartupContext) -> None:
+        from ...products.schedules import stop_scheduler
+
+        await stop_scheduler()

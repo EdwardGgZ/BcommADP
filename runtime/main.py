@@ -19,6 +19,9 @@ sys.path.insert(0, str(_RUNTIME_DIR))
 import uvicorn  # noqa: E402
 
 import micro_config  # noqa: E402,F401
+from bocomagent.app.logging_setup import setup_logging  # noqa: E402
+
+setup_logging()
 from bocomagent.app.main import create_app  # noqa: E402
 from bocomagent.providers import EllmChatModel  # noqa: E402
 
@@ -36,18 +39,24 @@ from bocomadp.products.orchestration import router as orchestration_router  # no
 from bocomadp.products.tools import router as tools_router  # noqa: E402
 from bocomadp.products.tts import router as tts_router  # noqa: E402
 from bocomadp.products.usage import router as usage_router  # noqa: E402
+from bocomadp.products.transfer import router as transfer_router  # noqa: E402
 from bocomadp.routers.agent import router as platform_agent_router  # noqa: E402
 from bocomadp.routers.monitor import router as platform_monitor_router  # noqa: E402
 from bocomadp.routers.scenarios import router as platform_scenarios_router  # noqa: E402
 from bocomadp.routers.versions import router as platform_versions_router  # noqa: E402
 
 ensure_patch_ready()
-from bocomadp.adapters.bocomagent.workspace_k8s import (  # noqa: E402
+from bocomadp.adapters.bocomagent.workspace.workspace_k8s import (  # noqa: E402
     install_k8s_workspace_support,
 )
 
 install_k8s_workspace_support()
 app = create_app()
+from bocomadp.adapters.bocomagent.concurrency.chat_concurrency_guard import (  # noqa: E402
+    install_chat_concurrency_guard,
+)
+
+install_chat_concurrency_guard(app)
 app.include_router(platform_agent_router)
 app.include_router(platform_scenarios_router)
 app.include_router(platform_versions_router)
@@ -66,35 +75,8 @@ app.include_router(skillhub_router)
 app.include_router(orchestration_router)
 app.include_router(usage_router)
 app.include_router(tts_router)
+app.include_router(transfer_router)
 
-
-@app.on_event("startup")
-def _assert_agent_factories_on_startup() -> None:
-    assert_agent_factories()
-
-
-@app.on_event("startup")
-def _validate_platform_runtime_config() -> None:
-    import logging
-
-    from bocomadp.config import PlatformSettings
-
-    for warning in PlatformSettings.from_env().validate():
-        logging.getLogger("bocomadp.config").warning(warning)
-
-
-@app.on_event("startup")
-async def _start_product_scheduler() -> None:
-    from bocomadp.products.schedules import start_scheduler
-
-    await start_scheduler()
-
-
-@app.on_event("shutdown")
-async def _close_k8s_workspaces() -> None:
-    from bocomadp.adapters.bocomagent.workspace_k8s import close_k8s_workspaces
-
-    await close_k8s_workspaces()
 
 _models_dir = Path("./models")
 if _models_dir.is_dir():

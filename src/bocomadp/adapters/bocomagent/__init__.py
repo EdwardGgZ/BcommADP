@@ -41,7 +41,7 @@ __all__ = [
 
 @lru_cache(maxsize=1)
 def get_agent_directory() -> AgentDirectoryPort:
-    from .directory import BocomAgentDirectory
+    from .ports.directory import BocomAgentDirectory
 
     return BocomAgentDirectory()
 
@@ -55,58 +55,55 @@ def get_agent_config_policy() -> AgentConfigPort:
 
 @lru_cache(maxsize=1)
 def get_runtime_config() -> RuntimeConfigPort:
-    from .runtime_config import BocomAgentRuntimeConfig
+    from .ports.runtime_config import BocomAgentRuntimeConfig
 
     return BocomAgentRuntimeConfig()
 
 
 @lru_cache(maxsize=1)
 def get_hitl_status() -> HitlStatusPort:
-    from .hitl import BocomAgentHitlStatus
+    from .ports.hitl import BocomAgentHitlStatus
 
     return BocomAgentHitlStatus()
 
 
 @lru_cache(maxsize=1)
 def get_user_org() -> UserOrgPort:
-    from .user_org import BocomAgentUserOrg
+    from .ports.user_org import BocomAgentUserOrg
 
     return BocomAgentUserOrg()
 
 
 @lru_cache(maxsize=1)
 def get_runtime_tools() -> RuntimeToolsPort:
-    from .runtime_tools import BocomAgentRuntimeTools
+    from .ports.runtime_tools import BocomAgentRuntimeTools
 
     return BocomAgentRuntimeTools()
 
 
 @lru_cache(maxsize=1)
 def get_bootstrap() -> BootstrapPort:
-    from .bootstrap import BocomAgentBootstrap
+    from .ports.bootstrap import BocomAgentBootstrap
 
     return BocomAgentBootstrap()
 
 
-    return BocomAgentSkillAssets()
-
-
 @lru_cache(maxsize=1)
 def get_workspace_files() -> WorkspaceFilesPort:
-    from .workspace_files import BocomAgentWorkspaceFiles
+    from .workspace.workspace_files import BocomAgentWorkspaceFiles
 
     return BocomAgentWorkspaceFiles()
 
 
 @lru_cache(maxsize=1)
 def get_session_context() -> SessionContextPort:
-    from .session_context import BocomAgentSessionContext
+    from .ports.session_context import BocomAgentSessionContext
 
     return BocomAgentSessionContext()
 
 
 @lru_cache(maxsize=1)
 def get_skill_hub() -> SkillHubPort:
-    from .skill_hub import BocomAgentSkillHub
+    from .ports.skill_hub import BocomAgentSkillHub
 
     return BocomAgentSkillHub()

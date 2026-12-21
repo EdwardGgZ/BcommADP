@@ -56,14 +56,13 @@ class BocomAgentWorkspaceFiles:
         if not self.enabled() or not session_id:
             return None
         backend_name = _configured_backend()
-        if backend_name not in ("local", "docker", "e2b", "k8s"):
+        if backend_name not in ("local", "docker", "e2b", "k8s", "local_docker"):
             return None
-        if backend_name == "k8s":
+        if backend_name in ("k8s", "local_docker"):
             workspace = await get_k8s_workspace(
                 user_id=user_id,
                 agent_code=agent_code,
                 session_id=session_id,
-                isolation=isolation,
             )
             workdir = str(getattr(workspace, "workdir", "/workspace"))
             backend = workspace.get_backend()
@@ -91,14 +90,13 @@ class BocomAgentWorkspaceFiles:
         if not self.enabled() or not session_id:
             return []
         backend_name = _configured_backend()
-        if backend_name not in ("local", "docker", "e2b", "k8s"):
+        if backend_name not in ("local", "docker", "e2b", "k8s", "local_docker"):
             return []
-        if backend_name == "k8s":
+        if backend_name in ("k8s", "local_docker"):
             workspace = await get_k8s_workspace(
                 user_id=user_id,
                 agent_code=agent_code,
                 session_id=session_id,
-                isolation=isolation,
             )
             workdir = str(getattr(workspace, "workdir", "/workspace"))
             backend = workspace.get_backend()
@@ -143,14 +141,13 @@ class BocomAgentWorkspaceFiles:
         if not self.enabled() or not session_id:
             return None
         backend_name = _configured_backend()
-        if backend_name not in ("local", "docker", "e2b", "k8s"):
+        if backend_name not in ("local", "docker", "e2b", "k8s", "local_docker"):
             return None
-        if backend_name == "k8s":
+        if backend_name in ("k8s", "local_docker"):
             workspace = await get_k8s_workspace(
                 user_id=user_id,
                 agent_code=agent_code,
                 session_id=session_id,
-                isolation=isolation,
             )
             workdir = str(getattr(workspace, "workdir", "/workspace"))
             backend = workspace.get_backend()
