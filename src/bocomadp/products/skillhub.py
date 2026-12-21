@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi import File, Form, HTTPException, Request, UploadFile
 
 from ..config import SdkAdapterSettings
 from ..sdk.manage_client import ManageClient, ManageClientError
@@ -20,9 +20,9 @@ from ..services.skill_service import (
     SkillService,
     SkillServiceError,
 )
-from .identity import current_user
+from .identity import current_user, platform_router
 
-router = APIRouter(prefix="/api", tags=["platform-skillhub"])
+router = platform_router(prefix="/api", tags=["platform-skillhub"])
 
 
 def _skill_service() -> SkillService:
@@ -109,13 +109,10 @@ async def upload_skill(
     skill_code: str = Form(""),
     skill_name: str = Form(""),
     description: str = Form(""),
-    user_code: str = Form("admin"),
 ) -> dict[str, Any]:
     """接收 SKILL.md 或技能归档，保存到当前用户私有技能空间。"""
     raw = await file.read()
-    operator = current_user(
-        request, fallback=(user_code or "").strip() or "admin"
-    )
+    operator = current_user(request)
     try:
         skill = await _skill_service().create_private_from_upload(
             operator,

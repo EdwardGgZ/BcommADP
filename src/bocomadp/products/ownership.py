@@ -1,7 +1,7 @@
 """智能体 owner 访问控制。
 
 平台对智能体的列表与编辑按 owner 隔离：``created_by`` 记录创建者
-（由管理端创建时通过 ``X-User-ID`` 传入），只有 owner 或审批人
+（由平台从可信 GUWP 身份取得），只有 owner 或审批人
 （reviewer 角色）可以查看详情与修改配置；对话侧保持开放，由运行态
 自行解析智能体。
 """
@@ -31,21 +31,24 @@ def agent_owner(agent: dict[str, Any]) -> str:
     return str(agent.get("created_by") or "").strip()
 
 
+async def has_full_access(operator: str) -> bool:
+    """审批人/管理员（admin 隐含 reviewer）具备跨 owner 全量视角；运维/精选不含此例外。"""
+    return await is_reviewer(operator)
+
+
 async def visible_owner(operator: str) -> str | None:
-    """返回列表/报表的可见 owner 范围：审批人返回 None（全量），否则本人。"""
-    return None if await is_reviewer(operator) else operator
+    """返回列表/报表的可见 owner 范围：审批人/管理员全量，否则本人。"""
+    return None if await has_full_access(operator) else operator
 
 
-async def request_scope(
-    request: Any, *, fallback: str = "admin"
-) -> tuple[str, bool]:
-    """返回 ``(operator, all_access)``；审批人 all_access=True。"""
-    operator = current_user(request, fallback=fallback)
-    return operator, await is_reviewer(operator)
+async def request_scope(request: Any) -> tuple[str, bool]:
+    """返回 ``(operator, all_access)``；审批人/管理员 all_access=True。"""
+    operator = current_user(request)
+    return operator, await has_full_access(operator)
 
 
-async def visible_owner_for_request(request: Any, *, fallback: str = "admin") -> str | None:
-    operator, all_access = await request_scope(request, fallback=fallback)
+async def visible_owner_for_request(request: Any) -> str | None:
+    operator, all_access = await request_scope(request)
     return None if all_access else operator
 
 
@@ -103,7 +106,7 @@ async def require_record_access(
     owner = record_owner(record)
     if owner and owner == operator:
         return record
-    if allow_reviewer and await is_reviewer(operator):
+    if allow_reviewer and await has_full_access(operator):
         return record
     raise OwnershipError(resource, code or str(record.get("id") or ""))
 
@@ -120,6 +123,6 @@ async def require_agent_owner(
     owner = agent_owner(agent)
     if owner and owner == operator:
         return agent
-    if allow_reviewer and await is_reviewer(operator):
+    if allow_reviewer and await has_full_access(operator):
         return agent
     raise OwnershipError("智能体", agent_code)

@@ -8,9 +8,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field
 
-from .identity import current_user, require_reviewer
+from ..adapters.bocomagent.concurrency import concurrency_config
+from ..sdk.manage_client import ManageClient, ManageClientError
+from .identity import current_user, platform_router, require_operator
 from .ownership import (
     OwnershipError,
     require_record_access,
@@ -19,9 +22,17 @@ from .ownership import (
 )
 from .store import get_product_repository, new_id, now_iso
 
-router = APIRouter(prefix="/api", tags=["platform-usage"])
-LIMITS = "concurrency_limits"
+router = platform_router(prefix="/api", tags=["platform-usage"])
 USAGE = "usage_records"
+
+
+def _normalize_target(target_type: str, target_code: str) -> tuple[str, str]:
+    from ..adapters.bocomagent.concurrency.concurrency_target import normalize_target
+
+    try:
+        return normalize_target(target_type, target_code)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 def _view(record: dict[str, Any]) -> dict[str, Any]:
@@ -38,82 +49,141 @@ def _http_ownership_error(exc: OwnershipError) -> HTTPException:
     return HTTPException(status_code=exc.status_code, detail=str(exc))
 
 
-# ── 并发限额（审批人/管理员管理）──────────────────────────────
+# ── 并发限额（审批人/管理员管理，按 agent | orchestration 目标）──
 
-@router.get("/agents/limits")
-async def list_limits(request: Request) -> dict[str, Any]:
-    await require_reviewer(request)
-    records = await get_product_repository().list(LIMITS)
-    return {"items": [_view(r) for r in records], "total": len(records)}
+class ConcurrencyLimitPayload(BaseModel):
+    """并发限额配置负载：允许部分字段，未提供字段保留现有值。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    max_running: int | None = Field(default=None, ge=0)
+    max_active_pods: int | None = Field(default=None, ge=0)
 
 
-@router.get("/agents/{agent_code}/concurrency")
-async def get_concurrency(agent_code: str, request: Request) -> dict[str, Any]:
-    await require_reviewer(request)
-    records = await get_product_repository().list(
-        LIMITS, filters={"agent_code": agent_code}
+class ConcurrencySettingsPayload(BaseModel):
+    """平台级并发配置负载：全局/单用户/调试池/业务池总容量。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    global_max_running: int | None = Field(default=None, ge=0)
+    max_running_per_user: int | None = Field(default=None, ge=0)
+    debug_pool_max_running: int | None = Field(default=None, ge=0)
+    debug_pool_max_active_pods: int | None = Field(default=None, ge=0)
+    business_pool_max_active_pods: int | None = Field(default=None, ge=0)
+
+
+async def _require_target_exists(target_type: str, target_code: str) -> None:
+    """校验并发目标真实存在，避免为不存在的 agent/编排落脏配置。"""
+    from ..config import SdkAdapterSettings
+    from ..services.agent_service import AgentService, AgentServiceError
+    from .orchestration import OrchestrationError, OrchestrationService
+
+    from .market import is_agent_published
+
+    client = ManageClient(SdkAdapterSettings.from_env())
+    try:
+        if target_type == "agent":
+            await AgentService(client).get_agent(target_code)
+            if not await is_agent_published(target_code):
+                raise HTTPException(
+                    status_code=403,
+                    detail="仅已发布智能体可配置并发上限",
+                )
+        else:
+            view = await OrchestrationService(client).get_orchestration(
+                target_code, include_all=True
+            )
+            if int(view.get("status", 1) or 0) == 0:
+                raise HTTPException(
+                    status_code=403,
+                    detail="仅启用中的编排可配置并发上限",
+                )
+    except ManageClientError as exc:
+        if exc.status_code == 404:
+            raise HTTPException(
+                status_code=404,
+                detail=f"并发目标不存在：{target_type}/{target_code}",
+            ) from exc
+        raise HTTPException(
+            status_code=502,
+            detail=f"并发目标校验失败：{exc.detail}",
+        ) from exc
+    except (AgentServiceError, OrchestrationError) as exc:
+        raise HTTPException(
+            status_code=404,
+            detail=f"并发目标不存在：{target_type}/{target_code}",
+        ) from exc
+
+
+@router.get("/concurrency-settings")
+async def get_concurrency_settings(request: Request) -> dict[str, Any]:
+    await require_operator(request)
+    return await concurrency_config.get_global_limits()
+
+
+@router.put("/concurrency-settings")
+async def set_concurrency_settings(
+    payload: ConcurrencySettingsPayload, request: Request
+) -> dict[str, Any]:
+    operator = await require_operator(request)
+    try:
+        return await concurrency_config.save_global_limits(
+            payload.model_dump(exclude_none=True), operator=operator
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/concurrency-limits")
+async def list_concurrency_limits(request: Request) -> dict[str, Any]:
+    await require_operator(request)
+    items = await concurrency_config.list_concurrency()
+    return {"items": items, "total": len(items)}
+
+
+@router.get("/concurrency-limits/{target_type}/{target_code}")
+async def get_concurrency_limit(
+    target_type: str, target_code: str, request: Request
+) -> dict[str, Any]:
+    await require_operator(request)
+    normalized_type, code = _normalize_target(target_type, target_code)
+    return await concurrency_config.get_concurrency(
+        code, target_type=normalized_type
     )
-    if not records:
-        return {"agent_code": agent_code, "limit": 10, "chat_limit": 5}
-    return _view(records[0])
 
 
-async def _save_concurrency(
-    agent_code: str, payload: dict[str, Any], *, operator: str
+@router.put("/concurrency-limits/{target_type}/{target_code}")
+async def set_concurrency_limit(
+    target_type: str,
+    target_code: str,
+    payload: ConcurrencyLimitPayload,
+    request: Request,
 ) -> dict[str, Any]:
-    repo = get_product_repository()
-    records = await repo.list(LIMITS, filters={"agent_code": agent_code})
-    data = dict(payload)
-    data["agent_code"] = agent_code
-    if records:
-        updated = await repo.update(LIMITS, records[0]["id"], {"payload": data})
-        return _view(updated or records[0])
-    record = {
-        "id": new_id(),
-        "user_id": operator,
-        "agent_code": agent_code,
-        "payload": data,
-        "created_at": now_iso(),
-        "updated_at": now_iso(),
-    }
-    await repo.insert(LIMITS, record)
-    return _view(record)
+    operator = await require_operator(request)
+    normalized_type, code = _normalize_target(target_type, target_code)
+    await _require_target_exists(normalized_type, code)
+    try:
+        return await concurrency_config.save_concurrency(
+            code,
+            payload.model_dump(exclude_unset=True, exclude_none=True),
+            operator=operator,
+            target_type=normalized_type,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-@router.put("/agents/{agent_code}/concurrency")
-async def set_concurrency(
-    agent_code: str, payload: dict[str, Any], request: Request
-) -> dict[str, Any]:
-    operator = await require_reviewer(request)
-    return await _save_concurrency(agent_code, payload, operator=operator)
-
-
-@router.delete("/agents/{agent_code}/concurrency", status_code=204)
-async def delete_concurrency(agent_code: str, request: Request) -> None:
-    await require_reviewer(request)
-    repo = get_product_repository()
-    for record in await repo.list(LIMITS, filters={"agent_code": agent_code}):
-        await repo.delete(LIMITS, record["id"])
-
-
-@router.get("/agents/chat-concurrency")
-async def list_chat_concurrency(request: Request) -> dict[str, Any]:
-    return await list_limits(request)
-
-
-@router.put("/agents/chat-concurrency")
-async def set_chat_concurrency(
-    payload: dict[str, Any], request: Request
-) -> dict[str, Any]:
-    operator = await require_reviewer(request)
-    return await _save_concurrency(
-        str(payload.get("agent_code") or ""), payload, operator=operator
+@router.delete(
+    "/concurrency-limits/{target_type}/{target_code}", status_code=204
+)
+async def delete_concurrency_limit(
+    target_type: str, target_code: str, request: Request
+) -> None:
+    await require_operator(request)
+    normalized_type, code = _normalize_target(target_type, target_code)
+    await concurrency_config.delete_concurrency(
+        code, target_type=normalized_type
     )
-
-
-@router.delete("/agents/chat-concurrency/{agent_code}", status_code=204)
-async def delete_chat_concurrency(agent_code: str, request: Request) -> None:
-    await delete_concurrency(agent_code, request)
 
 
 # ── 用量统计（按 owner 隔离）──────────────────────────────────
@@ -218,3 +288,35 @@ async def usage_history(
 @router.get("/sessions/limit")
 async def sessions_limit() -> dict[str, Any]:
     return {"limit": 100, "used": 0, "remaining": 100}
+
+
+@router.get("/agent-sessions")
+async def list_agent_sessions(
+    request: Request,
+    agent_code: str = "",
+    limit: int = 10,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """按当前用户与智能体列出历史会话（智能体市场"对话过的智能体"入口）。
+
+    SDK 原生 ``GET /api/sessions`` 只按用户归属过滤，不区分智能体；本端点
+    以调用方身份透传读取该用户会话后按 ``agentCode`` 过滤并分页。路径独立于
+    SDK 的 ``/sessions/{id}``，避免被其通配路由吞掉。身份由 SDK 网关从
+    ``guwp-token`` 解析，与会话所属 userCode 天然一致。
+    """
+    agent = agent_code.strip()
+    try:
+        sessions = await ManageClient().list_sdk_sessions_for_user(
+            dict(request.headers), limit=1000
+        )
+    except ManageClientError as exc:
+        raise HTTPException(status_code=502, detail=exc.detail) from exc
+    owned = [
+        item for item in (sessions or [])
+        if isinstance(item, dict) and (not agent or item.get("agentCode") == agent)
+    ]
+    owned.sort(key=lambda item: str(item.get("updatedAt") or ""), reverse=True)
+    return {
+        "sessions": owned[offset:offset + limit],
+        "total": len(owned),
+    }

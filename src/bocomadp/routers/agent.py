@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import HTTPException, Request
 
 from ..config import PlatformSettings, SdkAdapterSettings
 from ..identity import InvalidAgentCodeError
@@ -15,7 +15,11 @@ from ..products.credentials import (
     resolve_agent_scene_code,
     unbind_scene,
 )
-from ..products.identity import DEFAULT_USER, current_user, is_reviewer
+from ..products.identity import (
+    current_user,
+    is_reviewer,
+    platform_router,
+)
 from ..products.market import attach_publish_state, delete_agent_with_review
 from ..products.orchestration import OrchestrationError, OrchestrationService
 from ..products.ownership import OwnershipError, require_agent_owner
@@ -38,7 +42,7 @@ from ..services.tool_service import ToolService
 from ..storage import new_repository
 from ..versions import AgentVersionService, AgentVersionServiceError
 
-router = APIRouter(prefix="/platform/agents", tags=["platform-agents"])
+router = platform_router(prefix="/platform/agents", tags=["platform-agents"])
 
 logger = logging.getLogger("bocomadp.agent_routes")
 
@@ -91,9 +95,9 @@ def _agent_code(value: object) -> str:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-def _operator(request: Request) -> str | None:
-    """当前操作人：创建/复制时透传给 SDK 作为 created_by，供发布 owner 校验。"""
-    return current_user(request, fallback="") or None
+def _operator(request: Request) -> str:
+    """当前操作人：取 SDK 认证后的可信身份，透传给 SDK 作为 created_by。"""
+    return current_user(request)
 
 
 async def _require_owner(
@@ -128,9 +132,14 @@ def _skill_http_error(exc: Exception) -> HTTPException:
 
 
 def _sdk_payload(payload: dict[str, Any], scene_code: str) -> dict[str, Any]:
-    """把统一场景码写入 SDK 载荷；无场景时清空，避免落到全局 ELLM 场景。"""
+    """把场景码与运行态写入 SDK 载荷。
+
+    SDK 的 ``agent_config.status`` 默认为 0，运行注册表只装载 1；平台没有
+    “停用一个智能体”的产品状态，因此创建/复制都按可运行状态写入。
+    """
     body = dict(payload)
     body["scene_code"] = "" if scene_code == UNSCOPED_SCENE else scene_code
+    body["status"] = 1
     return body
 
 
@@ -308,13 +317,11 @@ async def get_agent_scene(agent_code: str, request: Request) -> dict[str, str]:
 
 
 async def _after_create(
-    agent_code: str, scene_code: str, operator: str | None
+    agent_code: str, scene_code: str, operator: str
 ) -> None:
     """创建/复制成功后的平台侧收尾：场景凭证绑定与首版本记录。"""
     if scene_code != UNSCOPED_SCENE:
-        await bind_scene(
-            agent_code, scene_code, user_id=operator or DEFAULT_USER
-        )
+        await bind_scene(agent_code, scene_code, user_id=operator)
     try:
         await _version_service().record_sdk_state(
             agent_code, scene_code=scene_code
@@ -441,7 +448,7 @@ async def record_agent_version(agent_code: str, request: Request) -> dict[str, A
 @router.delete("/{agent_code}", status_code=204)
 async def delete_agent(agent_code: str, request: Request) -> None:
     """删除智能体：已上架转删除审批，未上架直接真删（对齐原平台）。"""
-    await delete_agent_with_review(agent_code, operator=_operator(request) or "")
+    await delete_agent_with_review(agent_code, operator=_operator(request))
 
 
 @router.post("/{source_agent_code}/copy")

@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import HTTPException, Request
 
 from ..capabilities import get_backend
 from ..config import SdkAdapterSettings
@@ -25,7 +25,7 @@ from ..services.skill_service import (
     SkillService,
     SkillServiceError,
 )
-from .identity import current_user
+from .identity import current_user, platform_router
 from .ownership import (
     OwnershipError,
     owner_filters,
@@ -34,7 +34,7 @@ from .ownership import (
 )
 from .store import get_product_repository, new_id, now_iso
 
-router = APIRouter(prefix="/api", tags=["platform-tools"])
+router = platform_router(prefix="/api", tags=["platform-tools"])
 logger = logging.getLogger("bocomadp.products.tools")
 
 MCP = "mcps"

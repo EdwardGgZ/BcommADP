@@ -10,13 +10,15 @@
 
 from __future__ import annotations
 
+import logging
 import secrets
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import HTTPException, Request
 
-from ..config import SdkAdapterSettings
+from ..config import PlatformSettings, SdkAdapterSettings
 from ..ids import (
+    AGENT_CREATOR_CODE,
     InvalidAgentCodeError,
     is_builtin_agent,
     normalize_agent_code,
@@ -25,7 +27,12 @@ from ..scenarios import UNSCOPED_SCENE, generated_agent_code
 from ..sdk.manage_client import ManageClient, ManageClientError
 from ..services.agent_service import AgentService, AgentServiceError
 from .credentials import record_first_version
-from .identity import current_user, require_reviewer
+from .identity import (
+    current_user,
+    platform_router,
+    require_curator,
+    require_reviewer,
+)
 from .orchestration import (
     EXECUTABLE_PATTERNS,
     OrchestrationError,
@@ -34,7 +41,9 @@ from .orchestration import (
 )
 from .store import get_product_repository, new_id, now_iso
 
-router = APIRouter(prefix="/api", tags=["platform-market"])
+logger = logging.getLogger("bocomadp.products.market")
+
+router = platform_router(prefix="/api", tags=["platform-market"])
 MARKET = "market_agents"
 REVIEWS = "market_reviews"
 TEMPLATES = "templates"
@@ -53,6 +62,59 @@ MARKET_REJECTED = "rejected"
 
 def _service() -> AgentService:
     return AgentService(ManageClient(SdkAdapterSettings.from_env()))
+
+
+async def is_agent_published(agent_code: str) -> bool:
+    """智能体是否已通过发布审批并上架（市场名单有 published 行）。
+
+    生产环境工作台助手不经市场发布，直接按业务目标处理，避免所有用户
+    会话被判为调试池。其余目标只认市场名单；查询失败按未过审处理。
+    """
+    code = normalize_agent_code(agent_code)
+    if code == AGENT_CREATOR_CODE and PlatformSettings.from_env().is_production:
+        return True
+    try:
+        records = await get_product_repository().list(
+            MARKET, filters={"agent_code": code}
+        )
+    except Exception:  # noqa: BLE001 - 审批状态查询失败时保守限流
+        logger.warning(
+            "market: approval lookup failed for %s", code, exc_info=True
+        )
+        return False
+    return any(
+        str(record.get("status") or "") == MARKET_PUBLISHED
+        for record in records
+    )
+
+
+async def ensure_default_concurrency(agent_code: str, operator: str) -> None:
+    """发布通过时落默认并发配置（已有配置不覆盖）。"""
+    from ..adapters.bocomagent.concurrency import concurrency_config
+
+    code = normalize_agent_code(agent_code)
+    current = await concurrency_config.get_concurrency(code)
+    if current.get("configured"):
+        return
+    await concurrency_config.save_concurrency(
+        code,
+        {"max_running": concurrency_config.default_target_max_running()},
+        operator=operator,
+    )
+
+
+async def apply_publish_concurrency(
+    agent_code: str, values: dict[str, int] | None, operator: str
+) -> None:
+    """审批通过后应用并发配置：导入包有值则覆盖，否则落默认。"""
+    from ..adapters.bocomagent.concurrency import concurrency_config
+
+    if not values:
+        await ensure_default_concurrency(agent_code, operator)
+        return
+    await concurrency_config.save_concurrency(
+        normalize_agent_code(agent_code), values, operator=operator
+    )
 
 
 async def _load_agent(
@@ -183,17 +245,37 @@ _AGENT_SCOPED_DOMAINS: tuple[str, ...] = (
     "agent_credentials",
     "agent_skills",
     "schedules",
-    "concurrency_limits",
 )
 
 
 async def purge_agent_records(agent_code: str) -> None:
-    """真删智能体后清理平台侧关联记录，避免残留待办或旧配置。"""
+    """真删智能体后清理平台记录与运行时资源，避免残留待办或旧配置。
+
+    平台记录按 agent_code 逐域清除；并发真源行按 ``target_type=agent`` +
+    ``target_code=agent_code`` 清除。适配层回收运行时状态：两 Redis 并发热层
+    + 池缓存，以及 K8s 温池（Pod + 共享 PVC）。失败只记录日志，不阻断删除主流程。
+    """
+    from ..adapters.bocomagent.concurrency import concurrency_config
+    from ..adapters.bocomagent.workspace.workspace_k8s import cleanup_agent_pool
+
     repo = get_product_repository()
     for domain in _AGENT_SCOPED_DOMAINS:
         for record in await repo.list(domain, filters={"agent_code": agent_code}):
             await repo.delete(domain, record["id"])
+    for record in await repo.list(
+        "concurrency_limits",
+        filters={"target_type": "agent", "target_code": agent_code},
+    ):
+        await repo.delete("concurrency_limits", record["id"])
 
+    try:
+        await concurrency_config.release_runtime(agent_code)
+    except Exception:  # noqa: BLE001 - 并发热层回收失败不影响删除
+        logger.warning("purge concurrency runtime failed (agent=%s)", agent_code, exc_info=True)
+    try:
+        await cleanup_agent_pool(agent_code)
+    except Exception:  # noqa: BLE001 - K8s 池回收失败不影响删除
+        logger.warning("purge k8s pool failed (agent=%s)", agent_code, exc_info=True)
 
 
 def _manage_client() -> ManageClient:
@@ -338,10 +420,15 @@ async def list_market(
 
 @router.get("/agent/market/featured")
 async def featured_agents() -> dict[str, Any]:
+    """平台精品：仅返回业务人员精选上架（featured=true）的已发布智能体。"""
     records = await get_product_repository().list(
         MARKET, filters={"status": MARKET_PUBLISHED}
     )
-    return {"items": [_view(r) for r in records[:10]], "total": len(records)}
+    featured = [
+        r for r in records
+        if (r.get("payload") or {}).get("featured") is True
+    ]
+    return {"items": [_view(r) for r in featured], "total": len(featured)}
 
 
 @router.get("/agent/market/tags")
@@ -378,6 +465,11 @@ def _publish_profile(payload: dict[str, Any]) -> dict[str, str]:
     return profile
 
 
+def _developer_publish_enabled() -> bool:
+    """生产部署只走导入审批上架，不开放开发者提交发布。"""
+    return not PlatformSettings.from_env().is_production
+
+
 @router.post("/agent/market/{agent_code}/publish")
 async def publish_agent(
     agent_code: str, payload: dict[str, Any], request: Request
@@ -386,6 +478,11 @@ async def publish_agent(
     operator = current_user(request)
     if is_builtin_agent(agent_code):
         raise HTTPException(status_code=403, detail="内置智能体不能发布到市场")
+    if not _developer_publish_enabled():
+        raise HTTPException(
+            status_code=403,
+            detail="生产服务不支持开发者提交发布，智能体须经导入审批上架",
+        )
     agent = await _load_agent(agent_code)
     owner = str(agent.get("created_by") or "").strip()
     if owner != operator:
@@ -412,7 +509,11 @@ async def publish_agent(
     records = await repo.list(MARKET, filters={"agent_code": agent_code})
     if records:
         # 已在市场或待审中的重新发布：先回到待审（市场默认只展示 published，
-        # 未审核的新配置不会继续对外展示）
+        # 未审核的新配置不会继续对外展示）；精选标记由业务人员维护，重新发布不清除。
+        old_payload = dict(records[0].get("payload") or {})
+        for key in ("featured", "featured_by"):
+            if key in old_payload:
+                market_payload[key] = old_payload[key]
         record = await repo.update(
             MARKET,
             records[0]["id"],
@@ -556,6 +657,22 @@ async def _decide(
     if review.get("status") != STATUS_PENDING:
         raise HTTPException(status_code=409, detail="该申请已办结，不能重复审批")
     review_payload = dict(review.get("payload") or {})
+    publish_concurrency: dict[str, int] | None = None
+    if review_type == REVIEW_TYPE_PUBLISH and decision == STATUS_APPROVED:
+        from ..adapters.bocomagent.concurrency import concurrency_config
+
+        try:
+            publish_concurrency = concurrency_config.validate_target_concurrency(
+                review_payload.get("concurrency")
+            )
+            preview = await concurrency_config.preview_concurrency(
+                agent_code, publish_concurrency
+            )
+            await concurrency_config.check_business_capacity(
+                "agent", agent_code, preview["max_active_pods"]
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
     review_payload.update({
         "reviewer": reviewer,
         "reason": reason,
@@ -588,6 +705,10 @@ async def _decide(
                 "created_at": now_iso(),
                 "updated_at": now_iso(),
             })
+        if decision == STATUS_APPROVED:
+            await apply_publish_concurrency(
+                agent_code, publish_concurrency, reviewer
+            )
     elif decision == STATUS_APPROVED:
         # 删除审批通过才真删：先删 SDK 智能体，再清市场与审批等平台记录
         await _ensure_not_in_orchestration(agent_code)
@@ -638,8 +759,10 @@ async def update_market_agent(
     )
     if not records:
         raise HTTPException(status_code=404, detail="market agent not found")
+    merged = dict(records[0].get("payload") or {})
+    merged.update(payload)
     updated = await repo.update(
-        MARKET, records[0]["id"], {"payload": payload}
+        MARKET, records[0]["id"], {"payload": merged}
     )
     return _view(updated or records[0])
 
@@ -652,6 +775,43 @@ async def unpublish_agent(agent_code: str) -> None:
         MARKET, filters={"agent_code": agent_code, "status": MARKET_PUBLISHED}
     ):
         await repo.delete(MARKET, record["id"])
+
+
+@router.post("/agent/market/{agent_code}/feature")
+async def feature_agent(agent_code: str, request: Request) -> dict[str, Any]:
+    """上架精品（curator）：前置条件为智能体已在市场 published。"""
+    operator = await require_curator(request)
+    repo = get_product_repository()
+    records = await repo.list(
+        MARKET, filters={"agent_code": agent_code, "status": MARKET_PUBLISHED}
+    )
+    if not records:
+        raise HTTPException(
+            status_code=409, detail="仅已发布智能体可上架精品"
+        )
+    record = records[0]
+    payload = dict(record.get("payload") or {})
+    payload.update({"featured": True, "featured_by": operator})
+    updated = await repo.update(MARKET, record["id"], {"payload": payload})
+    return _view(updated or record)
+
+
+@router.delete("/agent/market/{agent_code}/feature")
+async def unfeature_agent(agent_code: str, request: Request) -> dict[str, Any]:
+    """下架精品（curator）：从平台精品移除，不影响市场发布状态。"""
+    await require_curator(request)
+    repo = get_product_repository()
+    records = await repo.list(
+        MARKET, filters={"agent_code": agent_code, "status": MARKET_PUBLISHED}
+    )
+    if not records:
+        raise HTTPException(status_code=404, detail="market agent not found")
+    record = records[0]
+    payload = dict(record.get("payload") or {})
+    payload["featured"] = False
+    payload.pop("featured_by", None)
+    updated = await repo.update(MARKET, record["id"], {"payload": payload})
+    return _view(updated or record)
 
 
 # ── 模板 ────────────────────────────────────────────────────────

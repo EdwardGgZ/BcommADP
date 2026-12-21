@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi import File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 
 from ..adapters.bocomagent import get_runtime_config, get_workspace_files
@@ -19,7 +19,7 @@ from ..capabilities import get_backend
 from ..config import PlatformSettings, SdkAdapterSettings
 from ..sdk.manage_client import ManageClient, ManageClientError
 from ..services.upload_service import UploadService, UploadServiceError, safe_segment
-from .identity import current_user
+from .identity import current_user, platform_router
 from .ownership import (
     OwnershipError,
     owner_filters,
@@ -30,7 +30,7 @@ from .ownership import (
 )
 from .store import get_product_repository, new_id, now_iso
 
-router = APIRouter(prefix="/api", tags=["platform-operations"])
+router = platform_router(prefix="/api", tags=["platform-operations"])
 LOG = "operation_logs"
 WORKSPACE_ROOT = Path("./runtime/workspace")
 
@@ -147,7 +147,7 @@ async def list_workspace_files(
             if result is not None:
                 return result
         files = await get_workspace_files().list_outputs(
-            user_id=current_user(request, fallback="anonymous"),
+            user_id=current_user(request),
             agent_code=agent_code,
             session_id=session_id,
             isolation=PlatformSettings.from_env().workspace_isolation,
@@ -179,7 +179,7 @@ async def download_workspace_file(
                 if exc.status_code not in (400, 404):
                     raise HTTPException(status_code=502, detail=exc.detail) from exc
         content = await get_workspace_files().read_output(
-            user_id=current_user(request, fallback="anonymous"),
+            user_id=current_user(request),
             agent_code=agent_code,
             session_id=session_id,
             isolation=PlatformSettings.from_env().workspace_isolation,
@@ -250,13 +250,12 @@ async def upload_file(
     file: UploadFile = File(...),
     session_id: str = Form(""),
     agent_code: str = Form(""),
-    user_id: str = Form(""),
 ) -> dict[str, Any]:
     """平台受管上传入口：本地 blob/workspace inputs，OSS 配置时转 SDK 原生上传。"""
     content = await file.read()
     if not content:
         raise HTTPException(status_code=400, detail="文件为空")
-    operator = user_id.strip() or current_user(request)
+    operator = current_user(request)
     forwarded = {key: value for key, value in request.headers.items()}
     try:
         return await UploadService().upload(

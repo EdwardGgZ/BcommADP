@@ -13,10 +13,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi import File, Form, HTTPException, Request, UploadFile
 
 from ..services.search_service import SearchService
-from .identity import current_user
+from .identity import current_user, platform_router
 from .ownership import (
     OwnershipError,
     require_record,
@@ -24,7 +24,7 @@ from .ownership import (
 )
 from .store import get_product_repository, new_id, now_iso
 
-router = APIRouter(prefix="/api/knowledge_bases", tags=["platform-knowledge"])
+router = platform_router(prefix="/api/knowledge_bases", tags=["platform-knowledge"])
 
 KB = "knowledge_bases"
 DOC = "knowledge_documents"
@@ -201,5 +201,5 @@ async def search_kb(
     if not query:
         raise HTTPException(status_code=400, detail="missing query")
     return await SearchService().search_knowledge(
-        query, user_code=current_user(request, fallback="")
+        query, user_code=current_user(request)
     )

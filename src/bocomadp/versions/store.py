@@ -1,6 +1,7 @@
 """版本快照存储。
 
-场景绑定由 scenarios.SceneRegistry 统一管理，本存储只负责版本记录。
+本存储只负责版本记录；场景绑定由 versions/service.py 经 PlatformRepository
+写入 platform_scene_binding 真源，不由本模块管理。
 """
 
 from __future__ import annotations

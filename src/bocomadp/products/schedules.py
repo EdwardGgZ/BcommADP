@@ -14,12 +14,12 @@ from typing import Any
 import httpx
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import HTTPException, Request
 
 from ..config import SdkAdapterSettings
 from ..sdk.manage_client import ManageClient, ManageClientError
 from ..services.agent_service import AgentService, AgentServiceError
-from .identity import current_user
+from .identity import current_user, platform_router
 from .ownership import (
     OwnershipError,
     owner_filters,
@@ -29,7 +29,7 @@ from .ownership import (
 )
 from .store import get_product_repository, new_id, now_iso
 
-router = APIRouter(prefix="/api/schedule", tags=["platform-schedules"])
+router = platform_router(prefix="/api/schedule", tags=["platform-schedules"])
 DOMAIN = "schedules"
 logger = logging.getLogger("bocomadp.schedules")
 
@@ -118,6 +118,17 @@ async def _fire(schedule_id: str) -> None:
     })
     data["sessions"] = sessions[-50:]
     await get_product_repository().update(DOMAIN, schedule_id, {"data": data})
+
+
+async def stop_scheduler() -> None:
+    """应用关停时停止定时任务调度器。"""
+    global _started
+    _started = False
+    try:
+        if _scheduler.running:
+            _scheduler.shutdown(wait=False)
+    except Exception:  # noqa: BLE001 - 关停失败不影响退出
+        pass
 
 
 async def start_scheduler() -> None:

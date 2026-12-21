@@ -43,6 +43,8 @@ TABLES: dict[str, str] = {
     "templates": "platform_templates",
     "template_categories": "platform_template_categories",
     "concurrency_limits": "platform_concurrency_limits",
+    "concurrency_settings": "platform_concurrency_settings",
+    "session_targets": "platform_session_targets",
     "usage_records": "platform_usage_records",
     "uploads": "platform_uploads",
 }
@@ -79,7 +81,32 @@ _COLUMNS: dict[str, tuple[str, ...]] = {
     "reviewers": ("id", "user_id", "created_at", "updated_at", "payload"),
     "templates": ("id", "user_id", "created_at", "updated_at", "payload"),
     "template_categories": ("id", "user_id", "created_at", "updated_at", "payload"),
-    "concurrency_limits": ("id", "user_id", "agent_code", "created_at", "updated_at", "payload"),
+    "concurrency_limits": (
+        "id",
+        "user_id",
+        "target_type",
+        "target_code",
+        "created_at",
+        "updated_at",
+        "payload",
+    ),
+    "concurrency_settings": (
+        "id",
+        "user_id",
+        "created_at",
+        "updated_at",
+        "payload",
+    ),
+    "session_targets": (
+        "id",
+        "user_id",
+        "session_id",
+        "target_type",
+        "target_code",
+        "created_at",
+        "updated_at",
+        "payload",
+    ),
     "usage_records": ("id", "user_id", "agent_code", "created_at", "updated_at", "payload"),
     "uploads": ("id", "user_id", "created_at", "updated_at", "payload"),
 }
@@ -93,6 +120,10 @@ class ProductRepository(Protocol):
 
     async def list(
         self, domain: str, *, filters: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]: ...
+
+    async def search_users(
+        self, keyword: str, *, limit: int = 20
     ) -> list[dict[str, Any]]: ...
 
     async def update(
@@ -133,6 +164,34 @@ class InMemoryProductRepository:
                 if all(r.get(k) == v for k, v in filters.items())
             ]
         return sorted(records, key=lambda r: r.get("created_at", ""))
+
+    async def search_users(
+        self, keyword: str, *, limit: int = 20
+    ) -> list[dict[str, Any]]:
+        kw = keyword.strip().lower()
+        if not kw:
+            return []
+        async with self._lock:
+            records = [
+                dict(record)
+                for record in self._data.get("users", {}).values()
+            ]
+        matched: list[dict[str, Any]] = []
+        for record in sorted(records, key=lambda r: r.get("user_id", "")):
+            payload = record.get("payload") or {}
+            haystack = " ".join(
+                str(value or "")
+                for value in (
+                    record.get("user_id"),
+                    payload.get("loginName"),
+                    payload.get("userName"),
+                )
+            ).lower()
+            if kw in haystack:
+                matched.append(record)
+                if len(matched) >= limit:
+                    break
+        return matched
 
     async def update(
         self, domain: str, record_id: str, changes: dict[str, Any]
@@ -177,6 +236,9 @@ class MySqlProductRepository:
             for statement in _DDL.split(";"):
                 if statement.strip():
                     await conn.execute(text(statement))
+            from .migrations import run_migrations
+
+            await run_migrations(conn)
 
     def _sql(self) -> Any:
         from sqlalchemy import text
@@ -196,6 +258,9 @@ class MySqlProductRepository:
             "user_id": record.get("user_id", ""),
             "name": record.get("name", ""),
             "agent_code": record.get("agent_code", ""),
+            "target_type": record.get("target_type", ""),
+            "target_code": record.get("target_code", ""),
+            "session_id": record.get("session_id", ""),
             "skill_code": record.get("skill_code", ""),
             "intent_type": record.get("intent_type", ""),
             "knowledge_base_id": record.get("knowledge_base_id", ""),
@@ -256,12 +321,40 @@ class MySqlProductRepository:
             result = await session.execute(self._sql()(sql), params)
             return [_from_row(row) for row in result.mappings().all()]
 
+    async def search_users(
+        self, keyword: str, *, limit: int = 20
+    ) -> list[dict[str, Any]]:
+        kw = keyword.strip()
+        if not kw:
+            return []
+        await self.initialize()
+        table = TABLES["users"]
+        sql = (
+            f"SELECT * FROM {table} "
+            "WHERE user_id LIKE :pattern "
+            "OR JSON_UNQUOTE(JSON_EXTRACT(payload, '$.loginName')) LIKE :pattern "
+            "OR JSON_UNQUOTE(JSON_EXTRACT(payload, '$.userName')) LIKE :pattern "
+            f"ORDER BY user_id LIMIT {int(limit)}"
+        )
+        async with self._session() as session:
+            result = await session.execute(
+                self._sql()(sql), {"pattern": f"%{kw}%"}
+            )
+            return [_from_row(row) for row in result.mappings().all()]
+
     async def update(
         self, domain: str, record_id: str, changes: dict[str, Any]
     ) -> dict[str, Any] | None:
         current = await self.get(domain, record_id)
         if current is None:
             return None
+        if "payload" in changes:
+            old_payload = current.get("payload")
+            if isinstance(old_payload, dict):
+                columns = set(_COLUMNS.get(domain, ()))
+                for key in old_payload:
+                    if key not in columns:
+                        current.pop(key, None)
         current.update(changes)
         current["updated_at"] = now_iso()
         await self.delete(domain, record_id)
@@ -292,13 +385,19 @@ def _json(value: Any) -> str:
 
 
 def _payload(record: dict[str, Any]) -> dict[str, Any]:
-    """提升到列以外的字段进 payload。"""
+    """列以外的业务字段进 payload；调用方显式给的 payload 作为主体。"""
     lifted = {
-        "id", "user_id", "name", "agent_code", "skill_code", "intent_type",
+        "id", "user_id", "name", "agent_code", "target_type", "target_code",
+        "session_id", "skill_code", "intent_type",
         "knowledge_base_id", "status", "hub_id", "card_type", "action",
         "created_at", "updated_at", "config_type", "credential_id", "review_type",
     }
-    return {k: v for k, v in record.items() if k not in lifted}
+    raw = record.get("payload")
+    merged = dict(raw) if isinstance(raw, dict) else {}
+    for key, value in record.items():
+        if key not in lifted and key != "payload":
+            merged[key] = value
+    return merged
 
 
 def _from_row(row: Any) -> dict[str, Any]:
@@ -308,8 +407,18 @@ def _from_row(row: Any) -> dict[str, Any]:
         import json
 
         payload = json.loads(payload)
+    # 兼容历史上被包装成 {"payload": {...}} 的旧行：读出时解一层。
+    if (
+        isinstance(payload, dict)
+        and set(payload.keys()) == {"payload"}
+        and isinstance(payload.get("payload"), dict)
+    ):
+        payload = payload["payload"]
     for key, value in payload.items():
         data.setdefault(key, value)
+    # 保留规范化的 payload 键，使 MySQL 后端与内存后端返回一致的记录结构；
+    # 上层既可像 market 那样读平铺字段，也可像 concurrency_config 那样读 payload。
+    data["payload"] = payload
     for key in ("created_at", "updated_at"):
         if isinstance(data.get(key), datetime):
             data[key] = data[key].isoformat(timespec="microseconds")
@@ -427,9 +536,25 @@ CREATE TABLE IF NOT EXISTS platform_template_categories (
 );
 CREATE TABLE IF NOT EXISTS platform_concurrency_limits (
     id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
-    agent_code VARCHAR(255) NOT NULL,
+    target_type VARCHAR(32) NOT NULL DEFAULT 'agent',
+    target_code VARCHAR(255) NOT NULL,
     created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id), UNIQUE KEY uq_pcl_agent (agent_code)
+    payload JSON NOT NULL, PRIMARY KEY (id),
+    UNIQUE KEY uq_pcl_target (target_type, target_code)
+);
+CREATE TABLE IF NOT EXISTS platform_concurrency_settings (
+    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
+    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
+    payload JSON NOT NULL, PRIMARY KEY (id)
+);
+CREATE TABLE IF NOT EXISTS platform_session_targets (
+    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
+    session_id VARCHAR(255) NOT NULL,
+    target_type VARCHAR(32) NOT NULL DEFAULT 'agent',
+    target_code VARCHAR(255) NOT NULL,
+    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
+    payload JSON NOT NULL, PRIMARY KEY (id),
+    UNIQUE KEY uq_pst_session (session_id)
 );
 CREATE TABLE IF NOT EXISTS platform_usage_records (
     id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,

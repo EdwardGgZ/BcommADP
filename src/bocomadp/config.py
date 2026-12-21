@@ -28,8 +28,22 @@ class PlatformSettings:
 
     workspace_backend: str = "k8s"
     workspace_isolation: str = "session"
+    chat_concurrency_limit: int = 1
+    chat_global_concurrency_limit: int = 10
+    chat_per_user_concurrency_limit: int = 3
+    # 调试池上限：未发布智能体的开发调试会话共用，不随智能体数量增长。
+    debug_pool_max_running: int = 2
+    debug_pool_max_active_pods: int = 2
     online_search_api_base_url: str = ""
     online_search_timeout_seconds: float = 15.0
+    # 部署环境身份：由部署参数 ENV 决定，代码内不做其他 dev/prod 分支。
+    is_production: bool = False
+    # 非生产环境是否种入固定测试身份；生产环境永不种入。
+    seed_mock_data: bool = True
+    # 冷启动引导管理员：必须是可经 GUWP 登录的真实 userCode，不写死为 "admin"。
+    bootstrap_admin: str = ""
+    # 业务池容器总上限（已审核通过的目标按并发配置分配池容器数，默认 15）。
+    business_pool_max_active_pods: int = 15
 
     @classmethod
     def from_env(cls) -> "PlatformSettings":
@@ -46,11 +60,34 @@ class PlatformSettings:
             .strip()
             .lower()
             or "session",
+            chat_concurrency_limit=int(
+                os.getenv("CHAT_CONCURRENCY_LIMIT", "1")
+            ),
+            chat_global_concurrency_limit=int(
+                os.getenv("CHAT_GLOBAL_CONCURRENCY_LIMIT", "10")
+            ),
+            chat_per_user_concurrency_limit=int(
+                os.getenv("CHAT_PER_USER_CONCURRENCY_LIMIT", "3")
+            ),
+            debug_pool_max_running=int(
+                os.getenv("ADP_DEBUG_POOL_MAX_RUNNING", "2")
+            ),
+            debug_pool_max_active_pods=int(
+                os.getenv("ADP_DEBUG_POOL_MAX_ACTIVE_PODS", "2")
+            ),
             online_search_api_base_url=os.getenv(
                 "ONLINE_SEARCH_API_BASE_URL", ""
             ).strip(),
             online_search_timeout_seconds=float(
                 os.getenv("ONLINE_SEARCH_API_TIMEOUT", "15")
+            ),
+            is_production=os.getenv("ENV", "").strip().lower() == "prd",
+            seed_mock_data=os.getenv(
+                "ADP_SEED_MOCK_DATA", "true"
+            ).strip().lower() not in ("0", "false", "no", "off"),
+            bootstrap_admin=os.getenv("BOCOMADP_BOOTSTRAP_ADMIN", "").strip(),
+            business_pool_max_active_pods=int(
+                os.getenv("ADP_BUSINESS_POOL_MAX_ACTIVE_PODS", "15")
             ),
         )
 
@@ -71,14 +108,20 @@ class PlatformSettings:
     def validate(self) -> list[str]:
         """校验运行配置，返回启动提示；生产环境非法配置直接抛错。"""
         warnings: list[str] = []
-        env_name = os.getenv("ENV", "").strip().lower()
         if self.workspace_backend == "local":
             message = (
                 "WORKSPACE_BACKEND=local 无容器隔离，仅限本地联调；"
                 "生产必须切换为隔离沙箱后端（k8s 或 opentrek_http）"
             )
-            if env_name == "prd":
+            if self.is_production:
                 raise ValueError(message)
+            warnings.append(message)
+        elif self.workspace_backend == "local_docker":
+            message = (
+                "WORKSPACE_BACKEND=local_docker 依赖 Docker socket（等同宿主 root）；"
+                "允许作为生产临时沙箱后端，但应尽快迁移到 k8s，"
+                "迁移前须确认 docker.sock 的宿主 root 风险已被隔离"
+            )
             warnings.append(message)
         elif self.workspace_backend == "k8s":
             kubeconfig = (
@@ -89,9 +132,18 @@ class PlatformSettings:
                     "WORKSPACE_BACKEND=k8s 未配置 ADP_K8S_KUBECONFIG："
                     "K8s 沙箱无法创建 Pod"
                 )
-                if env_name == "prd":
+                if self.is_production:
                     raise ValueError(message)
                 warnings.append(message)
+        if (
+            self.chat_global_concurrency_limit > 0
+            and self.chat_per_user_concurrency_limit
+            > self.chat_global_concurrency_limit
+        ):
+            raise ValueError(
+                "CHAT_PER_USER_CONCURRENCY_LIMIT 不能大于 "
+                "CHAT_GLOBAL_CONCURRENCY_LIMIT（0 表示不限）"
+            )
         if not self.online_search_api_base_url:
             warnings.append(
                 "ONLINE_SEARCH_API_BASE_URL 未配置：platform_online_search "

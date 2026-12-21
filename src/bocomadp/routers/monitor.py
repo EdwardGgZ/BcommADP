@@ -4,15 +4,16 @@ from __future__ import annotations
 
 from datetime import date
 
-from fastapi import APIRouter, Query, Request
+from fastapi import Query, Request
 
 from ..api import envelope
 from ..config import SdkAdapterSettings
+from ..products.identity import platform_router
 from ..products.ownership import visible_owner_for_request
 from ..sdk.manage_client import ManageClient
 from ..services.monitor_service import MonitorService
 
-router = APIRouter(prefix="/platform/monitor", tags=["platform-monitor"])
+router = platform_router(prefix="/platform/monitor", tags=["platform-monitor"])
 
 
 def _service() -> MonitorService:

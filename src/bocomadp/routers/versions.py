@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
 from ..config import PlatformSettings, SdkAdapterSettings
+from ..products.identity import platform_router
 from ..sdk.manage_client import ManageClient
 from ..storage import new_repository
 from ..versions import (
@@ -16,7 +17,7 @@ from ..versions import (
     VersionError,
 )
 
-router = APIRouter(prefix="/platform/scenes", tags=["platform-versions"])
+router = platform_router(prefix="/platform/scenes", tags=["platform-versions"])
 
 
 def _version_service() -> AgentVersionService:

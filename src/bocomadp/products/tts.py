@@ -8,9 +8,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter
+from .identity import platform_router
 
-router = APIRouter(prefix="/api/tts-model", tags=["platform-tts"])
+router = platform_router(prefix="/api/tts-model", tags=["platform-tts"])
 
 TTS_MODELS: dict[str, list[dict[str, Any]]] = {
     "dashscope_credential": [

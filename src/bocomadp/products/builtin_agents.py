@@ -1,10 +1,8 @@
 """平台内置智能体的配置供给。
 
-``_agent-creator``（智能工作台/智能体工厂）在原平台是内置智能体，
-SDK 侧默认没有该配置，导致前端创建会话时被 SDK 判为 unknown_agent。
-这里通过 ``AgentDirectoryPort`` 幂等注册并在启动期对齐最新内置定义，
-作为平台配置供给的一部分，早于 ``config.snapshot(order=400)`` 执行，
-确保本次启动即可读到。
+工作台始终使用同一个内置 ``_agent-creator``：测试环境注册为智能体工厂，
+可创建/调试智能体；生产环境按部署参数注册为流程介绍助手，只介绍平台流程
+并引导用户到测试环境开发。前端不变，避免创建会话时被 SDK 判为 unknown_agent。
 """
 
 from __future__ import annotations
@@ -62,12 +60,38 @@ AGENT_CONFIG: dict[str, Any] = {
     "is_default": 0,
 }
 
+GUIDE_SYSTEM_PROMPT = (
+    "你是生产环境的流程介绍助手，负责说明平台使用流程并引导用户到测试环境开发智能体。\n"
+    "1. 上线流程：在测试环境创建并调试智能体 → 从测试环境导出配置包 → "
+    "审核员在生产环境导入 → 审核员批准发布后进入市场与工作台 → "
+    "业务人员可再从已发布智能体中挑选上架平台精品。\n"
+    "2. 用户提出创建、修改或调试智能体的需求时，明确说明生产环境不提供开发能力："
+    "请前往测试环境的「智能体开发」完成，再按上线流程提交导入审批。\n"
+    "3. 不调用创建或修改智能体的工具，不生成 agent_code，不承诺在本环境直接上线。\n"
+    "4. 回答聚焦平台使用步骤、角色分工（开发者/审核员/运维/精品运营）与审批要求。"
+)
+
+GUIDE_AGENT_CONFIG: dict[str, Any] = {
+    "agent_name": "流程介绍助手",
+    "agent_type": "NORMAL",
+    "description": "生产环境流程介绍助手，说明平台使用流程并引导到测试环境开发智能体",
+    "system_prompt": GUIDE_SYSTEM_PROMPT,
+    "status": 1,
+    "is_default": 0,
+}
+
 
 def _workspace_config() -> dict[str, Any] | None:
     return PlatformSettings.from_env().workspace_config(enabled=True)
 
 
 def _desired_payload() -> dict[str, Any]:
+    """同一个 agent_code 按部署参数换参数：生产为引导助手，测试为智能体工厂。"""
+    if PlatformSettings.from_env().is_production:
+        payload = dict(GUIDE_AGENT_CONFIG)
+        payload["skills"] = []
+        payload["config"] = {"workspace": None}
+        return payload
     payload = dict(AGENT_CONFIG)
     payload["skills"] = list(DEFAULT_SKILL_CODES)
     payload["config"] = {"workspace": _workspace_config()}
@@ -94,9 +118,12 @@ def _is_aligned(profile: dict[str, Any], desired: dict[str, Any]) -> bool:
         return False
     config = profile.get("config") or {}
     workspace = config.get("workspace") if isinstance(config, dict) else None
+    expected = desired["config"]["workspace"]
+    if expected is None:
+        return workspace is None
     if not isinstance(workspace, dict):
         return False
-    return all(workspace.get(key) == value for key, value in desired["config"]["workspace"].items())
+    return all(workspace.get(key) == value for key, value in expected.items())
 
 
 async def ensure_builtin_agents() -> None:

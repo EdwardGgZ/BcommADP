@@ -16,6 +16,7 @@ from .products.orchestration import router as orchestration_router
 from .products.tools import router as tools_router
 from .products.tts import router as tts_router
 from .products.usage import router as usage_router
+from .products.transfer import router as transfer_router
 from .routers.agent import router as agent_router
 from .routers.monitor import router as monitor_router
 from .routers.scenarios import router as scenarios_router
@@ -41,4 +42,5 @@ def create_platform_app() -> FastAPI:
     app.include_router(orchestration_router)
     app.include_router(usage_router)
     app.include_router(tts_router)
+    app.include_router(transfer_router)
     return app

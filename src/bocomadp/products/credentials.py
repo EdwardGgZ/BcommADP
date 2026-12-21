@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import HTTPException, Request
 
 from ..config import PlatformSettings, SdkAdapterSettings
 from ..scenarios import UNSCOPED_SCENE
@@ -19,7 +19,7 @@ from ..sdk.manage_client import ManageClient, ManageClientError
 from ..services.agent_service import AgentService, AgentServiceError
 from ..storage import new_repository
 from ..versions import AgentVersionService, AgentVersionServiceError
-from .identity import current_user
+from .identity import current_user, platform_router
 from .ownership import (
     OwnershipError,
     owner_filters,
@@ -29,7 +29,7 @@ from .ownership import (
 )
 from .store import get_product_repository, new_id, now_iso
 
-router = APIRouter(prefix="/api", tags=["platform-credentials"])
+router = platform_router(prefix="/api", tags=["platform-credentials"])
 
 DOMAIN = "credentials"
 BINDING = "agent_credentials"

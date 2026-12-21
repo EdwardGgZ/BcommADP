@@ -13,7 +13,9 @@ import os
 import threading
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import HTTPException
+
+from .products.identity import platform_router
 
 # 能力 -> (默认后端, 允许的后端)。SDK 缺失的能力只允许 platform。
 _CAPABILITIES: dict[str, tuple[str, tuple[str, ...]]] = {
@@ -76,7 +78,9 @@ def set_backend(name: str, backend: str) -> str:
         return backend
 
 
-router = APIRouter(prefix="/api/platform/capabilities", tags=["platform-capabilities"])
+router = platform_router(
+    prefix="/api/platform/capabilities", tags=["platform-capabilities"]
+)
 
 
 @router.get("")

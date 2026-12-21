@@ -10,6 +10,19 @@ import httpx
 from ..config import SdkAdapterSettings
 from ..ids import to_agent_code
 
+# SDK 网关识别用户所用的身份头（与前端 request.js 注入头一致）。
+# 转发时只放行这些，避免把 Host/Content-Length 等客户端专属头带给 SDK。
+_IDENTITY_HEADERS = frozenset(
+    {
+        "guwp-token",
+        "guwptoken",
+        "loginname",
+        "usercode",
+        "x-user-code",
+        "x-user-id",
+    }
+)
+
 
 class ManageClientError(RuntimeError):
     """manage API 调用失败。"""
@@ -255,20 +268,26 @@ class ManageClient:
             "DELETE", f"{self.settings.manage_prefix}/agents/{agent_code}"
         )
 
-    async def export_agents(self, agent_codes: list[str]) -> Any:
+    async def export_agents(
+        self, agent_codes: list[str], *, operator: str | None = None
+    ) -> Any:
         """导出包含 skills/tools 绑定的完整配置包。"""
         return await self._request(
             "POST",
             f"{self.settings.manage_prefix}/agents/export",
             payload={"agentCodes": [to_agent_code(code) for code in agent_codes]},
+            operator=operator,
         )
 
-    async def import_agents(self, package: dict[str, Any]) -> Any:
+    async def import_agents(
+        self, package: dict[str, Any], *, operator: str | None = None
+    ) -> Any:
         """导入配置包并触发热更。"""
         return await self._request(
             "POST",
             f"{self.settings.manage_prefix}/agents/import",
             payload=package,
+            operator=operator,
         )
 
     async def list_skills(self) -> Any:
@@ -369,6 +388,32 @@ class ManageClient:
         return await self.sdk_request(
             "GET", "/sessions", params={"limit": limit, "offset": offset}
         )
+
+    async def list_sdk_sessions_for_user(
+        self, identity_headers: dict[str, str], *, limit: int = 1000
+    ) -> Any:
+        """以调用方身份列出 SDK 会话（SDK 按 ``guwp-token`` 识别归属）。
+
+        ``list_sdk_sessions`` 带的是平台管理员凭证，拿到的是匿名视图；用户级
+        会话列表必须把前端的原始身份头透传给 SDK 网关，由它解析 userCode 后
+        按归属过滤。仅透传身份相关头，不转发 body/host 等端口专属字段。
+        """
+        passthrough = {
+            key: value
+            for key, value in identity_headers.items()
+            if key.lower() in _IDENTITY_HEADERS
+        }
+        async with httpx.AsyncClient(
+            timeout=self.settings.timeout_seconds
+        ) as client:
+            response = await client.get(
+                self._url(f"{self.settings.api_prefix}/sessions"),
+                params={"limit": limit},
+                headers={**self._headers(), **passthrough},
+            )
+        if response.is_error:
+            raise ManageClientError(response.status_code, response.text)
+        return response.json() if response.content else None
 
     async def list_session_messages(
         self, session_id: str, *, limit: int = 1000

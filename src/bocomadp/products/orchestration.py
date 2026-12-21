@@ -8,21 +8,26 @@ SDK 的 ``pattern_type`` / ``sub_agent_names`` / ``max_rounds`` 存在意图节�
 from __future__ import annotations
 
 import json
+import logging
 import re
 import secrets
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import HTTPException, Request
 from pydantic.alias_generators import to_snake
 
 from ..config import SdkAdapterSettings
 from ..ids import InvalidAgentCodeError, normalize_agent_code
 from ..sdk.manage_client import ManageClient, ManageClientError
 from ..services.agent_service import AgentService, AgentServiceError
+from .identity import platform_router
 from .ownership import OwnershipError, request_scope
 from .store import get_product_repository, new_id, now_iso
 
-router = APIRouter(prefix="/platform/orchestrations", tags=["platform-orchestration"])
+router = platform_router(
+    prefix="/platform/orchestrations", tags=["platform-orchestration"]
+)
+logger = logging.getLogger("bocomadp.orchestration")
 
 SINGLE_AGENT = "SINGLE_AGENT"
 
@@ -635,6 +640,49 @@ class OrchestrationService:
         except ManageClientError as exc:
             _raise_manage(exc)
         await self._delete_owner(intent_type)
+        await self._purge_concurrency_limit(intent_type)
+
+    async def _purge_concurrency_limit(self, intent_type: str) -> None:
+        """清除编排的并发真源与运行时资源；失败不影响编排删除主流程。"""
+        from ..adapters.bocomagent.concurrency import concurrency_config
+        from ..adapters.bocomagent.workspace.workspace_k8s import (
+            cleanup_orchestration_pool,
+        )
+
+        try:
+            repo = self._repo()
+            for record in await repo.list(
+                "concurrency_limits",
+                filters={
+                    "target_type": "orchestration",
+                    "target_code": intent_type,
+                },
+            ):
+                await repo.delete("concurrency_limits", record["id"])
+        except Exception:  # noqa: BLE001 - 平台记录清理失败不影响删除
+            logger.warning(
+                "purge orchestration concurrency records failed (intent=%s)",
+                intent_type,
+                exc_info=True,
+            )
+        try:
+            await concurrency_config.release_runtime(
+                intent_type, target_type="orchestration"
+            )
+        except Exception:  # noqa: BLE001 - 并发热层回收失败不影响删除
+            logger.warning(
+                "purge orchestration concurrency runtime failed (intent=%s)",
+                intent_type,
+                exc_info=True,
+            )
+        try:
+            await cleanup_orchestration_pool(intent_type)
+        except Exception:  # noqa: BLE001 - 池回收失败不影响删除
+            logger.warning(
+                "purge orchestration workspace pool failed (intent=%s)",
+                intent_type,
+                exc_info=True,
+            )
 
     async def member_index(self) -> dict[str, list[str]]:
         """被编排引用的智能体 → 引用它的编排 intent_type 列表。"""

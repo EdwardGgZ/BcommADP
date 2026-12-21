@@ -19,15 +19,12 @@ from .naming import (
     normalize_scene_code,
     scene_agent_code,
 )
-from .registry import SceneRegistry
-
 __all__ = [
     "EventMapping",
     "IdentityMapping",
     "NamingError",
     "SceneContract",
     "UNSCOPED_SCENE",
-    "SceneRegistry",
     "TaskStateSpec",
     "assert_no_version_suffix",
     "generated_agent_code",
