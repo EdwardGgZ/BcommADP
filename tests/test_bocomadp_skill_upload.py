@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import httpx
 from fastapi import FastAPI
+from identity_support import install_test_identity
 
 from bocomadp.products import skillhub
 from bocomadp.products.store import InMemoryProductRepository
@@ -58,6 +59,7 @@ class TestSkillUpload(unittest.TestCase):
         self, filename: str, content: bytes, *, headers: dict[str, str] | None = None
     ) -> httpx.Response:
         app = FastAPI()
+        install_test_identity(app)
         app.include_router(skillhub.router)
 
         async def run() -> httpx.Response:
@@ -69,7 +71,7 @@ class TestSkillUpload(unittest.TestCase):
                     "/api/workspace/skill/upload",
                     files={"file": (filename, content, "application/octet-stream")},
                     data={"user_code": "alice"},
-                    headers=headers or {},
+                    headers={"X-User-ID": "alice", **(headers or {})},
                 )
 
         return asyncio.run(run())

@@ -199,7 +199,10 @@ class TestOrchestrationService(unittest.TestCase):
         self.client = _FakeManageClient()
         self.agents = _FakeAgentService()
         _seed_agents(self.agents)
-        self.service = OrchestrationService(self.client, self.agents)
+        self.repository = InMemoryProductRepository()
+        self.service = OrchestrationService(
+            self.client, self.agents, self.repository
+        )
 
     def test_create_generates_intent_and_mapping_then_lists_view(self) -> None:
         view = asyncio.run(self.service.create_orchestration({

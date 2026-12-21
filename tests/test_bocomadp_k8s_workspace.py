@@ -64,7 +64,7 @@ class K8sWorkspacePatchTests(unittest.TestCase):
     def test_workspace_spec_accepts_k8s_and_patch_is_idempotent(self) -> None:
         try:
             from bocomadp.adapters.bocomagent import get_agent_config_policy
-            from bocomadp.adapters.bocomagent.workspace_k8s import (
+            from bocomadp.adapters.bocomagent.workspace.workspace_k8s import (
                 install_k8s_workspace_support,
             )
             from bocomagent.config_runtime.spec.workspace_spec import (
@@ -88,6 +88,56 @@ class K8sWorkspacePatchTests(unittest.TestCase):
         self.assertEqual(validated["workspace"]["backend"], "k8s")
         self.assertTrue(
             getattr(workspace_toolkit.build_workspace_toolkit, "_bocomadp_k8s", False)
+        )
+
+
+class ConcurrencyTargetTests(unittest.TestCase):
+    def test_workspace_owner_prefers_current_orchestration(self) -> None:
+        from bocomadp.adapters.bocomagent.concurrency.concurrency_target import (
+            bind_current_orchestration,
+            reset_current_orchestration,
+            workspace_owner_key,
+        )
+
+        self.assertEqual(workspace_owner_key("sub", "main"), "main")
+        self.assertEqual(workspace_owner_key("solo"), "solo")
+        token = bind_current_orchestration("INTENT.DEAL")
+        try:
+            self.assertEqual(
+                workspace_owner_key("sub", "main"), "orchestration:INTENT.DEAL"
+            )
+        finally:
+            reset_current_orchestration(token)
+        self.assertEqual(workspace_owner_key("sub", "main"), "main")
+
+    def test_key_builders_keep_agent_compat_and_prefix_orchestration(self) -> None:
+        from bocomadp.adapters.bocomagent.concurrency.concurrency_target import (
+            chat_concurrency_key,
+            owner_key,
+            pool_key,
+            running_slot_key,
+        )
+
+        self.assertEqual(owner_key("agent", "a1"), "a1")
+        self.assertEqual(owner_key("orchestration", "INTENT.A"), "orchestration:INTENT.A")
+        self.assertEqual(
+            chat_concurrency_key("agent", "a1"),
+            "agentscope:chat_concurrency:a1",
+        )
+        self.assertEqual(
+            pool_key("agent", "a1"), "agentscope:pool:a1"
+        )
+        self.assertEqual(
+            chat_concurrency_key("orchestration", "INTENT.A"),
+            "agentscope:chat_concurrency:orchestration:INTENT.A",
+        )
+        self.assertEqual(
+            pool_key("orchestration", "INTENT.A"),
+            "agentscope:pool:orchestration:INTENT.A",
+        )
+        self.assertEqual(
+            running_slot_key("orchestration", "INTENT.A"),
+            "agentscope:chat_running:orchestration:INTENT.A",
         )
 
 
@@ -119,8 +169,8 @@ class _FakeBackend:
 
 
 class _FakeWorkspace:
-    def __init__(self) -> None:
-        self.workdir = "/workspace"
+    def __init__(self, workdir: str) -> None:
+        self.workdir = workdir
         self.backend = _FakeBackend()
 
     def get_backend(self):
@@ -128,21 +178,25 @@ class _FakeWorkspace:
 
 
 class WorkspaceFilesK8sTests(unittest.TestCase):
-    def test_write_input_list_and_read_outputs_via_k8s_backend(self) -> None:
+    def test_files_scoped_to_session_workdir(self) -> None:
+        """文件门面必须写入 workspace.workdir 下的会话目录，不共用固定 /workspace。"""
         try:
-            from bocomadp.adapters.bocomagent.workspace_files import (
+            from bocomadp.adapters.bocomagent.workspace.workspace_files import (
                 BocomAgentWorkspaceFiles,
             )
         except ImportError:  # pragma: no cover
             self.skipTest("bocomagent SDK 不可用")
 
-        workspace = _FakeWorkspace()
+        workspaces = {
+            "s1": _FakeWorkspace("/workspace/sessions/s1"),
+            "s2": _FakeWorkspace("/workspace/sessions/s2"),
+        }
         port = BocomAgentWorkspaceFiles()
 
-        async def fake_get_k8s_workspace(**_kwargs):
-            return workspace
+        async def fake_get_k8s_workspace(*, session_id, **_kwargs):
+            return workspaces[session_id]
 
-        async def run() -> tuple[str | None, list[dict], bytes | None]:
+        async def run() -> tuple[str | None, list[dict], list[dict], bytes | None]:
             rel = await port.write_input(
                 user_id="alice",
                 agent_code="agent-1",
@@ -151,11 +205,22 @@ class WorkspaceFilesK8sTests(unittest.TestCase):
                 filename="a.txt",
                 content=b"hello",
             )
-            await workspace.backend.write_file("/workspace/outputs/report.md", b"ok")
-            outputs = await port.list_outputs(
+            await workspaces["s1"].backend.write_file(
+                "/workspace/sessions/s1/outputs/report.md", b"s1-data"
+            )
+            await workspaces["s2"].backend.write_file(
+                "/workspace/sessions/s2/outputs/report.md", b"s2-data"
+            )
+            out1 = await port.list_outputs(
                 user_id="alice",
                 agent_code="agent-1",
                 session_id="s1",
+                isolation="session",
+            )
+            out2 = await port.list_outputs(
+                user_id="alice",
+                agent_code="agent-1",
+                session_id="s2",
                 isolation="session",
             )
             data = await port.read_output(
@@ -165,22 +230,77 @@ class WorkspaceFilesK8sTests(unittest.TestCase):
                 isolation="session",
                 filename="report.md",
             )
-            return rel, outputs, data
+            return rel, out1, out2, data
 
         with patch(
-            "bocomadp.adapters.bocomagent.workspace_files.get_k8s_workspace",
+            "bocomadp.adapters.bocomagent.workspace.workspace_files.get_k8s_workspace",
             side_effect=fake_get_k8s_workspace,
         ), patch(
-            "bocomadp.adapters.bocomagent.workspace_files._configured_backend",
+            "bocomadp.adapters.bocomagent.workspace.workspace_files._configured_backend",
             return_value="k8s",
         ), patch.object(
             BocomAgentWorkspaceFiles, "enabled", return_value=True
         ):
-            rel, outputs, data = asyncio.run(run())
+            rel, out1, out2, data = asyncio.run(run())
         self.assertEqual(rel, "inputs/a.txt")
-        self.assertEqual(workspace.backend.files["/workspace/inputs/a.txt"], b"hello")
-        self.assertEqual(outputs, [{"name": "report.md", "size": 2}])
-        self.assertEqual(data, b"ok")
+        self.assertEqual(
+            workspaces["s1"].backend.files["/workspace/sessions/s1/inputs/a.txt"],
+            b"hello",
+        )
+        self.assertEqual(out1, [{"name": "report.md", "size": 7}])
+        self.assertEqual(out2, [{"name": "report.md", "size": 7}])
+        self.assertEqual(data, b"s1-data")
+
+
+class SharedPvcRoutingTests(unittest.TestCase):
+    def test_get_k8s_workspace_uses_user_and_family_agent_key(self) -> None:
+        """箱键为 (user, family or agent)，缓存键仍为 session 级。"""
+        try:
+            from bocomadp.adapters.bocomagent.workspace import workspace_k8s as w
+        except ImportError:  # pragma: no cover
+            self.skipTest("bocomagent SDK 不可用")
+
+        calls: list[tuple] = []
+
+        class _FakeManager:
+            async def get_workspace(self, user_id, agent_id, session_id, workspace_id):
+                calls.append((user_id, agent_id, session_id, workspace_id))
+                return "ws"
+
+        expected_id = w.derived_workspace_id(session_id="sess-1")
+        with patch.object(w, "_manager_for_config", return_value=_FakeManager()):
+            asyncio.run(
+                w.get_k8s_workspace(
+                    user_id="u-1",
+                    agent_code="worker-agent",
+                    session_id="sess-1",
+                    family_code="leader-agent",
+                )
+            )
+            asyncio.run(
+                w.get_k8s_workspace(
+                    user_id="u-1",
+                    agent_code="solo-agent",
+                    session_id="sess-1",
+                )
+            )
+
+        self.assertEqual(
+            calls[0], ("u-1", "leader-agent", "sess-1", expected_id)
+        )
+        self.assertEqual(calls[1], ("u-1", "solo-agent", "sess-1", expected_id))
+
+    def test_derived_workspace_id_is_session_scoped(self) -> None:
+        """不同会话必须得到不同缓存键，避免复用同一 workdir。"""
+        try:
+            from bocomadp.adapters.bocomagent.workspace import workspace_k8s as w
+        except ImportError:  # pragma: no cover
+            self.skipTest("bocomagent SDK 不可用")
+
+        a = w.derived_workspace_id(session_id="sess-a")
+        b = w.derived_workspace_id(session_id="sess-b")
+        self.assertNotEqual(a, b)
+        self.assertEqual(a, w.derived_workspace_id(session_id="sess-a"))
 
 
 if __name__ == "__main__":

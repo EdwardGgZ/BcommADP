@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 from fastapi import FastAPI
+from identity_support import install_test_identity
 
 from bocomadp import (
     AgentService,
@@ -231,6 +232,7 @@ class _FakeVersionService:
 class TestAgentSceneRoutes(unittest.TestCase):
     def _app(self) -> FastAPI:
         app = FastAPI()
+        install_test_identity(app)
         app.include_router(agent_routes.router)
         return app
 
@@ -247,6 +249,7 @@ class TestAgentSceneRoutes(unittest.TestCase):
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=self._app()),
                     base_url="http://test",
+                    headers={"X-User-ID": "admin"},
                 ) as client:
                     response = await client.post(
                         "/platform/agents/scened-agent",
@@ -273,6 +276,7 @@ class TestAgentSceneRoutes(unittest.TestCase):
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=self._app()),
                     base_url="http://test",
+                    headers={"X-User-ID": "admin"},
                 ) as client:
                     response = await client.post(
                         "/platform/agents/source-agent/copy/copied-agent",
@@ -302,6 +306,7 @@ class TestAgentSceneRoutes(unittest.TestCase):
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=self._app()),
                     base_url="http://test",
+                    headers={"X-User-ID": "admin"},
                 ) as client:
                     response = await client.post(
                         "/platform/agents/plain-agent", json={"name": "普通助手"}
@@ -338,6 +343,7 @@ class TestAgentSceneRoutes(unittest.TestCase):
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=self._app()),
                     base_url="http://test",
+                    headers={"X-User-ID": "admin"},
                 ) as client:
                     response = await client.put(
                         "/platform/agents/scened-agent",
@@ -370,6 +376,7 @@ class TestAgentSceneRoutes(unittest.TestCase):
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=self._app()),
                     base_url="http://test",
+                    headers={"X-User-ID": "admin"},
                 ) as client:
                     return await client.get("/platform/agents/scened-agent/scene")
 
@@ -394,6 +401,7 @@ class TestAgentSceneRoutes(unittest.TestCase):
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=self._app()),
                     base_url="http://test",
+                    headers={"X-User-ID": "admin"},
                 ) as client:
                     response = await client.post(
                         "/platform/agents",
@@ -405,6 +413,7 @@ class TestAgentSceneRoutes(unittest.TestCase):
         response = asyncio.run(run())
         self.assertEqual(response.status_code, 200)
         self.assertEqual(agent_service.calls[0][1], "P2024146_writer_agent")
+        self.assertEqual(agent_service.calls[0][2]["status"], 1)
         self.assertEqual(version_service.records, [("P2024146_writer_agent", "P2024146")])
 
     def test_create_without_name_is_rejected_when_generating(self) -> None:
@@ -415,6 +424,7 @@ class TestAgentSceneRoutes(unittest.TestCase):
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=self._app()),
                     base_url="http://test",
+                    headers={"X-User-ID": "admin"},
                 ) as client:
                     return await client.post("/platform/agents", json={})
 
@@ -433,6 +443,7 @@ class TestAgentSceneRoutes(unittest.TestCase):
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=self._app()),
                     base_url="http://test",
+                    headers={"X-User-ID": "admin"},
                 ) as client:
                     return await client.post(
                         "/platform/agents",
@@ -455,6 +466,7 @@ class TestAgentSceneRoutes(unittest.TestCase):
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=self._app()),
                     base_url="http://test",
+                    headers={"X-User-ID": "admin"},
                 ) as client:
                     response = await client.post(
                         "/platform/agents/source-agent/copy",
@@ -477,6 +489,7 @@ class TestAgentSceneRoutes(unittest.TestCase):
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=self._app()),
                     base_url="http://test",
+                    headers={"X-User-ID": "admin"},
                 ) as client:
                     return await client.post(
                         "/platform/agents",
@@ -499,6 +512,7 @@ class TestAgentSceneRoutes(unittest.TestCase):
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=self._app()),
                     base_url="http://test",
+                    headers={"X-User-ID": "admin"},
                 ) as client:
                     response = await client.get(
                         "/platform/agents/availability", params={"agent_code": code}
@@ -515,6 +529,7 @@ class TestAgentSceneRoutes(unittest.TestCase):
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=self._app()),
                     base_url="http://test",
+                    headers={"X-User-ID": "admin"},
                 ) as client:
                     return await client.get(
                         "/platform/agents/availability", params={"agent_code": "bad code"}
@@ -538,6 +553,7 @@ class TestAgentSceneRoutes(unittest.TestCase):
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=self._app()),
                     base_url="http://test",
+                    headers={"X-User-ID": "admin"},
                 ) as client:
                     return await client.post(
                         "/platform/agents",
@@ -561,6 +577,7 @@ class TestAgentSceneRoutes(unittest.TestCase):
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=self._app()),
                     base_url="http://test",
+                    headers={"X-User-ID": "admin"},
                 ) as client:
                     return await client.post(
                         "/platform/agents/source-agent/copy",

@@ -1,7 +1,5 @@
 """场景框架契约与注册测试（不依赖真实 SDK）。"""
 
-from tempfile import TemporaryDirectory
-from pathlib import Path
 from unittest import TestCase
 
 from bocomadp.scenarios.contracts import (
@@ -19,7 +17,6 @@ from bocomadp.scenarios.naming import (
     normalize_scene_code,
     scene_agent_code,
 )
-from bocomadp.scenarios.registry import SceneRegistry
 
 
 class ScenarioContractsTests(TestCase):
@@ -106,20 +103,3 @@ class SceneLockTests(TestCase):
         t1.join(timeout=2)
         t2.join(timeout=2)
         self.assertEqual(acquired, [True])
-
-
-class SceneRegistryTests(TestCase):
-    def test_bind_is_idempotent(self):
-        with TemporaryDirectory() as tmp:
-            registry = SceneRegistry(Path(tmp) / "registry.json")
-            first = registry.bind("s1", {"scene_code": "s1", "agent_code": "a1"})
-            second = registry.bind("s1", {"scene_code": "s1", "agent_code": "a2"})
-            self.assertEqual(first, second)
-            self.assertEqual(registry.get("s1")["agent_code"], "a1")
-
-    def test_multiple_scenes(self):
-        with TemporaryDirectory() as tmp:
-            registry = SceneRegistry(Path(tmp) / "registry.json")
-            registry.bind("s1", {"agent_code": "a1"})
-            registry.bind("s2", {"agent_code": "a2"})
-            self.assertEqual(len(registry.list()), 2)

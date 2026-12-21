@@ -6,6 +6,7 @@ import asyncio
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from bocomadp.products import operations
@@ -183,6 +184,7 @@ class WorkspaceOutputFacadeTests(unittest.TestCase):
 
         class _Request:
             headers = {}
+            state = SimpleNamespace(user=SimpleNamespace(user_id="alice"))
 
         with patch.object(
             operations, "get_backend", return_value="sdk"

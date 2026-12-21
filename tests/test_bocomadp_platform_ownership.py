@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 from fastapi import FastAPI
+from identity_support import install_test_identity
 
 from bocomadp.products import (
     credentials as product_credentials,
@@ -57,15 +58,20 @@ class _BaseCase(unittest.TestCase):
 
 
 class IdentityHeaderTests(unittest.TestCase):
-    def test_current_user_decodes_frontend_encoded_header(self) -> None:
+    def test_current_user_reads_trusted_guwp_principal(self) -> None:
         request = SimpleNamespace(
-            headers={"X-User-ID": "%E5%BC%A0%E4%B8%89"}
+            state=SimpleNamespace(user=SimpleNamespace(user_id="张三"))
         )
         self.assertEqual(product_identity.current_user(request), "张三")
-        coderequest = SimpleNamespace(headers={"userCode": "alice%40corp"})
-        self.assertEqual(
-            product_identity.current_user(coderequest), "alice@corp"
+        request_without_user = SimpleNamespace(state=SimpleNamespace())
+        with self.assertRaises(Exception) as ctx:
+            product_identity.current_user(request_without_user)
+        self.assertEqual(ctx.exception.status_code, 401)
+        spoofed = SimpleNamespace(
+            headers={"X-User-ID": "admin"}, state=SimpleNamespace()
         )
+        with self.assertRaises(Exception):
+            product_identity.current_user(spoofed)
 
 
 class MonitorOwnershipTests(_BaseCase):
@@ -140,6 +146,7 @@ class MonitorOwnershipTests(_BaseCase):
 
     def test_monitor_route_uses_request_owner(self) -> None:
         app = FastAPI()
+        install_test_identity(app)
         app.include_router(monitor_routes.router)
         fake = MonitorService(self._FakeSdk())
         with (
@@ -169,6 +176,7 @@ class MonitorOwnershipTests(_BaseCase):
 class UsageOwnershipTests(_BaseCase):
     def _app(self) -> FastAPI:
         app = FastAPI()
+        install_test_identity(app)
         app.include_router(product_usage.router)
         return app
 
@@ -363,6 +371,7 @@ class OrchestrationOwnershipTests(_BaseCase):
 
     def test_orchestration_route_scopes_list_by_header(self) -> None:
         app = FastAPI()
+        install_test_identity(app)
         app.include_router(product_orchestration.router)
         service = product_orchestration.OrchestrationService(
             self._FakeClient(), self._FakeAgents(), repository=self.repo
@@ -411,6 +420,7 @@ class OrchestrationOwnershipTests(_BaseCase):
 class KnowledgeOwnershipTests(_BaseCase):
     def _app(self) -> FastAPI:
         app = FastAPI()
+        install_test_identity(app)
         app.include_router(product_knowledge.router)
         return app
 
@@ -504,6 +514,7 @@ class KnowledgeOwnershipTests(_BaseCase):
 class ScheduleOwnershipTests(_BaseCase):
     def _app(self) -> FastAPI:
         app = FastAPI()
+        install_test_identity(app)
         app.include_router(product_schedules.router)
         return app
 
@@ -598,6 +609,7 @@ class ScheduleOwnershipTests(_BaseCase):
 class CredentialOwnershipTests(_BaseCase):
     def _app(self) -> FastAPI:
         app = FastAPI()
+        install_test_identity(app)
         app.include_router(product_credentials.router)
         return app
 
@@ -777,6 +789,7 @@ class CredentialOwnershipTests(_BaseCase):
 class OperationAndUploadOwnershipTests(_BaseCase):
     def _app(self) -> FastAPI:
         app = FastAPI()
+        install_test_identity(app)
         app.include_router(product_operations.router)
         return app
 
@@ -882,6 +895,7 @@ class OperationAndUploadOwnershipTests(_BaseCase):
 class PlatformMcpOwnershipTests(_BaseCase):
     def _app(self) -> FastAPI:
         app = FastAPI()
+        install_test_identity(app)
         app.include_router(product_tools.router)
         return app
 

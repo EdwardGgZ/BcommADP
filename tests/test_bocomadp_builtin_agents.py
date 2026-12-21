@@ -40,7 +40,12 @@ class BuiltinAgentAlignmentTests(unittest.TestCase):
             builtin_agents, "get_agent_directory", return_value=directory
         ), patch.dict(
             os.environ,
-            {"WORKSPACE_BACKEND": "local", "WORKSPACE_ISOLATION": "session", **(env or {})},
+            {
+                "ENV": "sit",
+                "WORKSPACE_BACKEND": "local",
+                "WORKSPACE_ISOLATION": "session",
+                **(env or {}),
+            },
             clear=False,
         ):
             asyncio.run(builtin_agents.ensure_builtin_agents())
@@ -58,6 +63,21 @@ class BuiltinAgentAlignmentTests(unittest.TestCase):
             payload["config"]["workspace"],
             {"enabled": True, "backend": "opentrek_http", "isolation": "session"},
         )
+
+    def test_production_registers_guide_assistant(self) -> None:
+        directory = _FakeDirectory()
+        self._run(directory, {"ENV": "prd"})
+
+        self.assertEqual(len(directory.saved), 1)
+        code, payload, operator = directory.saved[0]
+        self.assertEqual(code, "_agent-creator")
+        self.assertEqual(payload["agent_name"], "流程介绍助手")
+        self.assertEqual(payload["skills"], [])
+        self.assertIsNone(payload["config"]["workspace"])
+        self.assertIn("测试环境", payload["system_prompt"])
+
+        self._run(directory, {"ENV": "prd"})
+        self.assertEqual(len(directory.saved), 1)
 
     def test_aligns_stale_profile_and_is_idempotent(self) -> None:
         stale = {

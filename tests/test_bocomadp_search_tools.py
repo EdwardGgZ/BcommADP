@@ -281,7 +281,9 @@ class SearchToolAndRouteTests(unittest.TestCase):
                     "user_code": user_code,
                 }
 
-        request = SimpleNamespace(headers={"X-User-ID": "alice"})
+        request = SimpleNamespace(
+            state=SimpleNamespace(user=SimpleNamespace(user_id="alice"))
+        )
         with patch.object(knowledge, "get_product_repository", return_value=_Repo()), patch.object(
             knowledge, "SearchService", return_value=_FakeService()
         ):

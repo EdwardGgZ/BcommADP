@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 from fastapi import FastAPI
+from identity_support import install_test_identity
 
 from bocomadp.products import ownership
 from bocomadp.routers import agent as agent_routes
@@ -68,6 +69,7 @@ class OwnerIsolationTests(unittest.TestCase):
         json: dict[str, Any] | None = None,
     ) -> httpx.Response:
         app = FastAPI()
+        install_test_identity(app)
         app.include_router(agent_routes.router)
         service = _FakeService()
 

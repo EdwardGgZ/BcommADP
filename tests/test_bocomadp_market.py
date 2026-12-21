@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import unittest
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import httpx
 from fastapi import FastAPI
+from identity_support import install_test_identity
 
 from bocomadp.products import identity as product_identity
 from bocomadp.products import market as product_market
@@ -223,6 +225,15 @@ class TestMarketReviewFlow(unittest.TestCase):
         self._patches = [
             patch.object(product_market, "get_product_repository", return_value=self.repo),
             patch.object(product_identity, "get_product_repository", return_value=self.repo),
+            patch(
+                "bocomadp.products.store.get_product_repository",
+                return_value=self.repo,
+            ),
+            patch(
+                "bocomadp.adapters.bocomagent.concurrency.concurrency_config._redis",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
             patch.object(product_market, "_service", return_value=self.sdk),
             patch.object(
                 product_market,
@@ -250,12 +261,16 @@ class TestMarketReviewFlow(unittest.TestCase):
 
     def _app(self) -> FastAPI:
         app = FastAPI()
+        install_test_identity(app)
         app.include_router(product_identity.router)
         app.include_router(product_market.router)
         app.include_router(agent_routes.router)
         return app
 
     def _call(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
+        headers = {"X-User-ID": "alice", **(kwargs.pop("headers", {}) or {})}
+        kwargs["headers"] = headers
+
         async def run() -> httpx.Response:
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=self._app()),
@@ -295,6 +310,12 @@ class TestMarketReviewFlow(unittest.TestCase):
             asyncio.run(self.repo.list("market_reviews")), []
         )
 
+    def test_unauthenticated_request_returns_401(self) -> None:
+        response = self._call(
+            "GET", "/api/agent/market", headers={"X-User-ID": ""}
+        )
+        self.assertEqual(response.status_code, 401)
+
     def test_empty_market_and_template_lists_return_200(self) -> None:
         market = self._call("GET", "/api/agent/market")
         self.assertEqual(market.status_code, 200)
@@ -322,9 +343,11 @@ class TestMarketReviewFlow(unittest.TestCase):
         alice = {"X-User-ID": "alice"}
 
         role = self._call("GET", "/api/agent/market/my-role", headers=admin).json()
-        self.assertEqual(role, {"role": "reviewer", "roles": ["reviewer"]})
+        self.assertEqual(role["role"], "admin")
+        self.assertCountEqual(role["roles"], ["admin", "reviewer"])
         role = self._call("GET", "/api/agent/market/my-role", headers=alice).json()
-        self.assertEqual(role, {"role": "user", "roles": ["user"]})
+        self.assertEqual(role["role"], "user")
+        self.assertEqual(role["roles"], ["user"])
 
         self.assertEqual(
             self._call("GET", "/api/agent/market/reviewers", headers=alice).status_code,
@@ -370,6 +393,68 @@ class TestMarketReviewFlow(unittest.TestCase):
             404,
         )
 
+    def test_featured_curation_flow(self) -> None:
+        admin = {"X-User-ID": "admin"}
+        self._publish_and_approve("featured_agent")
+
+        # 未发布的目标不能上架精品
+        self.sdk.seed("draft_agent")
+        self.assertEqual(
+            self._call(
+                "POST", "/api/agent/market/draft_agent/feature", headers=admin
+            ).status_code,
+            409,
+        )
+        # 已发布目标上架精品
+        response = self._call(
+            "POST", "/api/agent/market/featured_agent/feature", headers=admin
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["featured"])
+        featured = self._call("GET", "/api/agent/market/featured").json()
+        self.assertEqual(featured["total"], 1)
+        self.assertEqual(featured["items"][0]["agent_code"], "featured_agent")
+        # 下架精品
+        response = self._call(
+            "DELETE", "/api/agent/market/featured_agent/feature", headers=admin
+        )
+        self.assertEqual(response.json()["featured"], False)
+        self.assertEqual(
+            self._call("GET", "/api/agent/market/featured").json()["total"], 0
+        )
+
+    def test_feature_requires_curator(self) -> None:
+        self._publish_and_approve("some_agent")
+        # alice 默认无 curator 角色
+        self.assertEqual(
+            self._call(
+                "POST",
+                "/api/agent/market/some_agent/feature",
+                headers={"X-User-ID": "alice"},
+            ).status_code,
+            403,
+        )
+
+    def test_republish_keeps_featured_flag(self) -> None:
+        admin = {"X-User-ID": "admin"}
+        self._publish_and_approve("keep_featured")
+        self._call(
+            "POST", "/api/agent/market/keep_featured/feature", headers=admin
+        )
+        self.assertEqual(self._publish("keep_featured").status_code, 200)
+        self.assertEqual(
+            self._call(
+                "POST",
+                "/api/agent/market/reviews/keep_featured/approve",
+                headers=admin,
+                params={"review_type": "publish"},
+            ).status_code,
+            200,
+        )
+        featured = self._call("GET", "/api/agent/market/featured").json()
+        self.assertEqual(featured["total"], 1)
+        self.assertEqual(featured["items"][0]["agent_code"], "keep_featured")
+
     def test_publish_requires_owner_and_complete_profile(self) -> None:
         self.sdk.seed("leave_assistant", owner="alice")
 
@@ -392,6 +477,15 @@ class TestMarketReviewFlow(unittest.TestCase):
         self.assertEqual(market.json()["total"], 0)
         market_all = self._call("GET", "/api/agent/market", params={"status": "all"})
         self.assertEqual(market_all.json()["total"], 1)
+
+    def test_production_disables_developer_publish_submission(self) -> None:
+        self.sdk.seed("workbench_agent", owner="alice")
+        with patch.dict(os.environ, {"ENV": "prd"}):
+            response = self._publish("workbench_agent")
+        self.assertEqual(response.status_code, 403)
+        self.assertIn("导入审批", response.json()["detail"])
+
+        self.assertEqual(self._publish("workbench_agent").status_code, 200)
 
     def test_approve_publishes_and_only_reviewer_can_operate(self) -> None:
         self.sdk.seed("qa_agent", owner="alice")
@@ -439,6 +533,14 @@ class TestMarketReviewFlow(unittest.TestCase):
         market = self._call("GET", "/api/agent/market").json()
         self.assertEqual(market["total"], 1)
         self.assertEqual(market["items"][0]["agent_code"], "qa_agent")
+
+        limits = asyncio.run(
+            self.repo.list(
+                "concurrency_limits", filters={"target_code": "qa_agent"}
+            )
+        )
+        self.assertEqual(len(limits), 1)
+        self.assertEqual(limits[0]["payload"]["max_running"], 1)
 
         again = self._call(
             "POST",
