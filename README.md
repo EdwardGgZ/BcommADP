@@ -28,13 +28,17 @@ tests/                         单元测试
 scripts/migrate_agents.py      存量数据迁移 CLI
 config/                        依赖冻结与本地存储配置
 runtime/                       SDK starter 运行资产与容器启动入口
-deploy/console/                前端容器 nginx 配置（前端工程在 /home/zhenggong/agent_platform）
+deploy/Dockerfile              平台容器镜像
+deploy/Dockerfile.sdk-update   SDK whl 快速替换镜像
+deploy/docker-compose.yml      MySQL + Redis + 平台（唯一 compose 入口，模式由 .env 切换）
+deploy/up.sh                   按指定 env 一键重建平台（默认 deploy/.env）
+deploy/.env.prd                生产云 K8s 配置（不含密钥）
+deploy/k8s/                    K8s 沙箱镜像与本地联调脚本（本地配置不提交）
 deploy/mysql/init/             MySQL 初始化脚本
 deploy/mock/                   本地 Mock 服务（按 profile 启用）
-Dockerfile                     平台容器镜像
-docker-compose.yml             MySQL + Redis + 平台 + 控制台一键启动
+deploy/.env.example            compose 变量示例（实际 deploy/.env 不提交）
+docs/                          现状解读、迁移说明与部署运维文档
 wheels/                        whl 制品目录（随仓库提交，版本与 SDK 基线一致）
-记录/                          原架构研读记录
 ```
 
 ## 安装
@@ -128,14 +132,14 @@ docker network create bocomadp-net
 
 # 3. 启动后端：MySQL 8.4.6 + Redis + platform（8012）
 cd /home/zhenggong/BocomADP
-docker compose up -d --build platform
+docker compose -f deploy/docker-compose.yml up -d --build platform
 
 # 4. 构建前端（agent_platform 独立工程）
 cd /home/zhenggong/agent_platform
 npm ci --registry=https://registry.npmmirror.com && npm run build
 
 # 5. 启动前端（4001），nginx 反代 /bocom_adp_frontend/api 与 /platform 到本地后端
-cd deploy/4001
+cd /home/zhenggong/agent_platform/deploy/4001
 docker compose -f docker-compose.local.yml up -d --build
 
 # 6. 访问
@@ -143,12 +147,12 @@ docker compose -f docker-compose.local.yml up -d --build
 #    后端 http://<host>:8012/api/manage/agents
 ```
 
-开发态后端 `src/bocomadp` 与 `runtime/` 挂载进容器，改代码后 `docker compose restart platform` 即生效，无需重建镜像。前端 nginx 配置 `deploy/4001/nginx.local.conf` 通过 `nginx -s reload` 生效。
+开发态后端 `src/bocomadp` 与 `runtime/` 挂载进容器，改代码后 `docker compose -f deploy/docker-compose.yml restart platform` 即生效，无需重建镜像。前端 nginx 配置位于独立前端工程 `agent_platform/deploy/4001/nginx.local.conf`，通过 `nginx -s reload` 生效。
 
 查看日志：
 
 ```bash
-cd /home/zhenggong/BocomADP && docker compose logs -f platform
+cd /home/zhenggong/BocomADP && docker compose -f deploy/docker-compose.yml logs -f platform
 cd /home/zhenggong/agent_platform/deploy/4001 && docker compose -f docker-compose.local.yml logs -f
 ```
 ```
@@ -160,15 +164,16 @@ cd /home/zhenggong/agent_platform/deploy/4001 && docker compose -f docker-compos
 - MySQL：`localhost:3306`，库 `bocomagent`
 - Redis：`localhost:6379`
 
-控制台前端使用独立工程 `/home/zhenggong/agent_platform`（React + antd，`vite base=/bocom_adp_frontend/`），先在该目录 `npm ci && npm run build` 生成 `dist/`，compose 将其挂载到 nginx 静态根。`deploy/console/nginx.conf` 把 `/bocom_adp_frontend/api/*` 改写为平台 `/api/*` 并反代到 `platform:8012`；改后端地址只需改该文件后 `nginx -s reload`，无需重建镜像。可用 `AGENT_PLATFORM_DIST` 环境变量覆盖 dist 路径。
+控制台前端使用独立工程 `/home/zhenggong/agent_platform`（React + antd，`vite base=/bocom_adp_frontend/`），先在该目录 `npm ci && npm run build` 生成 `dist/`，compose 将其挂载到 nginx 静态根。前端工程 `agent_platform/deploy/4001/nginx.local.conf` 把 `/bocom_adp_frontend/api/*` 改写为平台 `/api/*` 并反代到 `platform:8012`；改后端地址只需改该文件后 `nginx -s reload`，无需重建镜像。可用 `AGENT_PLATFORM_DIST` 环境变量覆盖 dist 路径。
 
 ## 工作台能力配置
 
-本地联调与生产切换只改配置，不写分支代码。相关变量见 `docker-compose.yml`、`runtime/micro_config/.env.local` 与 `.env.sit`：
+本地联调与生产切换只改配置，不写分支代码。唯一启动文件为 `deploy/docker-compose.yml`，本地 workspace / 本地 Docker Desktop K8s / 云端生产 K8s 的差异全部写入 `deploy/.env`（本地，忽略）或 `deploy/.env.prd`（生产，提交）；相关变量示例见 `deploy/.env.example`：
 
 - **Workspace 沙箱**：`WORKSPACE_ENABLED=true`、`WORKSPACE_BASEDIR`、`WORKSPACE_BACKEND`、`WORKSPACE_ISOLATION=session`。
   - 生产（`.env.sit`）默认 `WORKSPACE_BACKEND=k8s`，使用 K8s Pod 沙箱隔离（沿用原平台方案，经适配层接入 `agentscope` 的 K8sWorkspace/K8sWorkspaceManager，不改 SDK whl）；需配置 `ADP_K8S_KUBECONFIG`（可选 `ADP_K8S_NAMESPACE`、`IMAGE`、`IMAGE_PULL_POLICY`、`RESOURCES_*`、`STORAGE_CLASS`、`STORAGE_SIZE`、`DELETE_PVC_ON_CLOSE`、`TTL`、`SWEEP_INTERVAL`、`EXTRA_PIP`）。缺失 kubeconfig 时启动校验告警，`ENV=prd` 拒绝启动。
   - 本地无集群联调使用 `WORKSPACE_BACKEND=local`（无容器隔离，仅限本地，启动校验会告警；`ENV=prd` 拒绝）。
+  - 生产 K8s 部署参考原平台 `Docker-agentscope/内网部署指南.md`：按环境修改 `deploy/.env.prd` 的 kubeconfig 路径、沙箱镜像、StorageClass 与资源规格，构建沙箱镜像 `docker build -f deploy/k8s/Dockerfile.workspace -t <registry>/agentscope-k8s-workspace:latest .` 并推送私有仓库，部署时执行 `./deploy/up.sh deploy/.env.prd` 即可按生产配置重建平台容器，无需改代码。本地 Docker Desktop Kubernetes 联调脚本与 kubeconfig 放在 `deploy/k8s/local/` 和 `deploy/k8s/kubeconfig/`（已 gitignore，不提交）。原平台共享 PVC 模式（`SharedPvcK8sWorkspaceManager`）尚未移植到本平台适配层。
   - 后续切换 SDK 原生 OpenTrek 方案只需移除适配并改 `WORKSPACE_BACKEND=opentrek_http` 及相关配置。
   - 内置 `_agent-creator` 与 `create_agent_app` 成员默认写入平台 workspace 配置；成员 `workspace=false` 时写入空配置块。
 - **文件与产物**：未配置 OSS 时上传落平台本地存储，并由统一文件端口按会话写入 workspace `inputs/`（本地目录或 K8s 沙箱）；产物清单与下载经 `/api/workspace/files` 门面读取 `outputs/`（`opentrek_http` 走 SDK 原生会话文件接口）。配置 `OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET`、`OSS_BUCKET_NAME` 后同时走 SDK 原生多模态上传与 `fetch_attachment_to_sandbox`。
@@ -180,7 +185,7 @@ cd /home/zhenggong/agent_platform/deploy/4001 && docker compose -f docker-compos
 - **智能体与平台资源 owner 隔离**：平台智能体列表/编辑按 `created_by`（`X-User-ID`，兼容前端百分号编码）归属操作人，审批人 reviewer 例外；对话保持开放；运行期工具从会话上下文识别当前用户，`create_agent_app` 创建成员记录当前用户为 owner。数据报表（监控总览/趋势）、用量统计、编排、知识库、定时任务、凭证与绑定、操作日志、上传记录/下载、平台 MCP 均按 owner 隔离，审批人可查看全量。
 - **知识检索**：`FAQ_API_BASE_URL` / `FAQ_PARAMS` 用于 FAQ 检索，`KNOWLEDGE_API_BASE_URL` / `KNOWLEDGE_PARAMS` 用于知识库混合检索；请求为 `REQ_MESSAGE` 表单信封（与 SDK knowledge 契约一致）。平台 `SearchService` 统一封装并由 `platform_knowledge_search` 与知识库检索路由复用，服务不可用时返回明确提示。
 - **联网检索**：配置 `ONLINE_SEARCH_API_BASE_URL` 与 `ONLINE_SEARCH_API_TIMEOUT` 后启用 `platform_online_search`；留空时工具返回不可用提示。外部服务契约为 `POST` JSON `{"query": str, "top_k": int}`，响应 `{"results": [{"title": str, "url": str, "snippet": str}]}`。
-- **文档与数据分析依赖**：镜像预装 `python-docx`、`openpyxl`、`python-pptx`、`reportlab`、`pandas`、`matplotlib`，离线/私有源构建通过 `BOCOM_WHEEL_INDEX` 注入。
+- **文档与数据分析依赖**：平台镜像对齐原平台 `agentscope` 的 service/storage/workspace/rag 依赖，预装 `fastapi`、`uvicorn`、`apscheduler`、`ag-ui-protocol`、`pdfplumber`、`html2text`、`markitdown[all]`、`pypdf`、`python-docx`、`openpyxl`、`python-pptx`、`xlrd`、`pandas`、`reportlab`、`matplotlib`、`sqlalchemy[asyncio]`、`alembic`、`aiomysql`、`asyncpg`、`redis`、`oss2`、`cryptography`、`aiodocker`、`kubernetes-asyncio`，系统层安装 `ripgrep` 提供 `rg`；离线/私有源构建通过 `BOCOM_WHEEL_INDEX` 注入。
 
 ## 本地 Mock 服务
 
@@ -200,13 +205,13 @@ MOCK_FAQ_HOST=0.0.0.0 MOCKS="faq guwp" ./start.sh   # 容器后端需让 FAQ 监
 停止：
 
 ```bash
-docker compose down
+docker compose -f deploy/docker-compose.yml down
 ```
 
 保留数据卷：
 
 ```bash
-docker compose down -v
+docker compose -f deploy/docker-compose.yml down -v
 ```
 
 ## 当前状态

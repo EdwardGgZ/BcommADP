@@ -1,0 +1,23 @@
+# 生产 K8s 沙箱镜像（参考原平台 examples/agent_service/bocomadp/docker/k8s_workspace.Dockerfile）
+# 预装 gateway venv、脚本与依赖，Pod 启动时跳过 bootstrap，不依赖 Pod 内联网。
+ARG BASE_IMAGE=python:3.12-slim
+FROM ${BASE_IMAGE}
+
+ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+ENV PIP_INDEX_URL=${PIP_INDEX_URL} \
+    GATEWAY_HOME=/root/.agentscope
+
+RUN apt-get update -qq \
+ && apt-get install -y --no-install-recommends \
+        curl ca-certificates ripgrep \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN python -m venv "${GATEWAY_HOME}/.venv" \
+ && "${GATEWAY_HOME}/.venv/bin/pip" install --no-cache-dir \
+        "mcp<2.0.0" uvicorn fastapi httpx \
+        docstring_parser aiofiles jinja2 python-frontmatter \
+        tree_sitter tree_sitter_bash \
+ && "${GATEWAY_HOME}/.venv/bin/pip" install --no-cache-dir --no-deps "agentscope==2.0.11" \
+ && "${GATEWAY_HOME}/.venv/bin/python" -c "import pathlib, shutil, agentscope; p = pathlib.Path(agentscope.__file__).parent; shutil.copy(p / 'workspace/_mcp_gateway/_mcp_gateway_app.py', '${GATEWAY_HOME}/_mcp_gateway_app.py'); shutil.copy(p / 'tool/_builtin/_scripts/_glob_helper.py', '${GATEWAY_HOME}/_glob_helper.py')"
+
+WORKDIR /workspace

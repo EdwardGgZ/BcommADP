@@ -1,0 +1,201 @@
+name: bocomadp
+
+services:
+  mysql:
+    image: mysql:8.4.6
+    container_name: bocomadp-mysql
+    networks:
+      - bocomadp-net
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
+      MYSQL_DATABASE: bocomagent
+      MYSQL_USER: bocomadp
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-bocomadp}
+      TZ: Asia/Shanghai
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./mysql/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: bocomadp-redis
+    networks:
+      - bocomadp-net
+    command: redis-server --appendonly yes
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # 会话归档对象存储：当前生产使用 MinIO（S3 兼容），后续迁移行内 OSS 时
+  # 只需换 ADP_SESSION_SLOT_ARCHIVE_BACKEND / S3 端点，不改会话生命周期代码。
+  minio:
+    image: minio/minio:latest
+    container_name: bocomadp-minio
+    networks:
+      - bocomadp-net
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  platform:
+    image: bocomadp-platform:latest
+    container_name: bocomadp-platform
+    stop_grace_period: 30s
+    networks:
+      - bocomadp-net
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+      - "kubernetes:host-gateway"
+    environment:
+      ENV: ${ENV:-sit}
+      HOST: 0.0.0.0
+      PORT: 8012
+      TZ: Asia/Shanghai
+      BAGENT_CONFIG_DIR: /app/runtime/agent_configs
+      OB_MYSQL_HOST: mysql
+      OB_MYSQL_PORT: 3306
+      OB_MYSQL_DATABASE: bocomagent
+      OB_MYSQL_USER: bocomadp
+      OB_MYSQL_PASSWORD: ${MYSQL_PASSWORD:-bocomadp}
+      # 平台管理端存储（platform_* 表），独立于 SDK 的 OB_MYSQL_*
+      BOCOMADP_DB_HOST: mysql
+      BOCOMADP_DB_PORT: 3306
+      BOCOMADP_DB_DATABASE: bocomagent
+      BOCOMADP_DB_USER: bocomadp
+      BOCOMADP_DB_PASSWORD: ${MYSQL_PASSWORD:-bocomadp}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ""
+      CONFIG_SOURCE: database
+      CONFIG_SEED_FROM_FILES: "true"
+      BOCOMADP_STORAGE_BACKEND: mysql
+      BOCOMADP_BOOTSTRAP_ADMIN: ${BOCOMADP_BOOTSTRAP_ADMIN:-zhenggong}
+      BOCOMADP_SDK_BASE_URL: http://127.0.0.1:8012
+      BOCOMADP_ADMIN_TOKEN: ${BOCOMADP_ADMIN_TOKEN:-}
+      WORKSPACE_ENABLED: ${WORKSPACE_ENABLED:-true}
+      WORKSPACE_BASEDIR: ${WORKSPACE_BASEDIR:-/tmp/finx-workspaces}
+      # 本地 compose 默认 local（仅联调）；生产部署（.env.sit）使用 k8s，后续可改 opentrek_http
+      WORKSPACE_BACKEND: ${WORKSPACE_BACKEND:-local}
+      WORKSPACE_ISOLATION: ${WORKSPACE_ISOLATION:-session}
+      # 调试池对话并发上限（闸机层）：未发布智能体开发调试共用；测试调大、生产保持较小
+      ADP_DEBUG_POOL_MAX_RUNNING: ${ADP_DEBUG_POOL_MAX_RUNNING:-2}
+      # 槽位模式下容器数由 ADP_SESSION_SLOT_SLOTS 决定，本项被强制为 1 不生效；仅非槽位模式使用
+      ADP_DEBUG_POOL_MAX_ACTIVE_PODS: ${ADP_DEBUG_POOL_MAX_ACTIVE_PODS:-2}
+      # K8s 沙箱配置（WORKSPACE_BACKEND=k8s 时生效，本地 Docker Desktop 与云端 K8s 仅换 .env）
+      ADP_K8S_KUBECONFIG: ${ADP_K8S_KUBECONFIG:-/app/kubeconfig/config}
+      ADP_K8S_NAMESPACE: ${ADP_K8S_NAMESPACE:-agentscope}
+      ADP_K8S_IMAGE: ${ADP_K8S_IMAGE:-bocomadp-k8s-workspace:latest}
+      ADP_K8S_IMAGE_PULL_POLICY: ${ADP_K8S_IMAGE_PULL_POLICY:-IfNotPresent}
+      ADP_K8S_SHARED_PVC_ACCESS_MODE: ${ADP_K8S_SHARED_PVC_ACCESS_MODE:-ReadWriteMany}
+      ADP_K8S_POOL_IDLE_TTL: ${ADP_K8S_POOL_IDLE_TTL:-7200}
+      ADP_K8S_MAX_ACTIVE_PODS: ${ADP_K8S_MAX_ACTIVE_PODS:-1}
+      ADP_K8S_RESOURCES_CPU_REQUEST: ${ADP_K8S_RESOURCES_CPU_REQUEST:-500m}
+      ADP_K8S_RESOURCES_CPU_LIMIT: ${ADP_K8S_RESOURCES_CPU_LIMIT:-500m}
+      ADP_K8S_RESOURCES_MEM_REQUEST: ${ADP_K8S_RESOURCES_MEM_REQUEST:-1Gi}
+      ADP_K8S_RESOURCES_MEM_LIMIT: ${ADP_K8S_RESOURCES_MEM_LIMIT:-1Gi}
+      ADP_K8S_STORAGE_CLASS: ${ADP_K8S_STORAGE_CLASS:-}
+      ADP_K8S_STORAGE_SIZE: ${ADP_K8S_STORAGE_SIZE:-10Gi}
+      ADP_K8S_DELETE_PVC_ON_CLOSE: ${ADP_K8S_DELETE_PVC_ON_CLOSE:-false}
+      ADP_K8S_TTL: ${ADP_K8S_TTL:-1800}
+      ADP_K8S_SWEEP_INTERVAL: ${ADP_K8S_SWEEP_INTERVAL:-300}
+      # 本地 Docker 池后端（WORKSPACE_BACKEND=local_docker 时生效，仅本地联调）
+      ADP_LOCAL_DOCKER_IMAGE: ${ADP_LOCAL_DOCKER_IMAGE:-bocomadp-k8s-workspace:local}
+      ADP_LOCAL_DOCKER_MAX_ACTIVE_PODS: ${ADP_LOCAL_DOCKER_MAX_ACTIVE_PODS:-1}
+      ADP_LOCAL_DOCKER_POOL_IDLE_TTL: ${ADP_LOCAL_DOCKER_POOL_IDLE_TTL:-7200}
+      ADP_LOCAL_DOCKER_SWEEP_INTERVAL: ${ADP_LOCAL_DOCKER_SWEEP_INTERVAL:-300}
+      ADP_LOCAL_DOCKER_SCOPE: ${ADP_LOCAL_DOCKER_SCOPE:-bocomadp}
+      # 会话粘滞 + 无状态沙箱归还复用（默认关闭；生产开启后归档走 MinIO）
+      ADP_SESSION_SLOT_ENABLED: ${ADP_SESSION_SLOT_ENABLED:-false}
+      ADP_SESSION_SLOT_SLOTS: ${ADP_SESSION_SLOT_SLOTS:-8}
+      ADP_SESSION_SLOT_IDLE_TTL: ${ADP_SESSION_SLOT_IDLE_TTL:-300}
+      ADP_SESSION_SLOT_SWEEP_INTERVAL: ${ADP_SESSION_SLOT_SWEEP_INTERVAL:-60}
+      ADP_SESSION_SLOT_TENANT: ${ADP_SESSION_SLOT_TENANT:-default}
+      ADP_SESSION_SLOT_WORKDIR_ROOT: ${ADP_SESSION_SLOT_WORKDIR_ROOT:-/tmp/bocomadp-session-slots}
+      ADP_SESSION_SLOT_ARCHIVE_BACKEND: ${ADP_SESSION_SLOT_ARCHIVE_BACKEND:-s3}
+      ADP_SESSION_SLOT_ARCHIVE_ROOT: ${ADP_SESSION_SLOT_ARCHIVE_ROOT:-/tmp/bocomadp-session-archive}
+      ADP_SESSION_SLOT_S3_ENDPOINT: ${ADP_SESSION_SLOT_S3_ENDPOINT:-http://minio:9000}
+      ADP_SESSION_SLOT_S3_BUCKET: ${ADP_SESSION_SLOT_S3_BUCKET:-bocomadp-sessions}
+      ADP_SESSION_SLOT_S3_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
+      ADP_SESSION_SLOT_S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
+      ADP_SESSION_SLOT_S3_REGION: ${ADP_SESSION_SLOT_S3_REGION:-us-east-1}
+      ONLINE_SEARCH_API_BASE_URL: ${ONLINE_SEARCH_API_BASE_URL:-}
+      ONLINE_SEARCH_API_TIMEOUT: ${ONLINE_SEARCH_API_TIMEOUT:-15}
+      FAQ_ENABLED: ${FAQ_ENABLED:-true}
+      FAQ_API_BASE_URL: ${FAQ_API_BASE_URL:-http://host.docker.internal:9400/searchKnowledgeStandard.do}
+      KNOWLEDGE_ENABLED: ${KNOWLEDGE_ENABLED:-true}
+      KNOWLEDGE_API_BASE_URL: ${KNOWLEDGE_API_BASE_URL:-http://host.docker.internal:9400/searchKnowledgeStandard.do}
+      KNOWLEDGE_USER_CODE: ${KNOWLEDGE_USER_CODE:-}
+      KNOWLEDGE_PARAMS: '${KNOWLEDGE_PARAMS:-{"caller":"TEST_FAQ","spaceCodeList":["SP0000001"],"searchType":"0","textTopN":1,"vectorTopN":1}}'
+      ELLM_SCENE_CODE: ${ELLM_SCENE_CODE-P2024146}
+      ELLM_MICRO_APP_ENABLE: ${ELLM_MICRO_APP_ENABLE:-false}
+      ELLM_BASE_URL: ${ELLM_BASE_URL:-http://host.docker.internal:9200/v1}
+      ELLM_API_KEY_URL: ${ELLM_API_KEY_URL-}
+      ELLM_API_KEY: ${ELLM_API_KEY:-}
+      ELLM_MODEL: ${ELLM_MODEL:-deepseek-flash}
+      GUWP_BASE_URL: ${GUWP_BASE_URL:-http://host.docker.internal:9300}
+      GUWP_MICRO_APP_ENABLE: ${GUWP_MICRO_APP_ENABLE:-true}
+      JIAOXIN_SKILLHUB_BASE_URL: ${JIAOXIN_SKILLHUB_BASE_URL:-http://host.docker.internal:9090/EAGP.EAGP-AGENT.V-1.0}
+      SKILLHUB_LOGIN_NAME: ${SKILLHUB_LOGIN_NAME:-zhangy_1798}
+      SKILLHUB_CHANNEL: ${SKILLHUB_CHANNEL:-aioffice}
+    ports:
+      - "8012:8012"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    volumes:
+      # 开发态挂载源码：改代码后 restart 容器即生效，无需重建镜像
+      - ../src/bocomadp:/app/src/bocomadp
+      - ../runtime:/app/runtime
+      - ../wheels:/app/wheels:ro
+      # K8s kubeconfig（本地/云端路径由 .env 的 KUBECONFIG_PATH 指定；local 模式可指向 /dev/null）
+      - ${KUBECONFIG_PATH:-/dev/null}:/app/kubeconfig/config:ro
+      # 本地 Docker 池后端 socket（仅 WORKSPACE_BACKEND=local_docker 时在本地 .env 指定；
+      # 默认 /dev/null 不挂载；生产禁止挂载 docker.sock）
+      - ${DOCKER_SOCKET_PATH:-/dev/null}:/var/run/docker.sock
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8012/api/manage/agents', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+volumes:
+  mysql_data:
+  redis_data:
+  minio_data:
+
+networks:
+  bocomadp-net:
+    name: bocomadp-net
+    external: true

@@ -8,3 +8,13 @@ openspec
 记录
 .pytest_cache
 .mypy_cache
+
+.env
+.env.*
+deploy/.env
+deploy/.env.*
+deploy/k8s/kubeconfig
+deploy/k8s/local
+deploy/mock/logs
+runtime/logs
+.pytest_cache

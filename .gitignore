@@ -186,3 +186,8 @@ Docker-agentscope/logs/*
 mcp_service/
 # 运行时生成日志
 runtime/logs/
+
+# 本地 K8s 联调产物与脚本（不提交，生产配置见 deploy/.env.prd）
+deploy/k8s/kubeconfig/
+deploy/k8s/local/
+deploy/.env.local
