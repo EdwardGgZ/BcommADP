@@ -79,4 +79,4 @@ openspec/
 
 ### 容量与扩容
 - 业务池总容器配额固定并可配置，已审核场景按并发配置分配容器额度；生产剩余额度作为空闲预留，不自动分给调试池。
-- 池容器按真实会话按需创建、空闲回收（本地 Docker 池默认不做启动预热；显式开启需同时设置 `ADP_LOCAL_DOCKER_PREWARM_ENABLED` 与逗号分隔的 `ADP_LOCAL_DOCKER_PREWARM_USERS`，预热按 `user::owner` 物理键建池，与会话命中键一致）；日常导入/上架不直接物理扩容。
+- 池容器按会话创建、空闲回收；**槽位模式开启时启动即默认按槽位数预热全部容器/Pod 并预热网关**（K8s 与本地 Docker 走同一接入层，按 `session-slot:{i}` 物理键建池，与会话命中键一致），避免首个用户承担冷启动。未开槽位模式时本地 Docker 池按需创建，显式预热需同时设置 `ADP_LOCAL_DOCKER_PREWARM_ENABLED` 与逗号分隔的 `ADP_LOCAL_DOCKER_PREWARM_USERS`（按 `user::owner` 键）；日常导入/上架不直接物理扩容。

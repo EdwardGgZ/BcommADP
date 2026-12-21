@@ -42,19 +42,28 @@ class PlatformToolsStartup(StartupStep):
 
 
 class WorkspacePrewarmStartup(StartupStep):
-    """本地 Docker 池启动预热（仅 WORKSPACE_BACKEND=local_docker 生效）。"""
+    """工作区池启动预热（槽位模式按槽位，否则按 user::owner）。"""
 
     name = "bocomadp.workspace_prewarm"
-    description = "启动期预热本地 Docker workspace 池容器与网关"
+    description = "启动期预热 workspace 池容器与网关"
 
     def order(self) -> int:
         # workspace.runtime=1100 之后，配置快照/agent runner 已就绪
         return 1150
 
     async def init(self, ctx: StartupContext) -> None:
+        from .session_slot.session_slot_workspace import (
+            prewarm_session_slots,
+            slot_mode_enabled,
+        )
         from .workspace.workspace_k8s import prewarm_local_docker_pools
 
-        await prewarm_local_docker_pools()
+        if slot_mode_enabled():
+            # 槽位模式：按槽位数预建容器/Pod 并预热网关；两个后端统一走接入层。
+            await prewarm_session_slots()
+        else:
+            # 非槽位模式：沿用按 user::owner 的本地 Docker 池预热。
+            await prewarm_local_docker_pools()
 
     async def shutdown(self, ctx: StartupContext) -> None:
         from .workspace.workspace_k8s import close_k8s_workspaces

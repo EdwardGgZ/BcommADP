@@ -39,6 +39,10 @@ logger = logging.getLogger("bocomadp.adapters.session_slot_workspace")
 
 _ENV_PREFIX = "ADP_SESSION_SLOT_"
 
+# 预热用合成身份：physical_owner 覆盖后 user/agent 不参与池键，仅用于构造
+# workspace_id；不会与任何真实会话（session_id 为用户侧值）冲突。
+_PREWARM_IDENTITY = "__slot_prewarm__"
+
 
 def _env(name: str, default: str = "") -> str:
     return (os.getenv(f"{_ENV_PREFIX}{name}") or default).strip()
@@ -289,6 +293,39 @@ class SessionSlotWorkspace:
         """槽位维度的物理归属键：跨用户稳定，作为容器/PVC 的隔离边界。"""
         return f"session-slot:{index}"
 
+    async def prewarm(self) -> dict[str, int]:
+        """启动期按槽位数预建沙箱容器/Pod 并预热网关。
+
+        对每个槽位用与真实会话相同的 ``physical_owner`` / ``workspace_root``
+        调 manager，走与会话命中槽位时一致的路径：local_docker 建
+        ``as-ws-{pool_hash}-0`` 容器并起网关，k8s 建池 Pod 与共享 PVC。
+        用合成会话身份，不占用槽位状态、不触发归档/stage-in；单个槽位失败
+        只告警不阻断启动（容器可在会话首次命中时补建）。
+        """
+        created = 0
+        for index in range(self._config.slots):
+            session = f"{_PREWARM_IDENTITY}:{index}"
+            try:
+                await self._manager.get_workspace(
+                    user_id=_PREWARM_IDENTITY,
+                    agent_id=_PREWARM_IDENTITY,
+                    session_id=session,
+                    workspace_id=session,
+                    physical_owner=self._physical_owner(index),
+                    workspace_root=str(self._pool.slot_root(index)),
+                )
+                created += 1
+            except Exception:  # noqa: BLE001 - 单槽位失败不阻断启动
+                logger.warning(
+                    "session slot prewarm failed: slot=%d", index,
+                    exc_info=True,
+                )
+        logger.info(
+            "session slot prewarm done: slots=%d created=%d",
+            self._config.slots, created,
+        )
+        return {"slots": self._config.slots, "containers": created}
+
     async def get_workspace(
         self,
         *,
@@ -380,6 +417,23 @@ def slot_mode_enabled() -> bool:
     return SessionSlotConfig.from_env().enabled
 
 
+async def prewarm_session_slots() -> dict[str, int]:
+    """启动期预热槽位池（槽位模式开启时生效）。
+
+    manager 未初始化时按配置后端惰性建单例；槽位模式关闭或后端不支持时
+    返回零计数。只建容器/Pod，不占槽位状态、不读归档。
+    """
+    from ..workspace.workspace_k8s import _manager_for_config
+
+    if not slot_mode_enabled():
+        return {"slots": 0, "containers": 0}
+    manager = _manager_for_config()
+    runtime = get_session_slot_workspace(manager)
+    if runtime is None:
+        return {"slots": 0, "containers": 0}
+    return await runtime.prewarm()
+
+
 def get_session_slot_workspace(manager: Any) -> SessionSlotWorkspace | None:
     """获取（必要时构造）进程内单例；关闭时返回 None，不触发任何副作用。"""
     global _runtime, _runtime_marker
@@ -425,6 +479,7 @@ __all__ = [
     "SessionSlotWorkspace",
     "build_archive_store",
     "slot_mode_enabled",
+    "prewarm_session_slots",
     "get_session_slot_workspace",
     "release_session_slot",
     "close_session_slot_workspace",

@@ -74,6 +74,32 @@ class SessionSlotWorkspaceTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, {}, clear=True):
             self.assertIsNone(ssw.get_session_slot_workspace(self.manager))
 
+    async def test_prewarm_builds_every_slot_without_occupying(self) -> None:
+        runtime = self._runtime()
+        result = await runtime.prewarm()
+
+        self.assertEqual(result, {"slots": 2, "containers": 2})
+        self.assertEqual(len(self.manager.calls), 2)
+        owners = [call[2] for call in self.manager.calls]
+        roots = [call[3] for call in self.manager.calls]
+        self.assertEqual(owners, ["session-slot:0", "session-slot:1"])
+        for index, root in enumerate(roots):
+            self.assertEqual(root, str(self.root / "work" / f"slot-{index}"))
+        # 预热只建容器，不占用槽位状态
+        self.assertTrue(all(slot["state"] == "idle" for slot in runtime.snapshot()))
+
+    async def test_prewarm_tolerates_single_slot_failure(self) -> None:
+        class _FlakyManager(_FakeManager):
+            async def get_workspace(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+                await super().get_workspace(*args, **kwargs)
+                if kwargs.get("physical_owner") == "session-slot:1":
+                    raise RuntimeError("docker unavailable")
+
+        self.manager = _FlakyManager()
+        runtime = self._runtime()
+        result = await runtime.prewarm()
+        self.assertEqual(result, {"slots": 2, "containers": 1})
+
     async def test_same_session_skips_restage_in(self) -> None:
         runtime = self._runtime()
         ws = await runtime.get_workspace(
