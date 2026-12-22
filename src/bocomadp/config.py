@@ -39,8 +39,6 @@ class PlatformSettings:
     online_search_timeout_seconds: float = 15.0
     # 部署环境身份：由部署参数 ENV 决定，代码内不做其他 dev/prod 分支。
     is_production: bool = False
-    # 非生产环境是否种入固定测试身份；生产环境永不种入。
-    seed_mock_data: bool = True
     # 冷启动引导管理员：必须是可经 GUWP 登录的真实 userCode，不写死为 "admin"。
     bootstrap_admin: str = ""
 
@@ -79,9 +77,6 @@ class PlatformSettings:
                 os.getenv("ONLINE_SEARCH_API_TIMEOUT", "15")
             ),
             is_production=is_production,
-            seed_mock_data=os.getenv(
-                "ADP_SEED_MOCK_DATA", "true"
-            ).strip().lower() not in ("0", "false", "no", "off"),
             bootstrap_admin=os.getenv("BOCOMADP_BOOTSTRAP_ADMIN", "").strip(),
         )
 
@@ -103,14 +98,11 @@ class PlatformSettings:
         """校验运行配置，返回启动提示；生产环境非法配置直接抛错。"""
         warnings: list[str] = []
         if self.workspace_backend == "local":
-            message = (
-                "WORKSPACE_BACKEND=local 无容器隔离，仅限本地联调；"
-                "生产必须切换为隔离沙箱后端（k8s 或 opentrek_http）"
+            raise ValueError(
+                "WORKSPACE_BACKEND=local 无容器隔离，已不支持；"
+                "请使用隔离沙箱后端（k8s 或 local_docker）"
             )
-            if self.is_production:
-                raise ValueError(message)
-            warnings.append(message)
-        elif self.workspace_backend == "local_docker":
+        if self.workspace_backend == "local_docker":
             message = (
                 "WORKSPACE_BACKEND=local_docker 依赖 Docker socket（等同宿主 root）；"
                 "允许作为生产临时沙箱后端，但应尽快迁移到 k8s，"

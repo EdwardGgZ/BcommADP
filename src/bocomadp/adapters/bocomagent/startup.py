@@ -9,6 +9,28 @@ from __future__ import annotations
 from bocomagent.common.startup import StartupContext, StartupStep
 
 
+class DatabaseReadyStartup(StartupStep):
+    """等待主库可查询后再让 infra.boot 建表。
+
+    OB 冷启动会经历端口已开但 SQL 返回 ``Server is initializing`` 的阶段；
+    生产 OB 还可能是跨机器外部实例，就绪时序更不可控。平台不假设数据库由
+    compose 同机拉起，只在联网层按连接参数探活，本地与外部实例同一套逻辑。
+    """
+
+    name = "bocomadp.database_ready"
+    description = "等待主库脱离 initializing 并可查询"
+    critical = True
+
+    def order(self) -> int:
+        # 早于 infra.boot(100) 的 init_db，避免 DB 未就绪时 critical 失败
+        return 98
+
+    async def init(self, ctx: StartupContext) -> None:
+        from .database_ready import wait_until_database_ready
+
+        await wait_until_database_ready()
+
+
 class OceanBaseDdlCompatStartup(StartupStep):
     """在 SDK 建表前注册 OceanBase DDL 方言兼容。"""
 
@@ -90,20 +112,20 @@ class WorkspacePrewarmStartup(StartupStep):
         await close_k8s_workspaces()
 
 
-class MockDataStartup(StartupStep):
-    """非生产环境种入固定测试身份与业务样例。"""
+class BootstrapAdminStartup(StartupStep):
+    """冷启动按部署参数确保引导管理员角色就位（非 mock 数据）。"""
 
-    name = "bocomadp.mock_data"
-    description = "种入 mock 身份与市场/审核/并发样例（生产跳过）"
+    name = "bocomadp.bootstrap_admin"
+    description = "按 BOCOMADP_BOOTSTRAP_ADMIN 确保引导管理员存在"
 
     def order(self) -> int:
         # manage.tables=200 之后建表完成；config.snapshot=400 之前角色即可用。
         return 210
 
     async def init(self, ctx: StartupContext) -> None:
-        from ...products.mock_data import ensure_mock_data
+        from ...products.identity import ensure_default_roles
 
-        await ensure_mock_data()
+        await ensure_default_roles()
 
 
 class PlatformConfigStartup(StartupStep):
