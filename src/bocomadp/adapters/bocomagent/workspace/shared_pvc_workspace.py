@@ -145,6 +145,24 @@ def _patch_api_client_timeout(api_client: Any, timeout: float) -> None:
 #: annotation 存 K8s 侧，不依赖进程内存，多实例部署下全局一致。
 LAST_ACTIVE_ANNOTATION = "agentscope.pool.last-active-at"
 
+#: 槽位模式池 Pod 的常驻标记。槽位容器由 SessionSlotWorkspace 管理，
+#: 原平台按 pool_idle_ttl 回收整个池 Pod 的逻辑不能作用在槽位上。
+POOL_PERSISTENT_LABEL = "agentscope.pool.persistent"
+
+#: 槽位模式共享 PVC 的统一归属键。槽位容器跨用户、跨场景复用，
+#: 不能把某个 agent_id 的共享 PVC 固化在预热 Pod 上；槽位共享区统一
+#: 挂载这一块 PVC，内部技能仍由 SDK 按 agent 分区隔离。
+SLOT_SHARED_PVC_SCOPE = "__session_slot_shared__"
+
+
+def _slot_shared_pvc_name() -> str:
+    return _k8s_safe_name(
+        hashlib.blake2b(
+            SLOT_SHARED_PVC_SCOPE.encode("utf-8"),
+            digest_size=8,
+        ).hexdigest()
+    )
+
 #: 非 adp 来源会话的 workspace_id 前缀（deerflow 创建会话时用
 #: ``deerflow-{uuid}`` 作为 workspace_id）：get_workspace 据此判定
 #: 会话来源——此类会话挂载共享 PVC 为只读、使用独立池（大小固定
@@ -1020,9 +1038,9 @@ class SharedPvcK8sWorkspaceManager(K8sWorkspaceManager):
                 会话 PVC / 池 Pod 按槽位而非 user::agent 归属，跨用户复用；
                 省略时沿用 ``physical_owner_key(user_id, agent_id)``。
             workspace_root (`str | None`, optional):
-                工作区根路径。K8s 工作区根由 ``physical_owner`` 派生的 PVC
-                承担，本参数仅为与本地 Docker 后端接口一致而保留，当前不作
-                额外处理。
+                工作区根路径。与 ``physical_owner`` 成对出现表示槽位模式；
+                K8s 工作区根由槽位 PVC 承担，不额外处理路径，仅作为槽位
+                语义标识，与本地 Docker 后端接口保持一致。
 
         Returns:
             `SharedPvcK8sWorkspace`: 已初始化的 workspace。
@@ -1034,6 +1052,11 @@ class SharedPvcK8sWorkspaceManager(K8sWorkspaceManager):
             agent_id,
             workspace_id,
         )
+        if (physical_owner is None) != (workspace_root is None):
+            raise ValueError(
+                "physical_owner 与 workspace_root 必须同时给定或同时省略"
+            )
+        slot_mode = workspace_root is not None
         if workspace_id is None:
             workspace_id = self.assign_workspace_id(
                 user_id=user_id,
@@ -1048,13 +1071,14 @@ class SharedPvcK8sWorkspaceManager(K8sWorkspaceManager):
         # 不可扩展）；存量无前缀会话一律按 adp 处理。 ──
         is_adp = not workspace_id.startswith(NON_ADP_WORKSPACE_PREFIX)
 
-        # 配置键（裸 agent_id）保持不含用户维度：pool size 热层读取与
-        # Pod/PVC 清理标签都用它，审核员按智能体配置的并发不受影响。
-        # 物理键（user::agent_id）决定会话 PVC 与池 Pod 的归属，按用户+
-        # 目标隔离——同智能体不同用户落到各自的池与卷，对齐原平台
-        # hash(user::agent) 口径；同用户同智能体的多会话仍按 session_id
-        # hash 路由到池内 Pod 复用。
+        # 配置键（裸 agent_id）保持不含用户维度：非槽位模式的 pool size
+        # 热层读取与审核员按目标配置并发都依赖它。物理键（user::agent_id）
+        # 决定会话 PVC 与池 Pod 的归属；槽位模式由调用方传入
+        # ``session-slot:{i}``，物理资源归槽位而不是 agent。
         physical_owner = physical_owner or physical_owner_key(user_id, agent_id)
+        # 槽位是跨用户/跨场景复用的固定物理容器，PVC、Pod 标签按槽位键
+        # 归属，避免某场景清理/失效影响共享槽位资源。
+        resource_owner = physical_owner if slot_mode else agent_id
         agent_hash = hashlib.blake2b(
             physical_owner.encode("utf-8"),
             digest_size=8,
@@ -1068,15 +1092,18 @@ class SharedPvcK8sWorkspaceManager(K8sWorkspaceManager):
             ).hexdigest()
         )
 
-        # agent 级共享 PVC 名称（hash(裸 agent_id)：skills/.mcp）
-        # 保持跨用户共享，不随物理池拆开——技能/MCP 是目标级资源，
-        # 与原平台 hash(agent_id) 口径一致。
-        agent_shared_pvc_name = _k8s_safe_name(
-            hashlib.blake2b(
-                str(agent_id).encode("utf-8"),
-                digest_size=8,
-            ).hexdigest()
-        )
+        # 非槽位模式：agent 级共享 PVC（hash(裸 agent_id)：skills/.mcp）
+        # 跨用户共享；槽位模式 Pod 跨场景复用，挂载点必须在预热时固定，
+        # 统一使用全局槽位共享 PVC（SDK 内部技能仍按 agent 分区隔离）。
+        if slot_mode:
+            agent_shared_pvc_name = _slot_shared_pvc_name()
+        else:
+            agent_shared_pvc_name = _k8s_safe_name(
+                hashlib.blake2b(
+                    str(agent_id).encode("utf-8"),
+                    digest_size=8,
+                ).hexdigest()
+            )
 
         # 池 hash：adp 用用户级 agent_hash，非 adp 加 source 维度形成
         # 独立池（池 Pod 名/标签随之分离；sweeper 按标签分组回收，无需
@@ -1132,18 +1159,22 @@ class SharedPvcK8sWorkspaceManager(K8sWorkspaceManager):
             await self._safe_close(cached_ws)
 
         # ── hash 路由选 Pod（不可用顺延，选中后刷新活跃时间） ──
-        # 池大小：非 adp 固定 1（独立池，单 Pod 排队）
-        pool_size = (
-            await self._get_pool_size(agent_id)
-            if is_adp
-            else self.NON_ADP_POOL_SIZE
-        )
+        # 槽位模式一槽位一 Pod，物理池大小恒为 1；场景 containers 只在
+        # SlotPool 做逻辑配额，不再作为 K8s 池 Pod 的扩缩容依据。
+        # 非槽位模式：adp 按池大小热层路由，非 adp 固定单 Pod 排队。
+        if slot_mode:
+            pool_size = 1
+        elif is_adp:
+            pool_size = await self._get_pool_size(agent_id)
+        else:
+            pool_size = self.NON_ADP_POOL_SIZE
         logger.info(
             "SharedPvcK8sWorkspaceManager: pool_size=%d for agent %r "
-            "(source=%s); routing session %r",
+            "(source=%s, slot_mode=%s); routing session %r",
             pool_size,
             agent_id,
             "adp" if is_adp else NON_ADP_WORKSPACE_PREFIX,
+            slot_mode,
             session_id,
         )
         pod_name = ""
@@ -1159,6 +1190,8 @@ class SharedPvcK8sWorkspaceManager(K8sWorkspaceManager):
                     user_pvc_name=shared_pvc_name,
                     agent_shared_pvc_name=agent_shared_pvc_name,
                     shared_read_only=not is_adp,
+                    slot_mode=slot_mode,
+                    resource_owner=resource_owner,
                 ),
                 timeout=self.POD_ROUTE_TIMEOUT_SECS,
             )
@@ -1309,6 +1342,8 @@ class SharedPvcK8sWorkspaceManager(K8sWorkspaceManager):
         agent_shared_pvc_name: str = "",
         shared_read_only: bool = False,
         pool_size: int | None = None,
+        slot_mode: bool = False,
+        resource_owner: str = "",
     ) -> dict[str, Any]:
         """确保 agent 的池 Pod 齐备，返回 name→Pod 映射。
 
@@ -1323,15 +1358,21 @@ class SharedPvcK8sWorkspaceManager(K8sWorkspaceManager):
         existing: dict[str, Any] = {}
         if pool_size <= 0:
             return existing
+        resource_owner = resource_owner or agent_id
 
         # ── 确保 PVC 存在（池 Pod 依赖它们） ──
-        # user 级 PVC（session 工作目录）：hash(user::agent)，
-        # 与池 hash 独立——非 adp 池的 pool hash 含 source 维度，
-        # 不能用于派生 user PVC 名。
+        # user 级 PVC（session 工作目录）：hash(user::agent)，槽位模式
+        # 为槽位 PVC；与池 hash 独立——非 adp 池的 pool hash 含 source
+        # 维度，不能用于派生 user PVC 名。
         user_pvc_name = user_pvc_name or _k8s_safe_name(agent_hash)
-        await self._ensure_shared_pvc(user_pvc_name, agent_id)
+        await self._ensure_shared_pvc(user_pvc_name, resource_owner)
         if agent_shared_pvc_name:
-            await self._ensure_shared_pvc(agent_shared_pvc_name, agent_id)
+            shared_pvc_owner = (
+                SLOT_SHARED_PVC_SCOPE if slot_mode else agent_id
+            )
+            await self._ensure_shared_pvc(
+                agent_shared_pvc_name, shared_pvc_owner
+            )
 
         # 查询现有池 Pod
         from kubernetes_asyncio.client.rest import ApiException
@@ -1387,6 +1428,8 @@ class SharedPvcK8sWorkspaceManager(K8sWorkspaceManager):
                 agent_shared_pvc_name,
                 shared_read_only,
                 user_pvc_name,
+                resource_owner=resource_owner,
+                persistent=slot_mode,
             )
             if i == primary:
                 # 新建 Pod：同步等待 Running 并启动网关——创建本就需
@@ -1587,6 +1630,8 @@ class SharedPvcK8sWorkspaceManager(K8sWorkspaceManager):
         user_pvc_name: str = "",
         agent_shared_pvc_name: str = "",
         shared_read_only: bool = False,
+        slot_mode: bool = False,
+        resource_owner: str = "",
     ) -> str:
         """hash 路由选 Pod：目标不可用顺延到下一个 Running Pod。
 
@@ -1622,6 +1667,8 @@ class SharedPvcK8sWorkspaceManager(K8sWorkspaceManager):
             agent_shared_pvc_name=agent_shared_pvc_name,
             shared_read_only=shared_read_only,
             pool_size=pool_size,
+            slot_mode=slot_mode,
+            resource_owner=resource_owner,
         )
 
         for k in range(pool_size):
@@ -1734,6 +1781,8 @@ class SharedPvcK8sWorkspaceManager(K8sWorkspaceManager):
                 agent_shared_pvc_name,
                 shared_read_only,
                 user_pvc_name,
+                resource_owner=resource_owner,
+                persistent=slot_mode,
             )
             await self._preheat_pod_gateway(
                 name,
@@ -2036,6 +2085,9 @@ class SharedPvcK8sWorkspaceManager(K8sWorkspaceManager):
         agent_shared_pvc_name: str = "",
         shared_read_only: bool = False,
         user_pvc_name: str = "",
+        *,
+        resource_owner: str = "",
+        persistent: bool = False,
     ) -> None:
         """创建单个池 Pod。
 
@@ -2044,6 +2096,7 @@ class SharedPvcK8sWorkspaceManager(K8sWorkspaceManager):
         - working_dir 固定为 /workspace
         - 无占用标记——hash 路由下同 Pod 可被多会话并发复用
         - 非 adp 池的共享 PVC 只读挂载（``shared_read_only``）
+        - 槽位模式 Pod 带常驻标记，资源标签归属槽位键而非当前场景
         """
         await self._k8s_connect()
         from kubernetes_asyncio import client as k8s_client
@@ -2144,17 +2197,21 @@ class SharedPvcK8sWorkspaceManager(K8sWorkspaceManager):
                 for s in self._image_pull_secrets
             ]
 
+        label_owner = resource_owner or agent_id
+        pod_labels = {
+            "app.kubernetes.io/managed-by": "agentscope",
+            "agentscope.workspace": "true",
+            "agentscope.agent_id": _k8s_safe_label(label_owner),
+            POOL_OWNER_HASH_LABEL: owner_hash_label(label_owner),
+            self.POOL_LABEL_AGENT: agent_hash,
+        }
+        if persistent:
+            pod_labels[POOL_PERSISTENT_LABEL] = "true"
         pod = k8s_client.V1Pod(
             metadata=k8s_client.V1ObjectMeta(
                 name=pod_name,
                 namespace=self._namespace,
-                labels={
-                    "app.kubernetes.io/managed-by": "agentscope",
-                    "agentscope.workspace": "true",
-                    "agentscope.agent_id": _k8s_safe_label(agent_id),
-                    POOL_OWNER_HASH_LABEL: owner_hash_label(agent_id),
-                    self.POOL_LABEL_AGENT: agent_hash,
-                },
+                labels=pod_labels,
             ),
             spec=k8s_client.V1PodSpec(**spec_kwargs),
         )
@@ -2228,6 +2285,11 @@ class SharedPvcK8sWorkspaceManager(K8sWorkspaceManager):
         for agent_hash, agent_pods in by_agent.items():
             dead: list[str] = []
             last_used = 0.0
+            persistent_pool = any(
+                (p.metadata.labels or {}).get(POOL_PERSISTENT_LABEL)
+                == "true"
+                for p in agent_pods
+            )
             for p in agent_pods:
                 meta, status = p.metadata, p.status
                 phase = status.phase if status else ""
@@ -2285,7 +2347,13 @@ class SharedPvcK8sWorkspaceManager(K8sWorkspaceManager):
                 await self._evict_ws_for_pod(pod_name)
 
             # 2. 全池空闲回收（PVC 保留，下次访问懒重建）
-            if last_used > 0 and now - last_used > self._pool_idle_ttl:
+            # 槽位模式池 Pod 是常驻固定槽位，只能由槽位层管理生命周期，
+            # 不参与原平台按 pool_idle_ttl 的整池回收。
+            if (
+                not persistent_pool
+                and last_used > 0
+                and now - last_used > self._pool_idle_ttl
+            ):
                 # 本进程有 run 进行中的 ws 挂在该池 → 视为活跃，
                 # 跳过本轮回收
                 if await self._pool_busy(agent_hash):
