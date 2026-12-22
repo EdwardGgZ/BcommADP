@@ -53,14 +53,14 @@ class PoolSizeResolverTests(unittest.TestCase):
         redis = _RuntimeRedis(
             {
                 "agentscope:chat_concurrency:global": {
-                    "debug_pool_max_active_pods": 7
+                    "debug_containers": 7
                 }
             }
         )
 
         async def run():
             with patch.object(resolver, "_redis", new=AsyncMock(return_value=redis)):
-                return await resolver.get("debug:alice")
+                return await resolver.get("debug")
 
         self.assertEqual(asyncio.run(run()), 7)
 

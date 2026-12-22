@@ -116,8 +116,7 @@ _MOCK_REVIEW = {
 
 _MOCK_CONCURRENCY = {
     "agent_code": "chat_assistant",
-    "max_running": 2,
-    "max_active_pods": 2,
+    "containers": 2,
 }
 
 
@@ -200,8 +199,7 @@ async def ensure_mock_business_data() -> int:
                 "target_type": "agent",
                 "target_code": _MOCK_CONCURRENCY["agent_code"],
                 "payload": {
-                    "max_running": _MOCK_CONCURRENCY["max_running"],
-                    "max_active_pods": _MOCK_CONCURRENCY["max_active_pods"],
+                    "containers": _MOCK_CONCURRENCY["containers"],
                 },
                 "created_at": now_iso(),
                 "updated_at": now_iso(),

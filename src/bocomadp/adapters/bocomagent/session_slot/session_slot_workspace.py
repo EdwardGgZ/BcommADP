@@ -83,9 +83,13 @@ class SessionSlotConfig:
 
     @classmethod
     def from_env(cls) -> "SessionSlotConfig":
+        # 物理槽位数 = 全局容器上限，不再有独立 SLOTS 变量。
+        from ....config import PlatformSettings
+
+        slots = PlatformSettings.from_env().max_containers
         return cls(
             enabled=_env_bool("ENABLED", False),
-            slots=int(_env("SLOTS", "8") or "8"),
+            slots=slots,
             idle_ttl=_env_float("IDLE_TTL", 300.0),
             tenant=_env("TENANT", "default") or "default",
             workdir_root=_env("WORKDIR_ROOT", "/tmp/bocomadp-session-slots")
@@ -105,7 +109,7 @@ class SessionSlotConfig:
 
     def validate(self) -> None:
         if self.slots <= 0:
-            raise ValueError("ADP_SESSION_SLOT_SLOTS 必须为正整数")
+            raise ValueError("ADP_MAX_CONTAINERS 必须为正整数")
         if self.archive_backend not in ("local", "s3"):
             raise ValueError("ADP_SESSION_SLOT_ARCHIVE_BACKEND 仅支持 local/s3")
         if self.archive_backend == "s3" and not self.s3_bucket:
@@ -333,19 +337,25 @@ class SessionSlotWorkspace:
         agent: str,
         session_id: str,
         workspace_id: str | None = None,
+        owner: str | None = None,
+        quota: int = 0,
     ) -> Any:
-        """激活会话：占槽位 → 取沙箱 workspace → 经 backend stage-in。
+        """激活会话：按 owner 配额占槽位 → 取沙箱 workspace → stage-in。
 
-        stage-in 放在拿到 workspace 之后、返回之前，保证 SDK 工具第一次读写
-        前数据就位；且此时才能用 workspace backend 写入沙箱（K8s 工作区宿主
-        不可见）。同一会话后续再次获取 workspace（附件/产物接口）跳过恢复，
-        避免覆盖运行期尚未归档的新产物。
+        ``owner`` 是配额分组键（业务场景 owner 或全局 ``debug``），``quota``
+        是该分组的容器配额（0=不限）；未传 owner 时回退用 agent，兼容原型
+        调用。stage-in 放在拿到 workspace 之后、返回之前，保证 SDK 工具第一
+        次读写前数据就位；同一会话后续再次获取 workspace 跳过恢复，避免覆盖
+        运行期尚未归档的新产物。
         """
+        quota_owner = (owner or agent).strip() or agent
         already_bound = self._pool.session_slot(session_id) is not None
         slot = await self._pool.acquire(
+            owner=quota_owner,
             agent=agent,
             user=user_id or "anonymous",
             session=session_id,
+            quota=quota,
             stage_in=False,
         )
         index = slot.index

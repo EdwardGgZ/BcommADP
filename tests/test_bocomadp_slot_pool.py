@@ -72,10 +72,34 @@ class SlotPoolTests(unittest.IsolatedAsyncioTestCase):
             agent="agent-1", user="alice", session="s1"
         )
         s2 = await self.pool.acquire(
-            agent="agent-2", user="alice", session="s2"
+            agent="agent-1", user="alice", session="s2"
         )
         self.assertEqual(s1.index, s2.index)
         self.assertEqual(set(s2.sessions), {"s1", "s2"})
+
+    async def test_same_user_different_owner_uses_different_slot(self) -> None:
+        s1 = await self.pool.acquire(
+            agent="agent-1", user="alice", session="s1"
+        )
+        s2 = await self.pool.acquire(
+            agent="agent-2", user="alice", session="s2"
+        )
+        self.assertNotEqual(s1.index, s2.index)
+
+    async def test_owner_quota_caps_container_count(self) -> None:
+        # owner=agent-1 配额 1：alice 占一个后，bob 同为 agent-1 被拒。
+        await self.pool.acquire(
+            agent="agent-1", user="alice", session="s1", quota=1
+        )
+        with self.assertRaises(SlotCapacityError):
+            await self.pool.acquire(
+                agent="agent-1", user="bob", session="s2", quota=1
+            )
+        # 另一 owner 不受影响
+        s3 = await self.pool.acquire(
+            agent="agent-2", user="carol", session="s3", quota=1
+        )
+        self.assertEqual(s3.owner, "agent-2")
 
     async def test_cross_user_uses_different_slot(self) -> None:
         s1 = await self.pool.acquire(

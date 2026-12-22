@@ -32,10 +32,11 @@ TARGET_ORCHESTRATION = "orchestration"
 VALID_TARGET_TYPES = frozenset({TARGET_AGENT, TARGET_ORCHESTRATION})
 ORCHESTRATION_OWNER_PREFIX = "orchestration:"
 
-# 未发布智能体的开发调试走固定调试池，owner 为 debug:{user}。
+# 未发布智能体的开发调试走全局共享调试池，owner 恒为 "debug"。
 # 与业务 owner（裸 agent_code / orchestration:intent）命名空间隔离，
-# 且调试池大小由全局配置封顶，不随开发者创建的智能体数量增长。
-DEBUG_OWNER_PREFIX = "debug:"
+# 调试池容器配额由全局配置封顶，不随开发者创建的智能体数量增长。
+DEBUG_OWNER = "debug"
+DEBUG_OWNER_PREFIX = f"{DEBUG_OWNER}:"
 
 CHAT_CONCURRENCY_PREFIX = "agentscope:chat_concurrency:"
 POOL_PREFIX = "agentscope:pool:"
@@ -67,13 +68,19 @@ def owner_key(target_type: str, target_code: str) -> str:
     return f"{ORCHESTRATION_OWNER_PREFIX}{code}"
 
 
-def debug_pool_owner(user_id: str) -> str:
-    """构造用户级固定调试池归属键。"""
-    return f"{DEBUG_OWNER_PREFIX}{str(user_id or 'anonymous').strip() or 'anonymous'}"
+def debug_pool_owner(user_id: str = "") -> str:
+    """调试池归属键：全局共享一个 ``debug``，不带用户维度。
+
+    物理隔离由 session-slot 索引（槽位模式）或 ``physical_owner_key`` 拼接
+    user（非槽位模式）保证；这里只作为配额分组键。保留 user_id 形参以兼容
+    既有调用点，但不再拼进 owner。
+    """
+    return DEBUG_OWNER
 
 
 def is_debug_owner(owner: str) -> bool:
-    return str(owner or "").startswith(DEBUG_OWNER_PREFIX)
+    value = str(owner or "").strip()
+    return value == DEBUG_OWNER or value.startswith(DEBUG_OWNER_PREFIX)
 
 
 def chat_concurrency_key(target_type: str, target_code: str) -> str:
@@ -137,6 +144,7 @@ __all__ = [
     "VALID_TARGET_TYPES",
     "normalize_target",
     "owner_key",
+    "DEBUG_OWNER",
     "DEBUG_OWNER_PREFIX",
     "debug_pool_owner",
     "is_debug_owner",

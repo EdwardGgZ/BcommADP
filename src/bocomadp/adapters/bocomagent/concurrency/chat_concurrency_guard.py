@@ -6,14 +6,15 @@
   或请求体 ``agentCode`` 把「会话 → 运行目标」绑定写入平台真源
   ``session_targets``；不占并发名额。
 - ``DELETE /api/sessions/{id}``：会话删除成功后清理目标绑定。
-- ``POST /api/sessions/{id}/messages``：按用户 → 目标 → 全局三维原子占位，
-  编排不按子智能体拆分计数；目标上限读热层 ``max_running``（未过审智能体
-  硬限 1），用户/全局上限读平台级并发配置热层；Redis ZSET 租约原子判上限/
-  过期清理，请求期间续租，响应/后台 run 结束释放；Redis 异常 fail-open。
-  编排目标通过服务端会话绑定解析，不依赖客户端重复携带请求头。
+- ``POST /api/sessions/{id}/messages``：只做单用户对话防刷占位
+  （``per_user_sessions``，0=不限）；容器并发上限由 SlotPool 按 owner 配额
+  与实际占用闸门承担，全局总上限由保存期预算校验与启动全预热保证。
+  Redis ZSET 租约原子判用户上限/过期清理，请求期间续租，响应/后台 run
+  结束释放；Redis 异常 fail-open。
 
-编排目标同时写入 ContextVar，供 workspace 适配层把该会话的池/卷归属到
-编排目标键，使同一编排内所有子智能体共享一个 workspace 与容器。
+编排目标通过服务端会话绑定解析，不依赖客户端重复携带请求头；同时写入
+ContextVar，供 workspace 适配层把该会话归属到编排目标键，使同一编排内
+所有子智能体共享一个 workspace 与容器。
 """
 from __future__ import annotations
 
@@ -32,13 +33,10 @@ from .concurrency_target import (
     TARGET_AGENT,
     TARGET_ORCHESTRATION,
     bind_current_orchestration,
-    chat_concurrency_key,
     debug_pool_owner,
-    global_running_key,
     normalize_target,
     owner_key,
     reset_current_orchestration,
-    running_slot_key,
     user_running_key,
 )
 
@@ -61,33 +59,21 @@ DEFAULT_REFRESH_INTERVAL = 180.0
 DEFAULT_RELEASE_POLL_INTERVAL = 2.0
 DEFAULT_MAX_HOLD_SECONDS = 7200.0
 
-# 三维顺序：用户 → 目标 → 全局。Lua 内先检查全部维度再统一占位，
-# 避免低维超限误占高维名额；0 表示不限，跳过该维度。
+# 单用户对话防刷：并发上限（容器数）由 SlotPool 按 owner 配额承担，
+# 全局总上限由保存期预算校验与启动全预热保证；闸机只保留用户维度。
+# 0 表示不限，跳过占位。
 _ACQUIRE_LUA = """
 local now = tonumber(ARGV[1])
 local lease = tonumber(ARGV[2])
 local member = ARGV[3]
-local target_reason = ARGV[4]
-local expiry = now + lease
-for i = 1, 3 do
-    local key = KEYS[i]
-    local limit = tonumber(ARGV[4 + i])
-    if limit > 0 then
-        redis.call('ZREMRANGEBYSCORE', key, '-inf', now)
-        if redis.call('ZCARD', key) >= limit then
-            if i == 1 then return 'user' end
-            if i == 2 then return target_reason end
-            return 'global'
-        end
+local limit = tonumber(ARGV[4])
+if limit > 0 then
+    redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
+    if redis.call('ZCARD', KEYS[1]) >= limit then
+        return 'user'
     end
-end
-for i = 1, 3 do
-    local limit = tonumber(ARGV[4 + i])
-    if limit > 0 then
-        local key = KEYS[i]
-        redis.call('ZADD', key, expiry, member)
-        redis.call('PEXPIRE', key, math.max(lease * 1000, 60000))
-    end
+    redis.call('ZADD', KEYS[1], now + lease, member)
+    redis.call('PEXPIRE', KEYS[1], math.max(lease * 1000, 60000))
 end
 return ''
 """
@@ -96,47 +82,38 @@ _REFRESH_LUA = """
 local now = tonumber(ARGV[1])
 local lease = tonumber(ARGV[2])
 local member = ARGV[3]
-for i = 1, 3 do
-    local key = KEYS[i]
-    if redis.call('ZSCORE', key, member) then
-        redis.call('ZADD', key, now + lease, member)
-        redis.call('PEXPIRE', key, math.max(lease * 1000, 60000))
-    end
+if redis.call('ZSCORE', KEYS[1], member) then
+    redis.call('ZADD', KEYS[1], now + lease, member)
+    redis.call('PEXPIRE', KEYS[1], math.max(lease * 1000, 60000))
 end
 return 1
 """
 
 _RELEASE_LUA = """
-for i = 1, 3 do
-    local key = KEYS[i]
-    redis.call('ZREM', key, ARGV[1])
-    if redis.call('ZCARD', key) == 0 then
-        redis.call('DEL', key)
-    end
+redis.call('ZREM', KEYS[1], ARGV[1])
+if redis.call('ZCARD', KEYS[1]) == 0 then
+    redis.call('DEL', KEYS[1])
 end
 return 1
 """
 
 REASON_USER = "user"
-REASON_GLOBAL = "global"
 
 _MESSAGES = {
     REASON_USER: "您同时进行的对话已达上限，请稍后再试",
-    TARGET_AGENT: "该智能体同时进行的对话已达上限，请稍后再试",
-    TARGET_ORCHESTRATION: "该编排同时进行的对话已达上限，请稍后再试",
-    REASON_GLOBAL: "系统繁忙，请稍后再试",
 }
 
 
 @dataclass(frozen=True)
 class ConcurrencySlot:
-    """一次聊天请求的三维名额：用户、目标、全局。"""
+    """一次聊天请求的用户级防刷名额。
 
-    keys: tuple[str, str, str]
-    limits: tuple[int, int, int]
+    容器并发上限由 SlotPool 按 owner 配额承担，这里只限制单用户同时对话数。
+    """
+
+    key: str
+    limit: int
     member: str
-    target_reason: str
-    target_code: str
 
 
 async def resolve_pool_affinity(
@@ -169,22 +146,22 @@ async def resolve_pool_affinity(
 
 
 class ChatConcurrencyGuard:
-    """用户/目标/全局三维并发名额的 Redis 租约实现。"""
+    """单用户对话防刷名额的 Redis 租约实现。
+
+    容器并发上限由 SlotPool 按 owner 配额承担，全局总上限由保存期预算校验
+    与启动全预热保证；本闸机只防止单个用户同时开过多对话。
+    """
 
     def __init__(
         self,
         *,
         redis_provider: Callable[[], Awaitable[Any | None]] | None = None,
-        limit_provider: Callable[[str, str], Awaitable[int]] | None = None,
-        approval_provider: Callable[[str], Awaitable[bool]] | None = None,
-        base_limit_provider: Callable[[], Awaitable[dict[str, int]]] | None = None,
+        limit_provider: Callable[[], Awaitable[int]] | None = None,
         lease_seconds: float = DEFAULT_LEASE_SECONDS,
         refresh_interval: float = DEFAULT_REFRESH_INTERVAL,
     ) -> None:
         self._redis_provider = redis_provider
         self._limit_provider = limit_provider
-        self._approval_provider = approval_provider
-        self._base_limit_provider = base_limit_provider
         self._lease_seconds = lease_seconds
         self._refresh_interval = refresh_interval
 
@@ -195,124 +172,42 @@ class ChatConcurrencyGuard:
 
         return await concurrency_config.redis_client()
 
-    async def _approved(self, agent_code: str) -> bool:
-        if self._approval_provider is not None:
-            return await self._approval_provider(agent_code)
-        from . import concurrency_config
-
-        return await concurrency_config.is_agent_approved(agent_code)
-
-    async def limit_for(
-        self,
-        target_type: str,
-        target_code: str,
-        pool_class: str = session_targets.POOL_CLASS_BUSINESS,
-    ) -> int:
-        """目标生效上限。
-
-        调试池会话的目标上限取调试池配置，与业务目标解耦；业务侧未过审
-        智能体硬限 1，其余按配置/默认。
-        """
-        from . import concurrency_config
-
-        if pool_class == session_targets.POOL_CLASS_DEBUG:
-            client = await self._redis()
-            if client is not None:
-                try:
-                    raw = await client.hget(
-                        "agentscope:chat_concurrency:global",
-                        "debug_pool_max_running",
-                    )
-                    if raw is not None:
-                        return int(raw)
-                except Exception:  # noqa: BLE001 - 热层失败回退配置默认
-                    logger.warning(
-                        "chat guard: read debug pool limit failed",
-                        exc_info=True,
-                    )
-            return concurrency_config.debug_pool_max_running()
+    async def _user_limit(self) -> int:
         if self._limit_provider is not None:
-            return await self._limit_provider(target_type, target_code)
-
-        configured: int | None = None
-        client = await self._redis()
-        if client is not None:
-            try:
-                raw = await client.hget(
-                    chat_concurrency_key(target_type, target_code),
-                    "max_running",
-                )
-                if raw is not None:
-                    configured = int(raw)
-            except Exception:  # noqa: BLE001 - 读热层失败回退默认
-                logger.warning(
-                    "chat guard: read limit failed (target=%s/%s)",
-                    target_type,
-                    target_code,
-                    exc_info=True,
-                )
-        if target_type == TARGET_AGENT:
-            if not await self._approved(target_code):
-                return 1
-            return configured if configured is not None else 1
-        return (
-            configured
-            if configured is not None
-            else concurrency_config.default_target_max_running()
-        )
-
-    async def _base_limits(self) -> dict[str, int]:
-        if self._base_limit_provider is not None:
-            return await self._base_limit_provider()
+            return await self._limit_provider()
         from . import concurrency_config
 
-        return await concurrency_config.runtime_global_limits()
+        try:
+            limits = await concurrency_config.runtime_global_limits()
+            return limits[concurrency_config.FIELD_PER_USER_SESSIONS]
+        except Exception:  # noqa: BLE001 - 热层/配置异常回退 0（不限）
+            logger.warning(
+                "chat guard: read per-user limit failed, fail-open",
+                exc_info=True,
+            )
+            return 0
 
-    async def resolve(
-        self,
-        target_type: str,
-        target_code: str,
-        user_id: str,
-        member: str,
-        pool_class: str = session_targets.POOL_CLASS_BUSINESS,
-    ) -> ConcurrencySlot:
-        target_limit = await self.limit_for(
-            target_type, target_code, pool_class
-        )
-        base = await self._base_limits()
-        from . import concurrency_config
-
+    async def resolve(self, user_id: str, member: str) -> ConcurrencySlot:
         return ConcurrencySlot(
-            keys=(
-                user_running_key(user_id),
-                running_slot_key(target_type, target_code),
-                global_running_key(),
-            ),
-            limits=(
-                base[concurrency_config.FIELD_MAX_RUNNING_PER_USER],
-                target_limit,
-                base[concurrency_config.FIELD_GLOBAL_MAX_RUNNING],
-            ),
+            key=user_running_key(user_id),
+            limit=await self._user_limit(),
             member=member,
-            target_reason=target_type,
-            target_code=target_code,
         )
 
     async def acquire(self, slot: ConcurrencySlot) -> str | None:
-        """原子占位；返回被拒维度，None 表示放行（异常 fail-open）。"""
+        """原子占位；返回 'user' 表示超限，None 表示放行（异常 fail-open）。"""
         client = await self._redis()
         if client is None:
             return None
         try:
             result = await client.eval(
                 _ACQUIRE_LUA,
-                3,
-                *slot.keys,
+                1,
+                slot.key,
                 time.time(),
                 self._lease_seconds,
                 slot.member,
-                slot.target_reason,
-                *slot.limits,
+                slot.limit,
             )
             if result is None or result == "" or result == 0:
                 return None
@@ -330,8 +225,8 @@ class ChatConcurrencyGuard:
         try:
             await client.eval(
                 _REFRESH_LUA,
-                3,
-                *slot.keys,
+                1,
+                slot.key,
                 time.time(),
                 self._lease_seconds,
                 slot.member,
@@ -346,8 +241,8 @@ class ChatConcurrencyGuard:
         try:
             await client.eval(
                 _RELEASE_LUA,
-                3,
-                *slot.keys,
+                1,
+                slot.key,
                 slot.member,
             )
         except Exception:  # noqa: BLE001
@@ -438,7 +333,7 @@ def _throttled_body(reason: str) -> bytes:
         "status": "throttled",
         "session_id": "",
         "reason": reason,
-        "message": _MESSAGES.get(reason, _MESSAGES[TARGET_AGENT]),
+        "message": _MESSAGES[reason],
     }
     return json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
@@ -751,13 +646,9 @@ class ChatConcurrencyGuardMiddleware:
             token = bind_current_orchestration(target_code)
 
         member = f"{session_id}:{uuid.uuid4().hex}"
-        pool_class = await session_targets.resolve_pool_class(session_id)
         slot = await self.guard.resolve(
-            target_type,
-            target_code,
             _header(scope, "x-user-id") or "anonymous",
             member,
-            pool_class=pool_class,
         )
         held = False
         refresh_task: asyncio.Task | None = None

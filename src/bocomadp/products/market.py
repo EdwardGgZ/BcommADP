@@ -98,7 +98,7 @@ async def ensure_default_concurrency(agent_code: str, operator: str) -> None:
         return
     await concurrency_config.save_concurrency(
         code,
-        {"max_running": concurrency_config.default_target_max_running()},
+        {"containers": concurrency_config.default_scene_containers()},
         operator=operator,
     )
 
@@ -668,8 +668,8 @@ async def _decide(
             preview = await concurrency_config.preview_concurrency(
                 agent_code, publish_concurrency
             )
-            await concurrency_config.check_business_capacity(
-                "agent", agent_code, preview["max_active_pods"]
+            await concurrency_config.check_container_budget(
+                "agent", agent_code, preview["containers"]
             )
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc

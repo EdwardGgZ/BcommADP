@@ -59,9 +59,10 @@ def gateway_start_lock(resource_key: str) -> asyncio.Lock:
 
 
 class PoolSizeResolver:
-    """读 Redis 热层 ``agentscope:pool:{owner}.max_active_pods``。
+    """读 Redis 热层 ``agentscope:pool:{owner}.containers``（场景容器配额）。
 
-    短 TTL 进程内缓存 + 懒加载长连接；Redis 不可用时回退默认值。
+    短 TTL 进程内缓存 + 懒加载长连接；Redis 不可用时回退默认值。槽位模式下
+    容器配额闸门由 SlotPool 承担，本解析器服务非槽位模式的池大小路由。
     """
 
     def __init__(
@@ -74,7 +75,7 @@ class PoolSizeResolver:
         debug_default: int | None = None,
     ) -> None:
         self._default = int(default)
-        # 调试池（debug:{user}）无热层配置时使用独立上限，与业务池默认值解耦。
+        # 调试池（debug）无热层配置时使用独立配额，与业务池默认值解耦。
         self._debug_default = (
             int(debug_default) if debug_default is not None else int(default)
         )
@@ -107,13 +108,13 @@ class PoolSizeResolver:
         try:
             client = await self._redis()
             raw = await client.hget(
-                f"agentscope:pool:{owner}", "max_active_pods"
+                f"agentscope:pool:{owner}", "containers"
             )
-            if raw is None and str(owner or "").startswith("debug:"):
-                # 调试池容器上限在运维管理配置，经全局设置热层下发。
+            if raw is None and self._is_debug(owner):
+                # 调试池容器配额在全局设置热层，键名 debug_containers。
                 raw = await client.hget(
                     "agentscope:chat_concurrency:global",
-                    "debug_pool_max_active_pods",
+                    "debug_containers",
                 )
             if raw is not None:
                 value = int(raw)
@@ -123,8 +124,13 @@ class PoolSizeResolver:
             pass
         return self._default_for(owner)
 
+    @staticmethod
+    def _is_debug(owner: str) -> bool:
+        value = str(owner or "").strip()
+        return value == "debug" or value.startswith("debug:")
+
     def _default_for(self, owner: str) -> int:
-        if str(owner or "").startswith("debug:"):
+        if self._is_debug(owner):
             return self._debug_default
         return self._default
 

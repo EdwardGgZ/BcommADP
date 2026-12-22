@@ -42,6 +42,8 @@ class SlotReclaimError(RuntimeError):
 class Slot:
     index: int
     state: SlotState = SlotState.IDLE
+    # 配额分组键（业务场景 owner 或全局 debug），粘滞与配额计数都按它分组。
+    owner: str = ""
     owner_user: str = ""
     # session_id -> agent，粘滞期内同用户的多个会话可属不同目标，
     # 归档键需要各自的 agent，故按会话记录而非按槽位记录。
@@ -221,65 +223,106 @@ class SlotPool:
                 f"槽位 {slot.index} 归还失败，已标记 DEGRADED"
             ) from exc
         slot.state = SlotState.IDLE
+        slot.owner = ""
         slot.owner_user = ""
         slot.sessions.clear()
         slot.last_active = 0.0
 
-    def _bind(self, slot: Slot, *, agent: str, user: str, session: str) -> None:
+    def _bind(
+        self, slot: Slot, *, owner: str, agent: str, user: str, session: str
+    ) -> None:
         slot.state = SlotState.BUSY
+        slot.owner = owner
         slot.owner_user = user
         slot.sessions[session] = agent
         slot.last_active = self._clock()
 
-    async def acquire(
-        self, *, agent: str, user: str, session: str, stage_in: bool = True
-    ) -> Slot:
-        """为会话申请槽位：粘滞命中复用，否则占用空闲/超时槽位。
+    def _used_by_owner(self, owner: str) -> int:
+        """该配额分组当前占用的容器数（一个槽位算一个）。"""
+        return sum(
+            1
+            for slot in self._slots
+            if slot.state == SlotState.BUSY and slot.owner == owner
+        )
 
-        ``stage_in=False`` 时跳过归档恢复，仅刷新绑定与活跃时间。同一会话
-        多次获取 workspace（toolkit 构建、附件/产物接口）时，只有首次绑定
-        需要 stage-in；重复 stage-in 会用归档里的旧文件覆盖 SDK 尚未归档的
-        新产物。
+    async def _occupy(
+        self,
+        slot: Slot,
+        *,
+        owner: str,
+        agent: str,
+        user: str,
+        session: str,
+        stage_in: bool,
+    ) -> Slot:
+        if stage_in:
+            await self._stage_in(slot, agent=agent, user=user, session=session)
+        self._bind(slot, owner=owner, agent=agent, user=user, session=session)
+        return slot
+
+    async def acquire(
+        self,
+        *,
+        agent: str,
+        user: str,
+        session: str,
+        owner: str | None = None,
+        quota: int = 0,
+        stage_in: bool = True,
+    ) -> Slot:
+        """为会话申请槽位：粘滞命中复用，否则在配额内占用空闲/超时槽位。
+
+        ``owner`` 是配额分组键（业务场景 owner 或全局 ``debug``），缺省为
+        ``agent``（配置归属键）；``quota`` 是该分组的容器配额（0=不限）。
+        粘滞按 ``(owner, user)`` 分组——同用户在同一场景的多个对话粘滞到
+        同一容器，不同场景各自独立。
+
+        配额闸门与槽位分配在同一把锁内完成：统计该 owner 已占容器数，达到
+        配额即拒绝，杜绝"过了闸机抢不到容器"。``stage_in=False`` 时跳过归档
+        恢复，仅刷新绑定与活跃时间，避免重复获取 workspace 覆盖新产物。
         """
+        owner = (owner or agent).strip() or agent
         async with self._lock:
             now = self._clock()
-            # 1) 粘滞命中：同用户仍持有且未超时
+            # 1) 粘滞命中：同 owner 同用户仍持有且未超时
             for slot in self._slots:
                 if (
                     slot.state == SlotState.BUSY
+                    and slot.owner == owner
                     and slot.owner_user == user
                     and now - slot.last_active <= self._ttl
                 ):
-                    if stage_in:
-                        await self._stage_in(
-                            slot, agent=agent, user=user, session=session
-                        )
-                    self._bind(slot, agent=agent, user=user, session=session)
-                    return slot
+                    return await self._occupy(
+                        slot, owner=owner, agent=agent, user=user,
+                        session=session, stage_in=stage_in,
+                    )
 
-            # 2) 空闲槽位
+            # 2) 配额闸门：该 owner 已占容器数达到配额则拒绝（粘滞未命中时）
+            if quota > 0 and self._used_by_owner(owner) >= quota:
+                raise SlotCapacityError(
+                    f"场景 {owner} 的容器配额已用尽（上限 {quota}）"
+                )
+
+            # 3) 空闲槽位
             for slot in self._slots:
                 if slot.state == SlotState.IDLE:
-                    if stage_in:
-                        await self._stage_in(
-                            slot, agent=agent, user=user, session=session
-                        )
-                    self._bind(slot, agent=agent, user=user, session=session)
-                    return slot
+                    return await self._occupy(
+                        slot, owner=owner, agent=agent, user=user,
+                        session=session, stage_in=stage_in,
+                    )
 
-            # 3) 其他用户的超时槽位：先归还再占用
+            # 4) 其他用户的超时槽位：先归还再占用（归还后该 owner 占用 -1，
+            #    但归还的是别的 owner 的槽，本 owner 配额不变，仍在上限内）
             for slot in self._slots:
                 if (
                     slot.state == SlotState.BUSY
                     and now - slot.last_active > self._ttl
                 ):
                     await self._reclaim(slot)
-                    if stage_in:
-                        await self._stage_in(
-                            slot, agent=agent, user=user, session=session
-                        )
-                    self._bind(slot, agent=agent, user=user, session=session)
-                    return slot
+                    return await self._occupy(
+                        slot, owner=owner, agent=agent, user=user,
+                        session=session, stage_in=stage_in,
+                    )
 
             raise SlotCapacityError("无可用槽位（全部占用或损坏）")
 
@@ -334,6 +377,7 @@ class SlotPool:
                 return
             await self._clear(slot)
             slot.state = SlotState.IDLE
+            slot.owner = ""
             slot.owner_user = ""
             slot.sessions.clear()
             slot.last_active = 0.0
@@ -344,6 +388,7 @@ class SlotPool:
             {
                 "index": slot.index,
                 "state": slot.state.value,
+                "owner": slot.owner,
                 "owner_user": slot.owner_user,
                 "sessions": sorted(slot.sessions),
             }

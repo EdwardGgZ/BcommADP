@@ -77,6 +77,24 @@ class TestConfigTransfer(unittest.TestCase):
     def setUp(self) -> None:
         self.repo = InMemoryProductRepository()
         self.sdk = _FakeManageClient()
+        # 导出/导入契约测试聚焦平台档案与并发字段透传，预置充足容器预算，
+        # 避免落入「剩余容量不足」的容量校验分支（该分支由并发配置测试覆盖）。
+        asyncio.run(
+            self.repo.insert(
+                concurrency_config.SETTINGS_DOMAIN,
+                {
+                    "id": concurrency_config.SETTINGS_ID,
+                    "user_id": "admin",
+                    "payload": {
+                        concurrency_config.FIELD_MAX_CONTAINERS: 80,
+                        concurrency_config.FIELD_DEBUG_CONTAINERS: 2,
+                        concurrency_config.FIELD_PER_USER_SESSIONS: 0,
+                    },
+                    "created_at": "2026-01-01T00:00:00+00:00",
+                    "updated_at": "2026-01-01T00:00:00+00:00",
+                },
+            )
+        )
         self._patches = [
             patch.object(transfer, "get_product_repository", return_value=self.repo),
             patch.object(market, "get_product_repository", return_value=self.repo),
@@ -137,7 +155,7 @@ class TestConfigTransfer(unittest.TestCase):
             },
         )
         await concurrency_config.save_concurrency(
-            "demo", {"max_running": 5}, operator="alice"
+            "demo", {"containers": 5}, operator="alice"
         )
 
     def test_export_requires_owner_and_carries_platform_segment(self) -> None:
@@ -163,7 +181,7 @@ class TestConfigTransfer(unittest.TestCase):
         self.assertEqual(data["agents"][0]["agent_code"], "demo")
         platform_info = data["platform"]["demo"]
         self.assertEqual(platform_info["profile"]["department"], "金融科技部")
-        self.assertEqual(platform_info["concurrency"]["max_running"], 5)
+        self.assertEqual(platform_info["concurrency"]["containers"], 5)
         self.assertEqual(self.sdk.exported, [["demo"]])
 
         reviewer_export = self._call(
@@ -186,7 +204,7 @@ class TestConfigTransfer(unittest.TestCase):
 
         for invalid in (
             {**_package(), "version": "bad"},
-            {**_package(), "platform": {"demo": {"concurrency": {"max_running": -1}}}},
+            {**_package(), "platform": {"demo": {"concurrency": {"containers": -1}}}},
         ):
             response = self._call(
                 "POST",
@@ -202,7 +220,7 @@ class TestConfigTransfer(unittest.TestCase):
             "POST",
             "/api/agent/config/import",
             headers={"X-User-ID": "admin"},
-            json=_package({"max_running": 3, "max_active_pods": 4}),
+            json=_package({"containers": 4}),
         )
         self.assertEqual(imported.status_code, 200)
         self.assertEqual(imported.json()["platform_drafted"], ["demo"])
@@ -227,7 +245,7 @@ class TestConfigTransfer(unittest.TestCase):
         self.assertEqual(markets[0]["status"], market.MARKET_REVIEWING)
         self.assertEqual(reviews[0]["status"], market.STATUS_PENDING)
         self.assertEqual(
-            reviews[0]["payload"]["concurrency"]["max_running"], 3
+            reviews[0]["payload"]["concurrency"]["containers"], 4
         )
         current = asyncio.run(concurrency_config.get_concurrency("demo"))
         self.assertFalse(current.get("configured"))
@@ -239,8 +257,7 @@ class TestConfigTransfer(unittest.TestCase):
         )
         self.assertEqual(approved.status_code, 200)
         applied = asyncio.run(concurrency_config.get_concurrency("demo"))
-        self.assertEqual(applied["max_running"], 3)
-        self.assertEqual(applied["max_active_pods"], 4)
+        self.assertEqual(applied["containers"], 4)
         markets = asyncio.run(
             self.repo.list(market.MARKET, filters={"agent_code": "demo"})
         )

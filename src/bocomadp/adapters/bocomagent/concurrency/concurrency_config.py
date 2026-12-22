@@ -1,27 +1,27 @@
-"""并发配置端口：单一真源 → 两个执行热层。
+"""容器配额配置端口：单一真源 → 容器配额热层。
 
-数据模型（对齐原平台两维度，互不混用）：
+数据模型（并发上限 = 容器数）：
 
-- 真源：平台 ``concurrency_limits`` 域，一条记录一个并发目标
+- 真源：平台 ``concurrency_limits`` 域，一条记录一个场景目标
   （``target_type`` = ``agent`` | ``orchestration``，``target_code`` 为
-  ``agent_code`` 或编排 ``intent_type``），``payload`` 规范化为
-  ``max_running``（/chat 同时输出路数）与 ``max_active_pods``（沙箱池大小），
-  未配置字段回退全局默认；显式 ``0`` 表示不限/不池化。
-- 热层 A：Redis Hash ``agentscope:chat_concurrency:{owner}`` 的 ``max_running``
-  字段，供入口并发闸机读取。
-- 热层 B：Redis Hash ``agentscope:pool:{owner}`` 的 ``max_active_pods`` 字段，
-  供 workspace manager 的池路由读取。
+  ``agent_code`` 或编排 ``intent_type``），``payload`` 只有 ``containers``
+  （该场景独占容器配额），未配置回退默认 1。
+- 全局真源 ``concurrency_settings`` 单行：``max_containers``（容器总上限=
+  物理容器数，启动全预热）、``debug_containers``（调试池配额）、
+  ``per_user_sessions``（单用户对话防刷，0=不限）。
+- 唯一容量约束：``debug_containers + Σ场景containers ≤ max_containers``。
+- 热层：Redis Hash ``agentscope:pool:{owner}.containers`` 供容器配额闸门与
+  workspace 池大小解析共用；全局字段写 ``agentscope:chat_concurrency:global``。
 
-``owner`` 与键约定见 :mod:`.concurrency_target`：agent 保持原平台兼容的裸
-``agent_code``，编排为 ``orchestration:{intent_type}``。该 owner 是并发配置
-键（不含用户维度，审核员按目标配置）；workspace 的物理池/PVC 归属键由
-:func:`.workspace_pool.physical_owner_key` 在 owner 前拼 user 维度得到，两者
-职责分离，编排的池大小仍独立于参与图智能体。
+``owner`` 与键约定见 :mod:`.concurrency_target`：agent 保持裸 ``agent_code``，
+编排为 ``orchestration:{intent_type}``，调试池为全局 ``debug``。该 owner 是
+配额配置键（不含用户维度，审核员按目标配置）；容器物理槽位由 session-slot
+池按索引稳定分配，配额调整只改逻辑归属、不重建容器。
 
 写入路径集中在 :func:`save_concurrency` / :func:`delete_concurrency`：
-先写真源，再尽力同步两个热层（Redis 异常不回滚真源、只记录状态），
+先写真源，再尽力同步热层（Redis 异常不回滚真源、只记录状态），
 并让 manager 缓存失效立即生效。启动期 :func:`sync_runtime` 把真源
-全量回填到两个热层。读取侧（闸机 / manager）只读热层，不查真源。
+全量回填到热层。读取侧（配额闸门 / manager）只读热层，不查真源。
 
 本模块只依赖平台仓储与 SDK 共享 Redis 客户端，不改 SDK whl。
 """
@@ -33,7 +33,6 @@ from typing import Any
 from .concurrency_target import (
     TARGET_AGENT,
     TARGET_ORCHESTRATION,
-    chat_concurrency_key,
     normalize_target,
     owner_key,
     pool_key,
@@ -44,13 +43,13 @@ logger = logging.getLogger("bocomadp.concurrency_config")
 DOMAIN = "concurrency_limits"
 SETTINGS_DOMAIN = "concurrency_settings"
 SETTINGS_ID = "platform"
-FIELD_MAX_RUNNING = "max_running"
-FIELD_MAX_ACTIVE_PODS = "max_active_pods"
-FIELD_GLOBAL_MAX_RUNNING = "global_max_running"
-FIELD_MAX_RUNNING_PER_USER = "max_running_per_user"
-FIELD_DEBUG_POOL_MAX_RUNNING = "debug_pool_max_running"
-FIELD_DEBUG_POOL_MAX_ACTIVE_PODS = "debug_pool_max_active_pods"
-FIELD_BUSINESS_POOL_MAX_ACTIVE_PODS = "business_pool_max_active_pods"
+# 场景级：一个场景 = 一个并发目标，containers 即该场景独占容器配额。
+FIELD_CONTAINERS = "containers"
+# 全局级：容器总上限 = 物理容器数；调试池配额；单用户对话防刷（0=不限）。
+FIELD_MAX_CONTAINERS = "max_containers"
+FIELD_DEBUG_CONTAINERS = "debug_containers"
+FIELD_PER_USER_SESSIONS = "per_user_sessions"
+DEBUG_OWNER = "debug"
 GLOBAL_RUNTIME_KEY = "agentscope:chat_concurrency:global"
 
 
@@ -80,20 +79,20 @@ async def is_agent_approved(agent_code: str) -> bool:
 
 def _default_global_values() -> dict[str, int]:
     return {
-        FIELD_GLOBAL_MAX_RUNNING: platform_global_max_running(),
-        FIELD_MAX_RUNNING_PER_USER: platform_max_running_per_user(),
-        FIELD_DEBUG_POOL_MAX_RUNNING: debug_pool_max_running(),
-        FIELD_DEBUG_POOL_MAX_ACTIVE_PODS: debug_pool_max_active_pods(),
-        FIELD_BUSINESS_POOL_MAX_ACTIVE_PODS: business_pool_max_active_pods(),
+        FIELD_MAX_CONTAINERS: max_containers(),
+        FIELD_DEBUG_CONTAINERS: debug_containers(),
+        FIELD_PER_USER_SESSIONS: per_user_sessions(),
     }
 
 
 def _validate_global_relation(values: dict[str, int]) -> None:
-    """每用户上限不得高于全局上限；0 表示不限，不参与比较。"""
-    total = values[FIELD_GLOBAL_MAX_RUNNING]
-    per_user = values[FIELD_MAX_RUNNING_PER_USER]
-    if total > 0 and per_user > total:
-        raise ValueError("单用户并发上限不能大于全局并发上限（0 表示不限）")
+    """调试配额不得超过容器总数；per_user 为独立的对话防刷维度。"""
+    total = values[FIELD_MAX_CONTAINERS]
+    debug = values[FIELD_DEBUG_CONTAINERS]
+    if total <= 0:
+        raise ValueError("容器总上限必须为正整数")
+    if debug > total:
+        raise ValueError("调试池容器配额不能大于容器总上限")
 
 
 async def runtime_global_limits() -> dict[str, int]:
@@ -180,13 +179,14 @@ async def save_global_limits(
     values = {field: current[field] for field in _ALLOWED_GLOBAL_FIELDS}
     values.update(incoming)
     _validate_global_relation(values)
-    capacity = values[FIELD_BUSINESS_POOL_MAX_ACTIVE_PODS]
-    if capacity > 0:
-        allocated = await _configured_business_pods()
-        if allocated > capacity:
-            raise ValueError(
-                f"业务池容器总上限不能小于已分配数量（当前已分配 {allocated}）"
-            )
+    # 调小总上限时，不能低于「调试配额 + 已分配场景配额」的现有占用。
+    allocated = await configured_scene_containers()
+    required = values[FIELD_DEBUG_CONTAINERS] + allocated
+    if required > values[FIELD_MAX_CONTAINERS]:
+        raise ValueError(
+            f"容器总上限不能小于调试配额与已分配场景配额之和"
+            f"（当前至少需要 {required}）"
+        )
 
     repo = get_product_repository()
     records = await repo.list(SETTINGS_DOMAIN)
@@ -222,49 +222,59 @@ async def save_global_limits(
     }
 
 
-def default_target_max_running() -> int:
-    """未显式配置的目标并发默认值（平台配置，默认 1 路）。"""
+def default_scene_containers() -> int:
+    """未显式配置场景的默认容器配额（1 个）。"""
+    return 1
+
+
+def max_containers() -> int:
+    """全局容器总上限 = 物理容器数，启动全预热。"""
     from ....config import PlatformSettings
 
-    return PlatformSettings.from_env().chat_concurrency_limit
+    return PlatformSettings.from_env().max_containers
 
 
-def global_max_active_pods() -> int:
-    from ..workspace.workspace_k8s import K8sWorkspaceConfig
-
-    return K8sWorkspaceConfig.from_env().max_active_pods
-
-
-def business_pool_max_active_pods() -> int:
+def debug_containers() -> int:
+    """调试池容器配额：所有未发布智能体的调试会话共享。"""
     from ....config import PlatformSettings
 
-    return PlatformSettings.from_env().business_pool_max_active_pods
+    return PlatformSettings.from_env().debug_containers
 
 
-def platform_global_max_running() -> int:
+def per_user_sessions() -> int:
+    """单用户同时对话数上限（防刷，0=不限），与容器配额正交。"""
     from ....config import PlatformSettings
 
-    return PlatformSettings.from_env().chat_global_concurrency_limit
+    return PlatformSettings.from_env().per_user_sessions
 
 
-def platform_max_running_per_user() -> int:
-    from ....config import PlatformSettings
+async def scene_containers(owner: str) -> int:
+    """读取 owner 的容器配额：调试池读运行时全局配额，业务场景读池热层。
 
-    return PlatformSettings.from_env().chat_per_user_concurrency_limit
+    供容器配额闸门在会话激活时读取，与 workspace 池大小解析同一口径。
+    调试池配额是运行时可变项，必须读全局热层（与闸机的用户级配置同源），
+    不能读环境变量默认值，否则页面调整调试用途配额不会生效。
+    """
+    from .concurrency_target import DEBUG_OWNER
 
-
-def debug_pool_max_running() -> int:
-    """调试池对话并发上限：未发布智能体的开发调试共用。"""
-    from ....config import PlatformSettings
-
-    return PlatformSettings.from_env().debug_pool_max_running
-
-
-def debug_pool_max_active_pods() -> int:
-    """调试池容器上限：不随开发者创建的智能体数量增长。"""
-    from ....config import PlatformSettings
-
-    return PlatformSettings.from_env().debug_pool_max_active_pods
+    if str(owner or "").strip() == DEBUG_OWNER:
+        limits = await runtime_global_limits()
+        return int(limits[FIELD_DEBUG_CONTAINERS])
+    # 场景配额真源即 containers；热层未同步时回退默认。
+    client = await _redis()
+    if client is not None:
+        try:
+            raw = await client.hget(
+                f"agentscope:pool:{owner}", FIELD_CONTAINERS
+            )
+            if raw is not None:
+                return _parse_value(raw, FIELD_CONTAINERS)
+        except Exception:  # noqa: BLE001 - 热层异常回退真源/默认
+            logger.warning(
+                "concurrency_config: read scene containers failed (owner=%s)",
+                owner, exc_info=True,
+            )
+    return default_scene_containers()
 
 
 def _parse_value(value: Any, field: str) -> int:
@@ -277,14 +287,12 @@ def _parse_value(value: Any, field: str) -> int:
     return parsed
 
 
-_ALLOWED_FIELDS = frozenset({FIELD_MAX_RUNNING, FIELD_MAX_ACTIVE_PODS})
+_ALLOWED_FIELDS = frozenset({FIELD_CONTAINERS})
 _ALLOWED_GLOBAL_FIELDS = frozenset(
     {
-        FIELD_GLOBAL_MAX_RUNNING,
-        FIELD_MAX_RUNNING_PER_USER,
-        FIELD_DEBUG_POOL_MAX_RUNNING,
-        FIELD_DEBUG_POOL_MAX_ACTIVE_PODS,
-        FIELD_BUSINESS_POOL_MAX_ACTIVE_PODS,
+        FIELD_MAX_CONTAINERS,
+        FIELD_DEBUG_CONTAINERS,
+        FIELD_PER_USER_SESSIONS,
     }
 )
 
@@ -319,15 +327,12 @@ def validate_target_concurrency(payload: Any) -> dict[str, int] | None:
 
 
 def _normalized(payload: dict[str, Any] | None) -> dict[str, int]:
-    """数据行 payload → 完整两维度视图，缺失字段回退全局默认。
+    """数据行 payload → 场景容器配额视图，缺失字段回退默认。
 
-    读取侧只取已知字段并校验其值，忽略历史行里可能混入的未知键；
-    写入侧走 :func:`_validated_fields` 严格拒绝未知字段。
+    读取侧只认 ``containers``；旧字段由启动期一次性迁移转换，读取侧不做
+    兼容兜底。写入侧走 :func:`_validated_fields` 严格拒绝未知字段。
     """
-    defaults = {
-        FIELD_MAX_RUNNING: default_target_max_running(),
-        FIELD_MAX_ACTIVE_PODS: global_max_active_pods(),
-    }
+    defaults = {FIELD_CONTAINERS: default_scene_containers()}
     if payload is None:
         return defaults
     if not isinstance(payload, dict):
@@ -361,29 +366,28 @@ def _view(record: dict[str, Any], *, configured: bool = True) -> dict[str, Any]:
 async def _sync_hot_layers(
     target_type: str, target_code: str, values: dict[str, int]
 ) -> bool:
-    """把两维度值写入 Redis 热层。返回是否成功（失败仅告警）。"""
+    """把场景容器配额写入 Redis 热层。返回是否成功（失败仅告警）。
+
+    场景并发上限就是容器数，只有一处热层：``agentscope:pool:{owner}.containers``，
+    供容器配额闸门与 workspace 池大小解析共用，杜绝两处口径漂移。
+    """
     client = await _redis()
     if client is None:
         return False
     owner = owner_key(target_type, target_code)
     try:
         await client.hset(
-            chat_concurrency_key(target_type, target_code),
-            FIELD_MAX_RUNNING,
-            values[FIELD_MAX_RUNNING],
-        )
-        await client.hset(
             pool_key(target_type, target_code),
-            FIELD_MAX_ACTIVE_PODS,
-            values[FIELD_MAX_ACTIVE_PODS],
+            FIELD_CONTAINERS,
+            values[FIELD_CONTAINERS],
         )
         logger.debug(
-            "concurrency_config: hot layers synced (owner=%s)", owner
+            "concurrency_config: pool containers synced (owner=%s)", owner
         )
         return True
     except Exception:  # noqa: BLE001
         logger.warning(
-            "concurrency_config: sync hot layers failed (owner=%s)",
+            "concurrency_config: sync pool containers failed (owner=%s)",
             owner,
             exc_info=True,
         )
@@ -391,20 +395,17 @@ async def _sync_hot_layers(
 
 
 async def _clear_hot_layers(target_type: str, target_code: str) -> bool:
-    """删除两个热层键，使目标回退全局默认。"""
+    """删除场景池热层键，使目标回退默认容器配额。"""
     client = await _redis()
     if client is None:
         return False
     owner = owner_key(target_type, target_code)
     try:
-        await client.delete(
-            chat_concurrency_key(target_type, target_code),
-            pool_key(target_type, target_code),
-        )
+        await client.delete(pool_key(target_type, target_code))
         return True
     except Exception:  # noqa: BLE001
         logger.warning(
-            "concurrency_config: clear hot layers failed (owner=%s)",
+            "concurrency_config: clear pool containers failed (owner=%s)",
             owner,
             exc_info=True,
         )
@@ -449,10 +450,10 @@ def _invalidate_all_pool_caches() -> None:
         )
 
 
-async def _configured_business_pods(
+async def configured_scene_containers(
     *, exclude: tuple[str, str] | None = None
 ) -> int:
-    """已落库业务目标的沙箱池容器占用总和。"""
+    """已分配的场景容器配额总和（调试池不在此列）。"""
     from ....products.store import get_product_repository
 
     records = await get_product_repository().list(DOMAIN)
@@ -463,30 +464,32 @@ async def _configured_business_pods(
         if exclude and (target_type, target_code) == exclude:
             continue
         try:
-            total += _normalized(_record_payload(record))[FIELD_MAX_ACTIVE_PODS]
+            total += _normalized(_record_payload(record))[FIELD_CONTAINERS]
         except ValueError:
             continue
     return total
 
 
-async def check_business_capacity(
-    target_type: str, target_code: str, max_active_pods: int
+async def check_container_budget(
+    target_type: str, target_code: str, containers: int
 ) -> None:
-    """校验业务池总容器配额：已分配 + 本次申请不得超过上限（0 不限）。"""
+    """校验容器预算：调试配额 + Σ场景配额 + 本次申请 ≤ 总上限。
+
+    新增场景只能使用空闲配额，不能抢占其他场景；要扩容须先调小其他场景。
+    """
     target_type, target_code = normalize_target(target_type, target_code)
     limits = await get_global_limits()
-    capacity = int(limits.get(FIELD_BUSINESS_POOL_MAX_ACTIVE_PODS, 0) or 0)
-    if capacity <= 0:
-        return
-    allocated = await _configured_business_pods(
+    total = int(limits.get(FIELD_MAX_CONTAINERS, 0) or 0)
+    debug = int(limits.get(FIELD_DEBUG_CONTAINERS, 0) or 0)
+    allocated = await configured_scene_containers(
         exclude=(target_type, target_code)
     )
-    requested = int(max_active_pods or 0)
-    if allocated + requested > capacity:
+    requested = int(containers or 0)
+    if debug + allocated + requested > total:
         raise ValueError(
-            "业务池容器总上限为 "
-            f"{capacity}，已分配 {allocated}，本次申请 {requested}，"
-            "超出剩余容量"
+            f"容器总上限为 {total}，调试池占用 {debug}，已分配场景 {allocated}，"
+            f"本次申请 {requested}，超出剩余容量；"
+            "请先调小其他场景配额"
         )
 
 
@@ -532,8 +535,7 @@ async def get_concurrency(
     return {
         "target_type": target_type,
         "target_code": target_code,
-        "max_running": default_target_max_running(),
-        "max_active_pods": global_max_active_pods(),
+        FIELD_CONTAINERS: default_scene_containers(),
         "configured": False,
         "created_at": None,
         "updated_at": None,
@@ -555,9 +557,9 @@ async def save_concurrency(
     operator: str,
     target_type: str = TARGET_AGENT,
 ) -> dict[str, Any]:
-    """写并发配置：真源落库 + 两个热层同步 + manager 缓存失效。
+    """写场景容器配额：真源落库 + 池热层同步 + manager 缓存失效。
 
-    payload 只接受两维度的规范化字段；未知字段忽略，不塞进 payload。
+    payload 只接受 ``containers``；未知字段拒绝，不塞进 payload。
     返回视图给路由层，``runtime_synced`` 反映热层是否同步成功。
     """
     target_type, target_code = normalize_target(target_type, target_code)
@@ -569,7 +571,7 @@ async def save_concurrency(
         DOMAIN,
         filters={"target_type": target_type, "target_code": target_code},
     )
-    # 部分更新：未提供的字段保留现有值，无现记录时才落全局默认。
+    # 部分更新：未提供的字段保留现有值，无现记录时才落默认配额。
     merged = (
         _normalized(_record_payload(records[0]))
         if records
@@ -577,12 +579,11 @@ async def save_concurrency(
     )
     merged.update(incoming)
     values = merged
-    await check_business_capacity(
-        target_type, target_code, values[FIELD_MAX_ACTIVE_PODS]
+    await check_container_budget(
+        target_type, target_code, values[FIELD_CONTAINERS]
     )
     data: dict[str, Any] = {
-        FIELD_MAX_RUNNING: values[FIELD_MAX_RUNNING],
-        FIELD_MAX_ACTIVE_PODS: values[FIELD_MAX_ACTIVE_PODS],
+        FIELD_CONTAINERS: values[FIELD_CONTAINERS],
     }
     if records:
         updated = await repo.update(
@@ -695,27 +696,26 @@ async def sync_runtime() -> int:
 __all__ = [
     "DOMAIN",
     "SETTINGS_DOMAIN",
-    "FIELD_MAX_RUNNING",
-    "FIELD_MAX_ACTIVE_PODS",
-    "FIELD_GLOBAL_MAX_RUNNING",
-    "FIELD_MAX_RUNNING_PER_USER",
-    "FIELD_DEBUG_POOL_MAX_RUNNING",
-    "FIELD_DEBUG_POOL_MAX_ACTIVE_PODS",
-    "FIELD_BUSINESS_POOL_MAX_ACTIVE_PODS",
+    "FIELD_CONTAINERS",
+    "FIELD_MAX_CONTAINERS",
+    "FIELD_DEBUG_CONTAINERS",
+    "FIELD_PER_USER_SESSIONS",
+    "DEBUG_OWNER",
     "TARGET_AGENT",
     "TARGET_ORCHESTRATION",
     "redis_client",
     "is_agent_approved",
-    "platform_global_max_running",
-    "platform_max_running_per_user",
     "runtime_global_limits",
     "get_global_limits",
     "save_global_limits",
     "sync_global_runtime",
-    "default_target_max_running",
-    "global_max_active_pods",
-    "business_pool_max_active_pods",
-    "check_business_capacity",
+    "default_scene_containers",
+    "max_containers",
+    "debug_containers",
+    "per_user_sessions",
+    "scene_containers",
+    "configured_scene_containers",
+    "check_container_budget",
     "preview_concurrency",
     "get_concurrency",
     "list_concurrency",

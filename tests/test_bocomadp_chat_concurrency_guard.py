@@ -24,27 +24,21 @@ class _FakeGuard(ChatConcurrencyGuard):
     def __init__(self, *, allow: bool = True, run_active: list[bool] | None = None):
         super().__init__()
         self.allow = allow
-        self.acquired: list[tuple[str, str, str]] = []
-        self.released: list[tuple[str, str, str]] = []
-        self.refreshed: list[tuple[str, str, str]] = []
+        self.acquired: list[tuple[str, str]] = []
+        self.released: list[tuple[str, str]] = []
+        self.refreshed: list[tuple[str, str]] = []
         self.run_active_seq = list(run_active or [False])
         self.release_event = asyncio.Event()
 
     async def acquire(self, slot: ConcurrencySlot):
-        self.acquired.append(
-            (slot.target_reason, slot.target_code, slot.member)
-        )
-        return None if self.allow else slot.target_reason
+        self.acquired.append((slot.key, slot.member))
+        return None if self.allow else "user"
 
     async def refresh(self, slot: ConcurrencySlot):
-        self.refreshed.append(
-            (slot.target_reason, slot.target_code, slot.member)
-        )
+        self.refreshed.append((slot.key, slot.member))
 
     async def release(self, slot: ConcurrencySlot):
-        self.released.append(
-            (slot.target_reason, slot.target_code, slot.member)
-        )
+        self.released.append((slot.key, slot.member))
         self.release_event.set()
 
     async def run_active(self, session_id):
@@ -197,9 +191,9 @@ class GuardMiddlewareTests(unittest.TestCase):
         )
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(len(guard.acquired), 1)
-        self.assertEqual(guard.acquired[0][:2], ("agent", "agent-1"))
+        self.assertEqual(guard.acquired[0][0], "agentscope:chat_running:user:anonymous")
         self.assertEqual(len(guard.released), 1)
-        self.assertEqual(guard.acquired[0][2], guard.released[0][2])
+        self.assertEqual(guard.acquired[0][1], guard.released[0][1])
         self.assertEqual(captured[0]["owner"], "main-agent")
 
     def test_throttled_returns_200_json_and_skips_downstream(self) -> None:
@@ -214,8 +208,8 @@ class GuardMiddlewareTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         payload = resp.json()
         self.assertEqual(payload["status"], "throttled")
-        self.assertEqual(payload["reason"], "agent")
-        self.assertIn("智能体", payload["message"])
+        self.assertEqual(payload["reason"], "user")
+        self.assertIn("对话", payload["message"])
         self.assertIn("上限", payload["message"])
         self.assertEqual(captured, [])
         self.assertEqual(guard.released, [])
@@ -233,7 +227,7 @@ class GuardMiddlewareTests(unittest.TestCase):
             bind_mock=bind_mock,
         )
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual(guard.acquired[0][:2], ("orchestration", "INTENT.DEAL"))
+        self.assertEqual(len(guard.acquired), 1)
         bind_mock.assert_awaited_once_with(
             user_id="",
             session_id="s1",
@@ -259,9 +253,7 @@ class GuardMiddlewareTests(unittest.TestCase):
             bound=("orchestration", "INTENT.BOUND"),
         )
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual(
-            guard.acquired[0][:2], ("orchestration", "INTENT.BOUND")
-        )
+        self.assertEqual(len(guard.acquired), 1)
         self.assertEqual(
             captured[0]["owner"], "orchestration:INTENT.BOUND"
         )
@@ -436,64 +428,44 @@ class _FakeRedis:
         return 0
 
 
-def _slot(limits=(1, 2, 3)) -> ConcurrencySlot:
+def _slot(limit=3) -> ConcurrencySlot:
     return ConcurrencySlot(
-        keys=(
-            "agentscope:chat_running:user:alice",
-            "agentscope:chat_running:agent-1",
-            "agentscope:chat_running:global",
-        ),
-        limits=limits,
+        key="agentscope:chat_running:user:alice",
+        limit=limit,
         member="m1",
-        target_reason="agent",
-        target_code="agent-1",
     )
 
 
 class GuardCoreTests(unittest.TestCase):
-    def test_limit_reads_hot_layer_with_approval(self) -> None:
-        redis = _FakeRedis(
-            hashes={
-                "agentscope:chat_concurrency:agent-1": {"max_running": "3"},
-                "agentscope:chat_concurrency:orchestration:INTENT.A": {
-                    "max_running": "2"
-                },
-            }
-        )
+    def test_user_limit_reads_global_hot_layer(self) -> None:
+        from bocomadp.adapters.bocomagent.concurrency import concurrency_config
+
+        global_hash = {
+            concurrency_config.FIELD_MAX_CONTAINERS: "80",
+            concurrency_config.FIELD_DEBUG_CONTAINERS: "2",
+            concurrency_config.FIELD_PER_USER_SESSIONS: "5",
+        }
+        redis = _FakeRedis(hashes={concurrency_config.GLOBAL_RUNTIME_KEY: global_hash})
 
         async def run():
-            guard = ChatConcurrencyGuard(
-                redis_provider=lambda: _async(redis),
-                approval_provider=lambda code: _async(True),
-                lease_seconds=60,
-            )
-            return (
-                await guard.limit_for("agent", "agent-1"),
-                await guard.limit_for("orchestration", "INTENT.A"),
-                await guard.limit_for("agent", "missing"),
-            )
+            with patch.object(concurrency_config, "_redis", return_value=redis):
+                guard = ChatConcurrencyGuard()
+                return await guard.resolve("alice", "m1")
 
-        self.assertEqual(asyncio.run(run()), (3, 2, 1))
+        slot = asyncio.run(run())
+        self.assertEqual(slot.key, "agentscope:chat_running:user:alice")
+        self.assertEqual(slot.limit, 5)
 
-    def test_unapproved_agent_is_hard_capped_at_one(self) -> None:
-        redis = _FakeRedis(
-            hashes={
-                "agentscope:chat_concurrency:agent-1": {
-                    "max_running": "9"
-                }
-            }
-        )
-
+    def test_user_limit_fail_open_when_hot_layer_missing(self) -> None:
         async def run():
-            guard = ChatConcurrencyGuard(
-                redis_provider=lambda: _async(redis),
-                approval_provider=lambda code: _async(False),
-            )
-            return await guard.limit_for("agent", "agent-1")
+            guard = ChatConcurrencyGuard(redis_provider=lambda: _async(_FakeRedis()))
+            return await guard.resolve("alice", "m1")
 
-        self.assertEqual(asyncio.run(run()), 1)
+        # 热层缺失时 _default_global_values 回退配置默认（per_user=0 不限）
+        slot = asyncio.run(run())
+        self.assertIsInstance(slot.limit, int)
 
-    def test_acquire_checks_three_dimensions_in_lua(self) -> None:
+    def test_acquire_uses_single_dimension_lua(self) -> None:
         redis = _FakeRedis()
         slot = _slot()
 
@@ -509,9 +481,9 @@ class GuardCoreTests(unittest.TestCase):
         self.assertEqual(denied, "user")
         script, numkeys, args = redis.eval_calls[0]
         self.assertIn("ZREMRANGEBYSCORE", script)
-        self.assertEqual(numkeys, 3)
-        self.assertEqual(args[:3], slot.keys)
-        self.assertEqual(args[-3:], slot.limits)
+        self.assertEqual(numkeys, 1)
+        self.assertEqual(args[0], slot.key)
+        self.assertEqual(args[-1], slot.limit)
 
     def test_acquire_fail_open_when_redis_unavailable(self) -> None:
         async def run():
@@ -520,16 +492,16 @@ class GuardCoreTests(unittest.TestCase):
 
         self.assertIsNone(asyncio.run(run()))
 
-    def test_zero_limit_skips_dimension_in_lua(self) -> None:
+    def test_zero_limit_skips_slot_in_lua(self) -> None:
         redis = _FakeRedis()
-        slot = _slot(limits=(0, 0, 0))
+        slot = _slot(limit=0)
 
         async def run():
             guard = ChatConcurrencyGuard(redis_provider=lambda: _async(redis))
             return await guard.acquire(slot)
 
         self.assertIsNone(asyncio.run(run()))
-        self.assertEqual(redis.eval_calls[0][2][-3:], (0, 0, 0))
+        self.assertEqual(redis.eval_calls[0][2][-1], 0)
 
 
 async def _async(value):
@@ -553,7 +525,7 @@ class PoolAffinityTests(unittest.TestCase):
 
         pool_class, pool_owner = asyncio.run(run())
         self.assertEqual(pool_class, "debug")
-        self.assertEqual(pool_owner, "debug:alice")
+        self.assertEqual(pool_owner, "debug")
 
     def test_published_agent_uses_business_pool(self) -> None:
         from bocomadp.adapters.bocomagent.concurrency import chat_concurrency_guard as guard_mod
@@ -596,19 +568,14 @@ class PoolAffinityTests(unittest.TestCase):
         self.assertEqual(pool_class, "business")
         self.assertEqual(pool_owner, "orchestration:TASK.DECOMPOSE")
 
-    def test_debug_pool_limit_uses_debug_config(self) -> None:
-        from bocomadp.adapters.bocomagent.concurrency import concurrency_config
+    def test_debug_pool_owner_is_global_shared(self) -> None:
+        # 调试池 owner 不随用户变化，全局共享一个配额分组。
+        from bocomadp.adapters.bocomagent.concurrency.concurrency_target import (
+            debug_pool_owner,
+        )
 
-        async def run():
-            guard = ChatConcurrencyGuard()
-            return await guard.limit_for("agent", "draft", pool_class="debug")
-
-        with patch.object(
-            concurrency_config,
-            "debug_pool_max_running",
-            return_value=2,
-        ):
-            self.assertEqual(asyncio.run(run()), 2)
+        self.assertEqual(debug_pool_owner("alice"), "debug")
+        self.assertEqual(debug_pool_owner("bob"), "debug")
 
 
 if __name__ == "__main__":

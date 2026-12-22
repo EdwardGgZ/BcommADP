@@ -40,8 +40,7 @@ class ConcurrencyApiTests(unittest.TestCase):
                 return_value={
                     "target_type": "agent",
                     "target_code": "agent-1",
-                    "max_running": 3,
-                    "max_active_pods": 1,
+                    "containers": 3,
                     "runtime_synced": True,
                 }
             ),
@@ -57,26 +56,26 @@ class ConcurrencyApiTests(unittest.TestCase):
         resp = self._call(
             "PUT",
             "/api/concurrency-limits/agent/agent-1",
-            json_body={"max_running": 3},
+            json_body={"containers": 3},
         )
         self.assertEqual(resp.status_code, 200)
         resp._mocks["exists"].assert_awaited_once_with("agent", "agent-1")
         args, kwargs = resp._mocks["save"].await_args
         self.assertEqual(args[0], "agent-1")
-        self.assertEqual(args[1], {"max_running": 3})
+        self.assertEqual(args[1], {"containers": 3})
         self.assertEqual(kwargs["target_type"], "agent")
 
     def test_put_rejects_unknown_and_negative_fields(self) -> None:
         unknown = self._call(
             "PUT",
             "/api/concurrency-limits/agent/agent-1",
-            json_body={"max_running": 1, "limit": 2},
+            json_body={"containers": 1, "limit": 2},
         )
         self.assertEqual(unknown.status_code, 422)
         negative = self._call(
             "PUT",
             "/api/concurrency-limits/agent/agent-1",
-            json_body={"max_active_pods": -1},
+            json_body={"containers": -1},
         )
         self.assertEqual(negative.status_code, 422)
 

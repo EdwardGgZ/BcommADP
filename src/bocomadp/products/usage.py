@@ -52,24 +52,21 @@ def _http_ownership_error(exc: OwnershipError) -> HTTPException:
 # ── 并发限额（审批人/管理员管理，按 agent | orchestration 目标）──
 
 class ConcurrencyLimitPayload(BaseModel):
-    """并发限额配置负载：允许部分字段，未提供字段保留现有值。"""
+    """场景容器配额负载：允许部分字段，未提供字段保留现有值。"""
 
     model_config = ConfigDict(extra="forbid")
 
-    max_running: int | None = Field(default=None, ge=0)
-    max_active_pods: int | None = Field(default=None, ge=0)
+    containers: int | None = Field(default=None, ge=0)
 
 
 class ConcurrencySettingsPayload(BaseModel):
-    """平台级并发配置负载：全局/单用户/调试池/业务池总容量。"""
+    """平台级容器配额配置负载：总上限/调试池/单用户防刷。"""
 
     model_config = ConfigDict(extra="forbid")
 
-    global_max_running: int | None = Field(default=None, ge=0)
-    max_running_per_user: int | None = Field(default=None, ge=0)
-    debug_pool_max_running: int | None = Field(default=None, ge=0)
-    debug_pool_max_active_pods: int | None = Field(default=None, ge=0)
-    business_pool_max_active_pods: int | None = Field(default=None, ge=0)
+    max_containers: int | None = Field(default=None, ge=0)
+    debug_containers: int | None = Field(default=None, ge=0)
+    per_user_sessions: int | None = Field(default=None, ge=0)
 
 
 async def _require_target_exists(target_type: str, target_code: str) -> None:

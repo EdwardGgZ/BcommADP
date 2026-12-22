@@ -107,12 +107,8 @@ async def _platform_segment(agent_codes: list[str]) -> dict[str, dict[str, Any]]
         segment[code] = {
             "profile": profile,
             "concurrency": {
-                "max_running": concurrency.get(
-                    "max_running", concurrency_config.default_target_max_running()
-                ),
-                "max_active_pods": concurrency.get(
-                    "max_active_pods",
-                    concurrency_config.global_max_active_pods(),
+                "containers": concurrency.get(
+                    "containers", concurrency_config.default_scene_containers()
                 ),
             },
         }

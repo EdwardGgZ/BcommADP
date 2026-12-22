@@ -267,14 +267,14 @@ class LocalDockerPoolManager:
         self._sweep_interval = sweep_interval
         self._scope = scope or DEFAULT_SCOPE
         self._scope_label = _safe_label(self._scope)
-        from ..concurrency.concurrency_config import debug_pool_max_active_pods
+        from ..concurrency.concurrency_config import debug_containers
 
         self._pool_sizes = PoolSizeResolver(
             max_active_pods,
             redis_host=redis_host,
             redis_port=redis_port,
             cache_ttl=self.POOL_SIZE_CACHE_TTL,
-            debug_default=debug_pool_max_active_pods(),
+            debug_default=debug_containers(),
         )
         self._docker_client = docker_client
         self._owns_docker_client = docker_client is None

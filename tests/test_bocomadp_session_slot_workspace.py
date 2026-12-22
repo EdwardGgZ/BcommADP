@@ -45,7 +45,7 @@ class SessionSlotWorkspaceTests(unittest.IsolatedAsyncioTestCase):
         self.root = Path(self._tmp.name)
         self.env = {
             "ADP_SESSION_SLOT_ENABLED": "1",
-            "ADP_SESSION_SLOT_SLOTS": "2",
+            "ADP_MAX_CONTAINERS": "2",
             "ADP_SESSION_SLOT_IDLE_TTL": "100",
             "ADP_SESSION_SLOT_SWEEP_INTERVAL": "1000",
             "ADP_SESSION_SLOT_TENANT": "default",
@@ -191,7 +191,7 @@ class SessionSlotWorkspaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(runtime.snapshot()[0]["sessions"], ["s2"])
 
     async def test_release_then_other_user_reuses_same_slot(self) -> None:
-        with patch.dict(os.environ, {**self.env, "ADP_SESSION_SLOT_SLOTS": "1"}):
+        with patch.dict(os.environ, {**self.env, "ADP_MAX_CONTAINERS": "1"}):
             runtime = self._runtime()
             ws = await runtime.get_workspace(
                 user_id="alice", agent="agent-1", session_id="s1"
@@ -275,7 +275,7 @@ class SandboxBackendTransferTests(unittest.IsolatedAsyncioTestCase):
         self.root = Path(self._tmp.name)
         self.env = {
             "ADP_SESSION_SLOT_ENABLED": "1",
-            "ADP_SESSION_SLOT_SLOTS": "2",
+            "ADP_MAX_CONTAINERS": "2",
             "ADP_SESSION_SLOT_IDLE_TTL": "100",
             "ADP_SESSION_SLOT_SWEEP_INTERVAL": "1000",
             "ADP_SESSION_SLOT_TENANT": "default",

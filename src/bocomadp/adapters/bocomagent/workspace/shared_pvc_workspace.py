@@ -956,14 +956,14 @@ class SharedPvcK8sWorkspaceManager(K8sWorkspaceManager):
 
         # ── 池化 ──
         self._pool_idle_ttl = pool_idle_ttl
-        from ..concurrency.concurrency_config import debug_pool_max_active_pods
+        from ..concurrency.concurrency_config import debug_containers
 
         self._pool_sizes = PoolSizeResolver(
             max_active_pods,
             redis_host=redis_host,
             redis_port=redis_port,
             cache_ttl=self.POOL_SIZE_CACHE_TTL,
-            debug_default=debug_pool_max_active_pods(),
+            debug_default=debug_containers(),
         )
         # K8s 客户端（懒加载，用于池管理）
         self._k8s_api_client: Any = None

@@ -1,4 +1,4 @@
-"""并发配置端口测试：单一真源 → 两热层 + 缓存失效 + 回填（agent/编排统一目标）。"""
+"""并发配置端口测试：容器配额统一模型（真源 → 热层 → 缓存失效 → 回填）。"""
 
 from __future__ import annotations
 
@@ -18,6 +18,9 @@ class _FakeRedis:
     async def hset(self, key: str, field: str, value: object) -> None:
         self.hashes.setdefault(key, {})[field] = value
 
+    async def hget(self, key: str, field: str):
+        return self.hashes.get(key, {}).get(field)
+
     async def delete(self, *keys: str) -> None:
         self.deleted.extend(keys)
         for key in keys:
@@ -31,70 +34,105 @@ class _FakeRedis:
 
 
 class _FakeRepo:
-    def __init__(self, records: list[dict] | None = None) -> None:
-        self.records = records or []
+    def __init__(
+        self,
+        records: list[dict] | None = None,
+        *,
+        settings: dict | None = None,
+    ) -> None:
+        # 默认记录落在场景域；域隔离是真实仓储语义，避免 settings 混入配额统计。
+        self._buckets: dict[str, list[dict]] = {
+            cc.DOMAIN: list(records or []),
+            cc.SETTINGS_DOMAIN: [settings] if settings else [],
+        }
+
+    @property
+    def records(self) -> list[dict]:
+        return self._buckets[cc.DOMAIN]
 
     async def list(self, domain: str, *, filters=None):
+        bucket = self._buckets.setdefault(domain, [])
         if not filters:
-            return list(self.records)
+            return list(bucket)
         return [
-            r for r in self.records
+            r for r in bucket
             if all(r.get(k) == v for k, v in filters.items())
         ]
 
     async def insert(self, domain: str, record: dict) -> dict:
-        self.records.append(record)
+        self._buckets.setdefault(domain, []).append(record)
         return record
 
     async def update(self, domain: str, record_id: str, changes: dict):
-        for r in self.records:
+        for r in self._buckets.setdefault(domain, []):
             if r["id"] == record_id:
                 r.update(changes)
                 return r
         return None
 
     async def delete(self, domain: str, record_id: str) -> bool:
-        before = len(self.records)
-        self.records = [r for r in self.records if r["id"] != record_id]
-        return len(self.records) < before
+        bucket = self._buckets.setdefault(domain, [])
+        before = len(bucket)
+        self._buckets[domain] = [r for r in bucket if r["id"] != record_id]
+        return len(self._buckets[domain]) < before
 
 
 class _Mgr:
     def __init__(self) -> None:
         self.invalidated: list[str] = []
+        self.invalidated_all = 0
 
     def invalidate_pool_size(self, owner: str) -> None:
         self.invalidated.append(owner)
+
+    def invalidate_all_pool_sizes(self) -> None:
+        self.invalidated_all += 1
 
 
 def _target_record(
     record_id: str,
     target_type: str,
     target_code: str,
-    max_running: int,
-    max_active_pods: int,
+    containers: int,
 ) -> dict:
     return {
         "id": record_id,
         "target_type": target_type,
         "target_code": target_code,
-        "payload": {
-            "max_running": max_running,
-            "max_active_pods": max_active_pods,
-        },
+        "payload": {"containers": containers},
     }
 
 
-class ConcurrencyConfigTests(unittest.TestCase):
-    def test_default_target_limit_uses_real_setting(self) -> None:
-        with patch.dict("os.environ", {"CHAT_CONCURRENCY_LIMIT": "7"}):
-            self.assertEqual(PlatformSettings.from_env().chat_concurrency_limit, 7)
-            self.assertEqual(cc.default_target_max_running(), 7)
+def _settings_record(**fields) -> dict:
+    return {"id": cc.SETTINGS_ID, "payload": dict(fields)}
 
-    def test_save_writes_source_two_hot_layers_and_invalidates(self) -> None:
+
+class ConcurrencyConfigTests(unittest.TestCase):
+    def test_default_scene_containers_is_one(self) -> None:
+        self.assertEqual(cc.default_scene_containers(), 1)
+
+    def test_env_defaults_by_environment(self) -> None:
+        with patch.dict("os.environ", {"ENV": "sit"}, clear=False):
+            os_env = {k: v for k, v in __import__("os").environ.items()
+                      if not k.startswith(("ADP_MAX_CONTAINERS", "ADP_DEBUG_POOL_CONTAINERS"))}
+            with patch.dict("os.environ", os_env, clear=True):
+                settings = PlatformSettings.from_env()
+                self.assertEqual(settings.max_containers, 10)
+                self.assertEqual(settings.debug_containers, 8)
+        with patch.dict("os.environ", {"ENV": "prd"}, clear=False):
+            os_env = {k: v for k, v in __import__("os").environ.items()
+                      if not k.startswith(("ADP_MAX_CONTAINERS", "ADP_DEBUG_POOL_CONTAINERS"))}
+            with patch.dict("os.environ", os_env, clear=True):
+                settings = PlatformSettings.from_env()
+                self.assertEqual(settings.max_containers, 80)
+                self.assertEqual(settings.debug_containers, 2)
+
+    def test_save_writes_source_pool_hot_layer_and_invalidates(self) -> None:
         import asyncio
 
-        repo = _FakeRepo()
+        repo = _FakeRepo(
+            settings=_settings_record(max_containers=80, debug_containers=2)
+        )
         redis = _FakeRedis()
         mgr = _Mgr()
 
@@ -106,30 +144,22 @@ class ConcurrencyConfigTests(unittest.TestCase):
                 return_value=mgr,
             ):
                 return await cc.save_concurrency(
-                    "agent-1",
-                    {"max_running": 3, "max_active_pods": 2},
-                    operator="tester",
+                    "agent-1", {"containers": 3}, operator="tester"
                 )
 
         result = asyncio.run(run())
         self.assertEqual(result["target_type"], "agent")
         self.assertEqual(result["target_code"], "agent-1")
-        self.assertEqual(result["max_running"], 3)
-        self.assertEqual(result["max_active_pods"], 2)
+        self.assertEqual(result["containers"], 3)
         self.assertTrue(result["runtime_synced"])
         self.assertEqual(
-            redis.hashes["agentscope:chat_concurrency:agent-1"]["max_running"], 3
-        )
-        self.assertEqual(
-            redis.hashes["agentscope:pool:agent-1"]["max_active_pods"], 2
+            redis.hashes["agentscope:pool:agent-1"]["containers"], 3
         )
         self.assertEqual(mgr.invalidated, ["agent-1"])
         self.assertEqual(len(repo.records), 1)
-        self.assertEqual(repo.records[0]["target_type"], "agent")
-        self.assertEqual(repo.records[0]["target_code"], "agent-1")
-        self.assertEqual(repo.records[0]["payload"]["max_running"], 3)
+        self.assertEqual(repo.records[0]["payload"]["containers"], 3)
 
-    def test_save_orchestration_uses_prefixed_owner_and_keys(self) -> None:
+    def test_save_orchestration_uses_prefixed_owner_and_key(self) -> None:
         import asyncio
 
         repo = _FakeRepo()
@@ -145,36 +175,25 @@ class ConcurrencyConfigTests(unittest.TestCase):
             ):
                 return await cc.save_concurrency(
                     "INTENT.DEAL",
-                    {"max_running": 2, "max_active_pods": 4},
+                    {"containers": 2},
                     operator="tester",
                     target_type="orchestration",
                 )
 
         result = asyncio.run(run())
         self.assertEqual(result["target_type"], "orchestration")
-        self.assertEqual(result["target_code"], "INTENT.DEAL")
-        self.assertEqual(
-            redis.hashes[
-                "agentscope:chat_concurrency:orchestration:INTENT.DEAL"
-            ]["max_running"],
-            2,
-        )
         self.assertEqual(
             redis.hashes["agentscope:pool:orchestration:INTENT.DEAL"][
-                "max_active_pods"
+                "containers"
             ],
-            4,
+            2,
         )
         self.assertEqual(mgr.invalidated, ["orchestration:INTENT.DEAL"])
 
     def test_save_merges_defaults_and_updates_existing_record(self) -> None:
         import asyncio
 
-        repo = _FakeRepo(
-            [
-                _target_record("r1", "agent", "agent-1", 3, 2),
-            ]
-        )
+        repo = _FakeRepo([_target_record("r1", "agent", "agent-1", 2)])
         redis = _FakeRedis()
 
         async def run():
@@ -185,39 +204,13 @@ class ConcurrencyConfigTests(unittest.TestCase):
                 return_value=None,
             ):
                 return await cc.save_concurrency(
-                    "agent-1",
-                    {"max_running": 5},
-                    operator="tester",
+                    "agent-1", {}, operator="tester"
                 )
 
         result = asyncio.run(run())
         self.assertEqual(len(repo.records), 1)
-        self.assertEqual(result["max_running"], 5)
-        # 未提供的 max_active_pods 保留现有值，而不是回退全局默认
-        self.assertEqual(result["max_active_pods"], 2)
-
-    def test_save_new_record_partial_uses_global_defaults(self) -> None:
-        import asyncio
-
-        repo = _FakeRepo()
-        redis = _FakeRedis()
-
-        async def run():
-            with patch.object(cc, "_redis", return_value=redis), patch(
-                "bocomadp.products.store.get_product_repository", return_value=repo
-            ), patch(
-                "bocomadp.adapters.bocomagent.workspace.workspace_k8s.get_k8s_manager",
-                return_value=None,
-            ):
-                return await cc.save_concurrency(
-                    "agent-1",
-                    {"max_running": 5},
-                    operator="tester",
-                )
-
-        result = asyncio.run(run())
-        self.assertEqual(result["max_running"], 5)
-        self.assertEqual(result["max_active_pods"], cc.global_max_active_pods())
+        # 空更新保留现有值
+        self.assertEqual(result["containers"], 2)
 
     def test_save_rejects_unknown_field(self) -> None:
         import asyncio
@@ -226,8 +219,7 @@ class ConcurrencyConfigTests(unittest.TestCase):
             with patch.object(cc, "_redis", return_value=None):
                 with self.assertRaisesRegex(ValueError, "未知字段"):
                     await cc.save_concurrency(
-                        "agent-1",
-                        {"max_running": 1, "limit": 2},
+                        "agent-1", {"containers": 1, "max_running": 2},
                         operator="tester",
                     )
 
@@ -238,11 +230,9 @@ class ConcurrencyConfigTests(unittest.TestCase):
 
         async def run():
             with patch.object(cc, "_redis", return_value=None):
-                with self.assertRaisesRegex(ValueError, "max_running"):
+                with self.assertRaisesRegex(ValueError, "containers"):
                     await cc.save_concurrency(
-                        "agent-1",
-                        {"max_running": -1},
-                        operator="tester",
+                        "agent-1", {"containers": -1}, operator="tester"
                     )
 
         asyncio.run(run())
@@ -250,12 +240,10 @@ class ConcurrencyConfigTests(unittest.TestCase):
     def test_get_and_list_concurrency(self) -> None:
         import asyncio
 
-        repo = _FakeRepo(
-            [
-                _target_record("r1", "agent", "agent-1", 3, 2),
-                _target_record("r2", "orchestration", "INTENT.A", 1, 1),
-            ]
-        )
+        repo = _FakeRepo([
+            _target_record("r1", "agent", "agent-1", 3),
+            _target_record("r2", "orchestration", "INTENT.A", 1),
+        ])
 
         async def run():
             with patch(
@@ -270,24 +258,22 @@ class ConcurrencyConfigTests(unittest.TestCase):
 
         listed, found, missing = asyncio.run(run())
         self.assertEqual(len(listed), 2)
-        self.assertEqual(found["max_running"], 1)
+        self.assertEqual(found["containers"], 1)
         self.assertTrue(found["configured"])
         self.assertFalse(missing["configured"])
         self.assertEqual(
-            missing["max_running"], cc.default_target_max_running()
+            missing["containers"], cc.default_scene_containers()
         )
 
-    def test_delete_clears_source_and_hot_layers(self) -> None:
+    def test_delete_clears_source_and_pool_hot_layer(self) -> None:
         import asyncio
 
-        repo = _FakeRepo(
-            [
-                _target_record("r1", "agent", "agent-1", 3, 2),
-                _target_record("r2", "orchestration", "INTENT.A", 1, 1),
-            ]
-        )
+        repo = _FakeRepo([
+            _target_record("r1", "agent", "agent-1", 3),
+            _target_record("r2", "orchestration", "INTENT.A", 1),
+        ])
         redis = _FakeRedis()
-        redis.hashes["agentscope:pool:agent-1"] = {"max_active_pods": 2}
+        redis.hashes["agentscope:pool:agent-1"] = {"containers": 3}
 
         async def run():
             with patch.object(cc, "_redis", return_value=redis), patch(
@@ -302,14 +288,12 @@ class ConcurrencyConfigTests(unittest.TestCase):
         self.assertEqual(len(repo.records), 1)
         self.assertEqual(repo.records[0]["target_code"], "INTENT.A")
         self.assertIn("agentscope:pool:agent-1", redis.deleted)
-        self.assertIn("agentscope:chat_concurrency:agent-1", redis.deleted)
 
-    def test_release_runtime_clears_hot_layers_without_repo(self) -> None:
+    def test_release_runtime_clears_pool_hot_layer_without_repo(self) -> None:
         import asyncio
 
         redis = _FakeRedis()
-        redis.hashes["agentscope:chat_concurrency:agent-1"] = {"max_running": 3}
-        redis.hashes["agentscope:pool:agent-1"] = {"max_active_pods": 2}
+        redis.hashes["agentscope:pool:agent-1"] = {"containers": 3}
         mgr = _Mgr()
 
         async def run():
@@ -323,43 +307,16 @@ class ConcurrencyConfigTests(unittest.TestCase):
                 await cc.release_runtime("agent-1")
 
         asyncio.run(run())
-        self.assertIn("agentscope:chat_concurrency:agent-1", redis.deleted)
         self.assertIn("agentscope:pool:agent-1", redis.deleted)
         self.assertEqual(mgr.invalidated, ["agent-1"])
 
-    def test_release_runtime_orchestration_clears_prefixed_keys(self) -> None:
+    def test_sync_runtime_backfills_pool_hot_layers(self) -> None:
         import asyncio
 
-        redis = _FakeRedis()
-        mgr = _Mgr()
-
-        async def run():
-            with patch.object(cc, "_redis", return_value=redis), patch(
-                "bocomadp.adapters.bocomagent.workspace.workspace_k8s.get_k8s_manager",
-                return_value=mgr,
-            ):
-                await cc.release_runtime(
-                    "INTENT.A", target_type="orchestration"
-                )
-
-        asyncio.run(run())
-        self.assertIn(
-            "agentscope:chat_concurrency:orchestration:INTENT.A", redis.deleted
-        )
-        self.assertIn(
-            "agentscope:pool:orchestration:INTENT.A", redis.deleted
-        )
-        self.assertEqual(mgr.invalidated, ["orchestration:INTENT.A"])
-
-    def test_sync_runtime_backfills_hot_layers(self) -> None:
-        import asyncio
-
-        repo = _FakeRepo(
-            [
-                _target_record("r1", "agent", "agent-1", 4, 2),
-                _target_record("r2", "orchestration", "INTENT.A", 3, 2),
-            ]
-        )
+        repo = _FakeRepo([
+            _target_record("r1", "agent", "agent-1", 4),
+            _target_record("r2", "orchestration", "INTENT.A", 3),
+        ])
         redis = _FakeRedis()
 
         async def run():
@@ -370,22 +327,13 @@ class ConcurrencyConfigTests(unittest.TestCase):
 
         self.assertEqual(asyncio.run(run()), 2)
         self.assertEqual(
-            redis.hashes["agentscope:chat_concurrency:agent-1"]["max_running"], 4
-        )
-        self.assertEqual(
-            redis.hashes["agentscope:pool:agent-1"]["max_active_pods"], 2
-        )
-        self.assertEqual(
-            redis.hashes[
-                "agentscope:chat_concurrency:orchestration:INTENT.A"
-            ]["max_running"],
-            3,
+            redis.hashes["agentscope:pool:agent-1"]["containers"], 4
         )
         self.assertEqual(
             redis.hashes["agentscope:pool:orchestration:INTENT.A"][
-                "max_active_pods"
+                "containers"
             ],
-            2,
+            3,
         )
 
     def test_unknown_target_type_rejected(self) -> None:
@@ -398,7 +346,7 @@ class ConcurrencyConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "不能为空"):
             normalize_target("agent", "  ")
 
-    def test_save_global_limits_writes_source_and_runtime(self) -> None:
+    def test_global_settings_writes_new_fields(self) -> None:
         import asyncio
 
         repo = _FakeRepo()
@@ -411,27 +359,27 @@ class ConcurrencyConfigTests(unittest.TestCase):
             ):
                 return await cc.save_global_limits(
                     {
-                        "global_max_running": 8,
-                        "max_running_per_user": 3,
+                        "max_containers": 80,
+                        "debug_containers": 4,
+                        "per_user_sessions": 3,
                     },
                     operator="admin",
                 )
 
         result = asyncio.run(run())
-        self.assertEqual(result["global_max_running"], 8)
-        self.assertEqual(result["max_running_per_user"], 3)
+        self.assertEqual(result["max_containers"], 80)
+        self.assertEqual(result["debug_containers"], 4)
+        self.assertEqual(result["per_user_sessions"], 3)
         self.assertTrue(result["runtime_synced"])
-        self.assertEqual(
-            redis.hashes[cc.GLOBAL_RUNTIME_KEY]["global_max_running"], 8
-        )
-        self.assertEqual(repo.records[0]["id"], cc.SETTINGS_ID)
+        runtime = redis.hashes[cc.GLOBAL_RUNTIME_KEY]
+        self.assertEqual(runtime["max_containers"], 80)
+        self.assertEqual(runtime["debug_containers"], 4)
+        self.assertEqual(runtime["per_user_sessions"], 3)
 
-    def test_business_pool_total_capacity_rejects_overflow(self) -> None:
+    def test_debug_cannot_exceed_total(self) -> None:
         import asyncio
 
-        repo = _FakeRepo([
-            _target_record("r1", "agent", "agent-1", 1, 10),
-        ])
+        repo = _FakeRepo()
         redis = _FakeRedis()
 
         async def run():
@@ -439,68 +387,116 @@ class ConcurrencyConfigTests(unittest.TestCase):
                 "bocomadp.products.store.get_product_repository",
                 return_value=repo,
             ):
-                await cc.save_concurrency(
-                    "agent-2", {"max_active_pods": 5}, operator="admin"
+                return await cc.save_global_limits(
+                    {"max_containers": 2, "debug_containers": 5},
+                    operator="admin",
                 )
-                with self.assertRaisesRegex(ValueError, "业务池容器总上限"):
-                    await cc.save_concurrency(
-                        "agent-3", {"max_active_pods": 1}, operator="admin"
-                    )
+
+        with self.assertRaisesRegex(ValueError, "不能大于容器总上限"):
+            asyncio.run(run())
+        self.assertEqual(repo.records, [])
+
+    def test_total_cannot_shrink_below_allocated(self) -> None:
+        import asyncio
+
+        repo = _FakeRepo(
+            [
+                _target_record("r1", "agent", "agent-1", 10),
+                _target_record("r2", "orchestration", "INTENT.A", 8),
+            ],
+            settings=_settings_record(max_containers=80, debug_containers=2),
+        )
+        redis = _FakeRedis()
+
+        async def run():
+            with patch.object(cc, "_redis", return_value=redis), patch(
+                "bocomadp.products.store.get_product_repository",
+                return_value=repo,
+            ):
+                return await cc.save_global_limits(
+                    {"max_containers": 15}, operator="admin"
+                )
+
+        # debug 2 + allocated 18 = 20 > 15
+        with self.assertRaisesRegex(ValueError, "至少需要 20"):
+            asyncio.run(run())
+
+    def test_container_budget_rejects_new_scene(self) -> None:
+        import asyncio
+
+        repo = _FakeRepo(
+            [
+                _target_record("r1", "agent", "agent-1", 10),
+                _target_record("r2", "agent", "agent-2", 6),
+            ],
+            settings=_settings_record(max_containers=20, debug_containers=2),
+        )
+
+        async def run():
+            with patch(
+                "bocomadp.products.store.get_product_repository",
+                return_value=repo,
+            ):
+                # 已分配 16，空闲 = 20-2-16 = 2；申请 5 应拒绝
+                with self.assertRaisesRegex(ValueError, "超出剩余容量"):
+                    await cc.check_container_budget("agent", "agent-3", 5)
+                # 申请 2 通过
+                await cc.check_container_budget("agent", "agent-3", 2)
 
         asyncio.run(run())
 
-    def test_global_settings_include_debug_and_business_pool_fields(self) -> None:
+    def test_container_budget_excludes_self_on_update(self) -> None:
         import asyncio
 
-        repo = _FakeRepo()
-        redis = _FakeRedis()
+        repo = _FakeRepo(
+            [_target_record("r1", "agent", "agent-1", 10)],
+            settings=_settings_record(max_containers=20, debug_containers=2),
+        )
 
         async def run():
-            with patch.object(cc, "_redis", return_value=redis), patch(
+            with patch(
                 "bocomadp.products.store.get_product_repository",
                 return_value=repo,
             ):
-                return await cc.save_global_limits(
-                    {
-                        "global_max_running": 8,
-                        "max_running_per_user": 3,
-                        "debug_pool_max_running": 4,
-                        "debug_pool_max_active_pods": 6,
-                        "business_pool_max_active_pods": 15,
-                    },
-                    operator="admin",
-                )
+                # 更新 agent-1 自身：排除自身 10，空闲 = 20-2 = 18，申请 12 通过
+                await cc.check_container_budget("agent", "agent-1", 12)
 
-        result = asyncio.run(run())
-        self.assertEqual(result["debug_pool_max_active_pods"], 6)
-        self.assertEqual(result["business_pool_max_active_pods"], 15)
-        runtime = redis.hashes[cc.GLOBAL_RUNTIME_KEY]
-        self.assertEqual(runtime["debug_pool_max_running"], 4)
-        self.assertEqual(runtime["debug_pool_max_active_pods"], 6)
-        self.assertEqual(runtime["business_pool_max_active_pods"], 15)
+        asyncio.run(run())
 
-    def test_per_user_limit_cannot_exceed_global(self) -> None:
+    def test_scene_containers_debug_reads_runtime_global_limit(self) -> None:
         import asyncio
 
-        repo = _FakeRepo()
         redis = _FakeRedis()
+        redis.hashes["agentscope:chat_concurrency:global"] = {
+            "debug_containers": 7
+        }
 
         async def run():
-            with patch.object(cc, "_redis", return_value=redis), patch(
-                "bocomadp.products.store.get_product_repository",
-                return_value=repo,
-            ):
-                return await cc.save_global_limits(
-                    {
-                        "global_max_running": 2,
-                        "max_running_per_user": 5,
-                    },
-                    operator="admin",
-                )
+            with patch.object(cc, "_redis", return_value=redis):
+                return await cc.scene_containers("debug")
 
-        with self.assertRaisesRegex(ValueError, "不能大于"):
-            asyncio.run(run())
-        self.assertEqual(repo.records, [])
+        self.assertEqual(asyncio.run(run()), 7)
+
+    def test_scene_containers_reads_pool_hot_layer(self) -> None:
+        import asyncio
+
+        redis = _FakeRedis()
+        redis.hashes["agentscope:pool:agent-1"] = {"containers": 9}
+
+        async def run():
+            with patch.object(cc, "_redis", return_value=redis):
+                return await cc.scene_containers("agent-1")
+
+        self.assertEqual(asyncio.run(run()), 9)
+
+    def test_scene_containers_falls_back_to_default(self) -> None:
+        import asyncio
+
+        async def run():
+            with patch.object(cc, "_redis", return_value=_FakeRedis()):
+                return await cc.scene_containers("agent-missing")
+
+        self.assertEqual(asyncio.run(run()), 1)
 
 
 if __name__ == "__main__":

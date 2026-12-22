@@ -371,11 +371,17 @@ async def get_k8s_workspace(
 
     slot_runtime = get_session_slot_workspace(manager)
     if slot_runtime is not None:
+        # 容器配额闸门：owner 即配置归属键，quota 读该场景容器配额。
+        from ..concurrency.concurrency_config import scene_containers
+
+        quota = await scene_containers(owner_agent)
         return await slot_runtime.get_workspace(
             user_id=user_id or "anonymous",
             agent=owner_agent,
             session_id=session_id or "",
             workspace_id=workspace_id,
+            owner=owner_agent,
+            quota=quota,
         )
     return await manager.get_workspace(
         user_id or "anonymous",

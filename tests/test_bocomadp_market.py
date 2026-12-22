@@ -540,7 +540,7 @@ class TestMarketReviewFlow(unittest.TestCase):
             )
         )
         self.assertEqual(len(limits), 1)
-        self.assertEqual(limits[0]["payload"]["max_running"], 1)
+        self.assertEqual(limits[0]["payload"]["containers"], 1)
 
         again = self._call(
             "POST",
