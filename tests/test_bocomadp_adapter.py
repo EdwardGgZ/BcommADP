@@ -157,27 +157,29 @@ class TestPlatformSettings(unittest.TestCase):
             "?charset=utf8mb4",
         )
 
-    def test_validate_warns_local_workspace_and_missing_online_search(self) -> None:
+    def test_validate_rejects_local_workspace_in_any_env(self) -> None:
+        for env_name in ("sit", "prd"):
+            with self.subTest(env=env_name):
+                env = {
+                    "ENV": env_name,
+                    "WORKSPACE_BACKEND": "local",
+                    "ONLINE_SEARCH_API_BASE_URL": "http://search.local",
+                }
+                with patch.dict(os.environ, env, clear=False):
+                    with self.assertRaises(ValueError):
+                        PlatformSettings.from_env().validate()
+
+    def test_validate_warns_missing_online_search_with_sandbox(self) -> None:
         env = {
             "ENV": "sit",
-            "WORKSPACE_BACKEND": "local",
+            "WORKSPACE_BACKEND": "k8s",
+            "ADP_K8S_KUBECONFIG": "/tmp/kubeconfig",
             "ONLINE_SEARCH_API_BASE_URL": "",
         }
         with patch.dict(os.environ, env, clear=False):
             warnings = PlatformSettings.from_env().validate()
 
-        self.assertTrue(any("仅限本地联调" in item for item in warnings))
         self.assertTrue(any("ONLINE_SEARCH_API_BASE_URL" in item for item in warnings))
-
-    def test_validate_rejects_local_workspace_in_prd(self) -> None:
-        env = {
-            "ENV": "prd",
-            "WORKSPACE_BACKEND": "local",
-            "ONLINE_SEARCH_API_BASE_URL": "http://search.local",
-        }
-        with patch.dict(os.environ, env, clear=False):
-            with self.assertRaises(ValueError):
-                PlatformSettings.from_env().validate()
 
     def test_validate_accepts_isolated_workspace_and_online_search(self) -> None:
         env = {

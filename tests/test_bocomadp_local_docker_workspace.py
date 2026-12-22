@@ -186,6 +186,7 @@ class LocalDockerManagerTests(unittest.TestCase):
         a, b = asyncio.run(run())
         # 同一槽位跨用户命中同一容器，不受池大小影响
         self.assertEqual(a._container_name, b._container_name)
+        self.assertEqual(a._container_name, "as-ws-slot-0")
         self.assertEqual(len(docker.containers.containers_map), 1)
         container = docker.containers.containers_map[a._container_name]
         self.assertEqual(

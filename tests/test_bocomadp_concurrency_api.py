@@ -12,7 +12,7 @@ from bocomadp.products import usage
 
 
 class ConcurrencyApiTests(unittest.TestCase):
-    def _call(self, method: str, path: str, *, json_body=None):
+    def _call(self, method: str, path: str, *, json_body=None, target_scene=None):
         import httpx
         from fastapi import FastAPI
 
@@ -32,7 +32,9 @@ class ConcurrencyApiTests(unittest.TestCase):
         with patch.object(
             usage, "require_operator", new=AsyncMock(return_value="operator")
         ), patch.object(
-            usage, "_require_target_exists", new=AsyncMock()
+            usage,
+            "_require_target_exists",
+            new=AsyncMock(return_value=target_scene or "unscoped"),
         ) as require_exists, patch.object(
             usage.concurrency_config,
             "save_concurrency",
@@ -78,6 +80,27 @@ class ConcurrencyApiTests(unittest.TestCase):
             json_body={"containers": -1},
         )
         self.assertEqual(negative.status_code, 422)
+
+    def test_put_persists_resolved_scene_when_not_provided(self) -> None:
+        resp = self._call(
+            "PUT",
+            "/api/concurrency-limits/agent/agent-1",
+            json_body={"containers": 2},
+            target_scene="P2024146",
+        )
+        self.assertEqual(resp.status_code, 200)
+        _, kwargs = resp._mocks["save"].await_args
+        self.assertEqual(kwargs["scene_code"], "P2024146")
+
+    def test_put_rejects_scene_mismatch_with_target(self) -> None:
+        resp = self._call(
+            "PUT",
+            "/api/concurrency-limits/agent/agent-1",
+            json_body={"containers": 2, "scene_code": "OTHER"},
+            target_scene="P2024146",
+        )
+        self.assertEqual(resp.status_code, 422)
+        resp._mocks["save"].assert_not_awaited()
 
     def test_target_existence_check_maps_failures_to_404(self) -> None:
         from fastapi import HTTPException

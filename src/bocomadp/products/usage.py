@@ -52,27 +52,36 @@ def _http_ownership_error(exc: OwnershipError) -> HTTPException:
 # ── 并发限额（审批人/管理员管理，按 agent | orchestration 目标）──
 
 class ConcurrencyLimitPayload(BaseModel):
-    """场景容器配额负载：允许部分字段，未提供字段保留现有值。"""
+    """场景容器配额负载：允许部分字段，未提供字段保留现有值。
+
+    ``scene_code`` 是归属校验维度（可选）：提供时须与目标真实场景一致。
+    未提供时由后端按目标解析落库，避免重复真源。
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     containers: int | None = Field(default=None, ge=0)
+    scene_code: str | None = Field(default=None, max_length=100)
 
 
 class ConcurrencySettingsPayload(BaseModel):
-    """平台级容器配额配置负载：总上限/调试池/单用户防刷。"""
+    """平台级并发配置负载：调试池配额/单用户防刷。
+
+    容器总上限是服务启动时的物理容器数，只读，不在此接口修改。
+    """
 
     model_config = ConfigDict(extra="forbid")
 
-    max_containers: int | None = Field(default=None, ge=0)
     debug_containers: int | None = Field(default=None, ge=0)
     per_user_sessions: int | None = Field(default=None, ge=0)
 
 
-async def _require_target_exists(target_type: str, target_code: str) -> None:
-    """校验并发目标真实存在，避免为不存在的 agent/编排落脏配置。"""
+async def _require_target_exists(target_type: str, target_code: str) -> str:
+    """校验并发目标存在并返回其归属场景码，避免为不存在目标落脏配置。"""
     from ..config import SdkAdapterSettings
+    from ..scenarios import UNSCOPED_SCENE
     from ..services.agent_service import AgentService, AgentServiceError
+    from .credentials import resolve_agent_scene_code
     from .orchestration import OrchestrationError, OrchestrationService
 
     from .market import is_agent_published
@@ -86,15 +95,16 @@ async def _require_target_exists(target_type: str, target_code: str) -> None:
                     status_code=403,
                     detail="仅已发布智能体可配置并发上限",
                 )
+            scene = await resolve_agent_scene_code(target_code)
         else:
-            view = await OrchestrationService(client).get_orchestration(
-                target_code, include_all=True
-            )
+            service = OrchestrationService(client)
+            view = await service.get_orchestration(target_code, include_all=True)
             if int(view.get("status", 1) or 0) == 0:
                 raise HTTPException(
                     status_code=403,
                     detail="仅启用中的编排可配置并发上限",
                 )
+            scene = await service.scene_of(target_code)
     except ManageClientError as exc:
         if exc.status_code == 404:
             raise HTTPException(
@@ -110,6 +120,7 @@ async def _require_target_exists(target_type: str, target_code: str) -> None:
             status_code=404,
             detail=f"并发目标不存在：{target_type}/{target_code}",
         ) from exc
+    return scene or UNSCOPED_SCENE
 
 
 @router.get("/concurrency-settings")
@@ -158,13 +169,21 @@ async def set_concurrency_limit(
 ) -> dict[str, Any]:
     operator = await require_operator(request)
     normalized_type, code = _normalize_target(target_type, target_code)
-    await _require_target_exists(normalized_type, code)
+    target_scene = await _require_target_exists(normalized_type, code)
+    data = payload.model_dump(exclude_unset=True, exclude_none=True)
+    requested_scene = data.pop("scene_code", None)
+    if requested_scene and requested_scene != target_scene:
+        raise HTTPException(
+            status_code=422,
+            detail=f"场景码与目标归属不一致：目标属于 {target_scene}，收到 {requested_scene}",
+        )
     try:
         return await concurrency_config.save_concurrency(
             code,
-            payload.model_dump(exclude_unset=True, exclude_none=True),
+            data,
             operator=operator,
             target_type=normalized_type,
+            scene_code=target_scene,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

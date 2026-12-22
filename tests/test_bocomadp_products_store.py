@@ -103,6 +103,30 @@ class StoreMigrationTests(unittest.TestCase):
         )
         self.assertEqual(len(conn.executed), 1)
 
+    def test_scene_code_columns_added_to_both_tables(self) -> None:
+        conn = _FakeConn(
+            columns={"id", "user_id", "intent_type", "target_type", "target_code", "payload"},
+            indexes=set(),
+        )
+        asyncio.run(migrations.migrate_scene_code(conn))
+        joined = "\n".join(conn.executed)
+        self.assertIn(
+            "ALTER TABLE platform_orchestration_owners ADD COLUMN scene_code", joined
+        )
+        self.assertIn(
+            "ALTER TABLE platform_concurrency_limits ADD COLUMN scene_code", joined
+        )
+
+    def test_scene_code_columns_idempotent_when_present(self) -> None:
+        conn = _FakeConn(
+            columns={"id", "scene_code", "payload"},
+            indexes=set(),
+        )
+        asyncio.run(migrations.migrate_scene_code(conn))
+        # 一次 SHOW COLUMNS/表，无 ALTER
+        self.assertEqual(len(conn.executed), 2)
+        self.assertTrue(all("ALTER" not in sql for sql in conn.executed))
+
     def test_session_targets_schema_registered(self) -> None:
         self.assertEqual(
             store.TABLES["session_targets"], "platform_session_targets"

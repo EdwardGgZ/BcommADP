@@ -76,8 +76,40 @@ async def migrate_concurrency_targets(conn: Any) -> None:
     )
 
 
+async def _add_scene_code_column(conn: Any, table: str, after: str) -> None:
+    """给已有表补 scene_code 列（幂等），新库由 DDL 直接带列。"""
+    from sqlalchemy import text
+
+    result = await conn.execute(text(f"SHOW COLUMNS FROM {table}"))
+    columns = {row[0] for row in result}
+    if "scene_code" in columns:
+        return
+    await conn.execute(
+        text(
+            f"ALTER TABLE {table} "
+            "ADD COLUMN scene_code VARCHAR(100) NOT NULL DEFAULT 'unscoped' "
+            f"AFTER {after}"
+        )
+    )
+
+
+async def migrate_scene_code(conn: Any) -> None:
+    """编排归属表与并发限额表补 scene_code 列（存量行归 unscoped）。"""
+    await _add_scene_code_column(
+        conn, "platform_orchestration_owners", "intent_type"
+    )
+    await _add_scene_code_column(
+        conn, "platform_concurrency_limits", "target_code"
+    )
+
+
 async def run_migrations(conn: Any) -> None:
     await migrate_concurrency_targets(conn)
+    await migrate_scene_code(conn)
 
 
-__all__ = ["run_migrations", "migrate_concurrency_targets"]
+__all__ = [
+    "run_migrations",
+    "migrate_concurrency_targets",
+    "migrate_scene_code",
+]

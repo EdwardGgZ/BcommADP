@@ -65,7 +65,7 @@ _COLUMNS: dict[str, tuple[str, ...]] = {
         "created_at", "updated_at", "payload",
     ),
     "orchestration_owners": (
-        "id", "user_id", "intent_type",
+        "id", "user_id", "intent_type", "scene_code",
         "created_at", "updated_at", "payload",
     ),
     "schedules": ("id", "user_id", "agent_code", "created_at", "updated_at", "payload"),
@@ -86,6 +86,7 @@ _COLUMNS: dict[str, tuple[str, ...]] = {
         "user_id",
         "target_type",
         "target_code",
+        "scene_code",
         "created_at",
         "updated_at",
         "payload",
@@ -260,6 +261,8 @@ class MySqlProductRepository:
             "agent_code": record.get("agent_code", ""),
             "target_type": record.get("target_type", ""),
             "target_code": record.get("target_code", ""),
+            # 与 DDL 默认值一致，保证 MySQL 与内存后端读到的归属相同。
+            "scene_code": record.get("scene_code") or "unscoped",
             "session_id": record.get("session_id", ""),
             "skill_code": record.get("skill_code", ""),
             "intent_type": record.get("intent_type", ""),
@@ -388,7 +391,7 @@ def _payload(record: dict[str, Any]) -> dict[str, Any]:
     """列以外的业务字段进 payload；调用方显式给的 payload 作为主体。"""
     lifted = {
         "id", "user_id", "name", "agent_code", "target_type", "target_code",
-        "session_id", "skill_code", "intent_type",
+        "scene_code", "session_id", "skill_code", "intent_type",
         "knowledge_base_id", "status", "hub_id", "card_type", "action",
         "created_at", "updated_at", "config_type", "credential_id", "review_type",
     }
@@ -470,10 +473,11 @@ CREATE TABLE IF NOT EXISTS platform_agent_skills (
 );
 CREATE TABLE IF NOT EXISTS platform_orchestration_owners (
     id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
-    intent_type VARCHAR(200) NOT NULL,
+    intent_type VARCHAR(200) NOT NULL, scene_code VARCHAR(100) NOT NULL DEFAULT 'unscoped',
     created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
     payload JSON NOT NULL, PRIMARY KEY (id),
-    UNIQUE KEY uq_poo_intent (intent_type), KEY ix_poo_user (user_id)
+    UNIQUE KEY uq_poo_intent (intent_type), KEY ix_poo_user (user_id),
+    KEY ix_poo_scene (scene_code)
 );
 CREATE TABLE IF NOT EXISTS platform_schedules (
     id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL, agent_code VARCHAR(255) NOT NULL,
@@ -538,9 +542,11 @@ CREATE TABLE IF NOT EXISTS platform_concurrency_limits (
     id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
     target_type VARCHAR(32) NOT NULL DEFAULT 'agent',
     target_code VARCHAR(255) NOT NULL,
+    scene_code VARCHAR(100) NOT NULL DEFAULT 'unscoped',
     created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
     payload JSON NOT NULL, PRIMARY KEY (id),
-    UNIQUE KEY uq_pcl_target (target_type, target_code)
+    UNIQUE KEY uq_pcl_target (target_type, target_code),
+    KEY ix_pcl_scene (scene_code)
 );
 CREATE TABLE IF NOT EXISTS platform_concurrency_settings (
     id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,

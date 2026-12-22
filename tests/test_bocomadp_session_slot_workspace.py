@@ -88,6 +88,38 @@ class SessionSlotWorkspaceTests(unittest.IsolatedAsyncioTestCase):
         # 预热只建容器，不占用槽位状态
         self.assertTrue(all(slot["state"] == "idle" for slot in runtime.snapshot()))
 
+    async def test_prewarm_removes_synthetic_session_dir(self) -> None:
+        deleted: list[str] = []
+
+        class _Backend:
+            def __init__(self, workdir: str) -> None:
+                self.workdir = workdir
+
+            async def delete_path(self, path: str) -> None:
+                deleted.append(path)
+
+        class _Ws:
+            def __init__(self, workdir: str) -> None:
+                self.workdir = workdir
+                self._backend = _Backend(workdir)
+
+            def get_backend(self):
+                return self._backend
+
+        class _Manager(_FakeManager):
+            async def get_workspace(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+                root = kwargs.get("workspace_root") or ""
+                sid = kwargs.get("session_id") or ""
+                return _Ws(str(Path(root) / "sessions" / sid))
+
+        self.manager = _Manager()
+        runtime = self._runtime()
+        result = await runtime.prewarm()
+
+        self.assertEqual(result, {"slots": 2, "containers": 2})
+        self.assertEqual(len(deleted), 2)
+        self.assertTrue(any("slot_prewarm__" in p for p in deleted))
+
     async def test_prewarm_tolerates_single_slot_failure(self) -> None:
         class _FlakyManager(_FakeManager):
             async def get_workspace(self, *args, **kwargs):  # type: ignore[no-untyped-def]

@@ -10,6 +10,8 @@
 - 池大小读同一 Redis 键 ``agentscope:pool:{owner}.max_active_pods``；
   ``0`` 表示不池化、按会话创建独立容器。
 - 池容器名 ``as-ws-{pool_hash}-{i}``，路由 ``hash(session_id) % N``；
+  槽位模式一槽一容器，pool_hash 为可读 ``slot-{i}``，容器名即
+  ``as-ws-slot-{i}``（不追加 -0）；
   复用 SDK ``DockerBackend`` 执行命令/读写文件，``GatewayClient`` 通过
   backend.exec_shell 在容器内调用网关，无需端口映射。
 - 活跃标记/心跳由 ``SlotReleaseMiddleware`` 驱动刷新最后使用时间，
@@ -319,13 +321,24 @@ class LocalDockerPoolManager:
         传入的是物理归属键（含用户维度），不是并发配置键。配置键（裸
         ``agent_code`` / ``orchestration:*`` / ``debug:{user}``）仍用于
         pool size 热层读取与容器清理标签，见 :meth:`get_workspace`。
+
+        槽位键（``session-slot:{i}``）直接用可读的 ``slot-{i}``：槽位号即
+        稳定物理标识，无需哈希；业务池/调试池的任意 owner 仍哈希以生成
+        合法名字。
         """
-        return hashlib.blake2b(
+        from ..session_slot.naming import pool_name_of
+
+        hashed = hashlib.blake2b(
             str(physical_owner).encode("utf-8"), digest_size=12
         ).hexdigest()
+        return pool_name_of(str(physical_owner), hashed=hashed)
 
     @staticmethod
     def _container_name(pool_hash: str, index: int) -> str:
+        # 槽位模式一槽一容器，pool_hash 已是可读的 slot-{i}，index 恒为 0，
+        # 追加 -0 只是冗余；业务池仍按 pool_hash-index 区分池内多个容器。
+        if pool_hash.startswith("slot-") and pool_hash[5:].isdigit():
+            return f"as-ws-{pool_hash}"
         return f"as-ws-{pool_hash}-{index}"
 
     @staticmethod

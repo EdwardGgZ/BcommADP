@@ -302,15 +302,17 @@ class SessionSlotWorkspace:
 
         对每个槽位用与真实会话相同的 ``physical_owner`` / ``workspace_root``
         调 manager，走与会话命中槽位时一致的路径：local_docker 建
-        ``as-ws-{pool_hash}-0`` 容器并起网关，k8s 建池 Pod 与共享 PVC。
+        ``as-ws-slot-{i}`` 容器并起网关，k8s 建池 Pod 与共享 PVC。
         用合成会话身份，不占用槽位状态、不触发归档/stage-in；单个槽位失败
-        只告警不阻断启动（容器可在会话首次命中时补建）。
+        只告警不阻断启动（容器可在会话首次命中时补建）。预热只为拉起容器
+        与网关，合成会话目录无任何消费者，成功后立即删除，避免在每个槽位
+        残留 ``sessions/slot_prewarm__-{i}`` 空壳。
         """
         created = 0
         for index in range(self._config.slots):
             session = f"{_PREWARM_IDENTITY}:{index}"
             try:
-                await self._manager.get_workspace(
+                ws = await self._manager.get_workspace(
                     user_id=_PREWARM_IDENTITY,
                     agent_id=_PREWARM_IDENTITY,
                     session_id=session,
@@ -318,6 +320,9 @@ class SessionSlotWorkspace:
                     physical_owner=self._physical_owner(index),
                     workspace_root=str(self._pool.slot_root(index)),
                 )
+                # 合成目录只用于触发容器/网关初始化，清掉它保留 shared/。
+                if hasattr(ws, "get_backend"):
+                    await ws.get_backend().delete_path(ws.workdir)
                 created += 1
             except Exception:  # noqa: BLE001 - 单槽位失败不阻断启动
                 logger.warning(

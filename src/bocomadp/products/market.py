@@ -26,7 +26,7 @@ from ..ids import (
 from ..scenarios import UNSCOPED_SCENE, generated_agent_code
 from ..sdk.manage_client import ManageClient, ManageClientError
 from ..services.agent_service import AgentService, AgentServiceError
-from .credentials import record_first_version
+from .credentials import record_first_version, resolve_agent_scene_code
 from .identity import (
     current_user,
     platform_router,
@@ -88,7 +88,9 @@ async def is_agent_published(agent_code: str) -> bool:
     )
 
 
-async def ensure_default_concurrency(agent_code: str, operator: str) -> None:
+async def ensure_default_concurrency(
+    agent_code: str, operator: str, *, repository: Any = None
+) -> None:
     """发布通过时落默认并发配置（已有配置不覆盖）。"""
     from ..adapters.bocomagent.concurrency import concurrency_config
 
@@ -100,20 +102,29 @@ async def ensure_default_concurrency(agent_code: str, operator: str) -> None:
         code,
         {"containers": concurrency_config.default_scene_containers()},
         operator=operator,
+        scene_code=await resolve_agent_scene_code(code, repository=repository),
     )
 
 
 async def apply_publish_concurrency(
-    agent_code: str, values: dict[str, int] | None, operator: str
+    agent_code: str,
+    values: dict[str, int] | None,
+    operator: str,
+    *,
+    repository: Any = None,
 ) -> None:
     """审批通过后应用并发配置：导入包有值则覆盖，否则落默认。"""
     from ..adapters.bocomagent.concurrency import concurrency_config
 
     if not values:
-        await ensure_default_concurrency(agent_code, operator)
+        await ensure_default_concurrency(agent_code, operator, repository=repository)
         return
+    code = normalize_agent_code(agent_code)
     await concurrency_config.save_concurrency(
-        normalize_agent_code(agent_code), values, operator=operator
+        code,
+        values,
+        operator=operator,
+        scene_code=await resolve_agent_scene_code(code, repository=repository),
     )
 
 
@@ -707,7 +718,7 @@ async def _decide(
             })
         if decision == STATUS_APPROVED:
             await apply_publish_concurrency(
-                agent_code, publish_concurrency, reviewer
+                agent_code, publish_concurrency, reviewer, repository=repo
             )
     elif decision == STATUS_APPROVED:
         # 删除审批通过才真删：先删 SDK 智能体，再清市场与审批等平台记录

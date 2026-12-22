@@ -18,6 +18,7 @@ from pydantic.alias_generators import to_snake
 
 from ..config import SdkAdapterSettings
 from ..ids import InvalidAgentCodeError, normalize_agent_code
+from ..scenarios import UNSCOPED_SCENE, NamingError, normalize_scene_code
 from ..sdk.manage_client import ManageClient, ManageClientError
 from ..services.agent_service import AgentService, AgentServiceError
 from .identity import platform_router
@@ -188,24 +189,56 @@ class OrchestrationService:
             if str(row.get("intent_type") or "")
         }
 
+    async def _owner_scenes(self) -> dict[str, str]:
+        """编排 intent_type → 平台侧场景码（编排归属真源）。"""
+        rows = await self._repo().list("orchestration_owners")
+        return {
+            str(row.get("intent_type") or ""): str(row.get("scene_code") or "")
+            for row in rows
+            if str(row.get("intent_type") or "")
+        }
+
     async def _owner_of(self, intent_type: str) -> str:
         rows = await self._repo().list(
             "orchestration_owners", filters={"intent_type": intent_type}
         )
         return str(rows[0].get("user_id") or "") if rows else ""
 
-    async def _record_owner(self, intent_type: str, operator: str) -> None:
+    async def _record_owner(
+        self, intent_type: str, operator: str, scene_code: str
+    ) -> None:
         await self._repo().insert(
             "orchestration_owners",
             {
                 "id": new_id(),
                 "user_id": operator,
                 "intent_type": intent_type,
+                "scene_code": scene_code,
                 "payload": {},
                 "created_at": now_iso(),
                 "updated_at": now_iso(),
             },
         )
+
+    async def _update_owner_scene(
+        self, intent_type: str, scene_code: str
+    ) -> None:
+        for row in await self._repo().list(
+            "orchestration_owners", filters={"intent_type": intent_type}
+        ):
+            await self._repo().update(
+                "orchestration_owners", row["id"], {"scene_code": scene_code}
+            )
+
+    async def _scene_of(self, intent_type: str) -> str:
+        rows = await self._repo().list(
+            "orchestration_owners", filters={"intent_type": intent_type}
+        )
+        return str(rows[0].get("scene_code") or "") if rows else ""
+
+    async def scene_of(self, intent_type: str) -> str:
+        """编排归属场景码（供并发配置校验目标归属）。"""
+        return await self._scene_of(intent_type)
 
     async def _delete_owner(self, intent_type: str) -> None:
         for row in await self._repo().list(
@@ -284,6 +317,7 @@ class OrchestrationService:
         item: dict[str, Any],
         mapping: dict[str, Any] | None,
         agents: dict[str, dict[str, Any]],
+        scene_code: str = "",
     ) -> dict[str, Any]:
         sub_agents = [
             str(code)
@@ -303,6 +337,7 @@ class OrchestrationService:
         return {
             "intent_type": str(item.get("intent_type") or ""),
             "name": str(item.get("intent_name") or ""),
+            "scene_code": scene_code or UNSCOPED_SCENE,
             "category": str(item.get("category") or ""),
             "description": str(item.get("description") or ""),
             "parent_code": item.get("parent_code"),
@@ -338,6 +373,7 @@ class OrchestrationService:
         mappings = await self._mappings()
         _, agents = await self._agents(owner=owner)
         owned = await self._owned_intent_types(owner) if owner is not None else None
+        scenes = await self._owner_scenes()
         items: list[dict[str, Any]] = []
         for item in intents:
             if not self.is_orchestration(item):
@@ -345,7 +381,7 @@ class OrchestrationService:
             code = str(item.get("intent_type") or "")
             if owned is not None and code not in owned:
                 continue
-            view = self._view(item, mappings.get(code), agents)
+            view = self._view(item, mappings.get(code), agents, scenes.get(code, ""))
             if keyword:
                 needle = keyword.lower()
                 haystack = " ".join(
@@ -392,7 +428,7 @@ class OrchestrationService:
         if item is None or not self.is_orchestration(item):
             raise OrchestrationError(f"编排不存在：{intent_type}", status_code=404)
         await self._ensure_owned(intent_type, operator, include_all=include_all)
-        return self._view(item, mapping, agents)
+        return self._view(item, mapping, agents, await self._scene_of(intent_type))
 
     def _normalize_payload(
         self,
@@ -424,6 +460,13 @@ class OrchestrationService:
         name = str(pick("name", (existing or {}).get("name", "")) or "").strip()
         if not name:
             raise OrchestrationError("编排名称不能为空")
+
+        try:
+            scene_code = normalize_scene_code(
+                str(pick("scene_code", (existing or {}).get("scene_code", "")) or "")
+            )
+        except NamingError as exc:
+            raise OrchestrationError(f"scene_code 非法：{exc}") from exc
 
         pattern = _normalize_pattern(
             pick("pattern_type", (existing or {}).get("pattern_type", ""))
@@ -479,6 +522,7 @@ class OrchestrationService:
         fields = {
             "intent_type": intent_type,
             "name": name,
+            "scene_code": scene_code,
             "category": str(pick("category", (existing or {}).get("category", "")) or "").strip(),
             "description": str(
                 pick("description", (existing or {}).get("description", "")) or ""
@@ -574,7 +618,9 @@ class OrchestrationService:
             _raise_manage(exc)
         if operator is not None:
             try:
-                await self._record_owner(intent_type, operator)
+                await self._record_owner(
+                    intent_type, operator, fields["scene_code"]
+                )
             except Exception:
                 try:
                     await self.client.delete_resource(
@@ -602,7 +648,9 @@ class OrchestrationService:
         if item is None or not self.is_orchestration(item):
             raise OrchestrationError(f"编排不存在：{intent_type}", status_code=404)
         await self._ensure_owned(intent_type, operator, include_all=include_all)
-        existing = self._view(item, mapping, agents)
+        existing = self._view(
+            item, mapping, agents, await self._scene_of(intent_type)
+        )
         intents = await self._raw_intents()
         existing_types = {
             str(row.get("intent_type") or "")
@@ -622,6 +670,7 @@ class OrchestrationService:
             await self.client.update_resource("intents", intent_type, payload=body)
         except ManageClientError as exc:
             _raise_manage(exc)
+        await self._update_owner_scene(intent_type, fields["scene_code"])
         return await self.get_orchestration(intent_type)
 
     async def delete_orchestration(

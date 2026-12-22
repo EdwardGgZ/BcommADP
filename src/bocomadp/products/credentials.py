@@ -48,12 +48,13 @@ def _env(name: str) -> str:
     return os.environ.get(name, "")
 
 
-async def resolve_agent_scene_code(agent_code: str) -> str:
+async def resolve_agent_scene_code(agent_code: str, *, repository: Any = None) -> str:
     """解析 agent 的 ELLM 场景码；未绑定凭证时归入公开作用域。
 
     公开 agent 没有 ELLM 凭证，其版本可被任意场景绑定。
+    ``repository`` 可注入调用方已持有的仓储（如审批链路），避免重复开库。
     """
-    repository = get_product_repository()
+    repository = repository or get_product_repository()
     for binding in await repository.list(BINDING, filters={"agent_code": agent_code}):
         credential = await repository.get(DOMAIN, binding["credential_id"])
         if credential is None:

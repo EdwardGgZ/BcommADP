@@ -140,7 +140,12 @@ class _FakeAgentService:
         }
 
     async def list_agents(
-        self, *, limit: int = 100, offset: int = 0, keyword: str | None = None
+        self,
+        *,
+        limit: int = 100,
+        offset: int = 0,
+        keyword: str | None = None,
+        owner: str | None = None,
     ) -> dict[str, Any]:
         items = list(self.agents.values())
         return {"items": items[offset:offset + limit], "total": len(items)}
@@ -232,6 +237,32 @@ class TestOrchestrationService(unittest.TestCase):
         index = asyncio.run(self.service.member_index())
         self.assertEqual(index["planner"], [view["intent_type"]])
         self.assertEqual(index["writer"], [view["intent_type"]])
+
+    def test_scene_code_round_trip_and_unscoped_default(self) -> None:
+        view = asyncio.run(self.service.create_orchestration({
+            "name": "场景编排",
+            "scene_code": "P2024146",
+            "pattern_type": "ROUTING",
+            "sub_agent_names": ["analyst", "writer"],
+        }, operator="u1"))
+        self.assertEqual(view["scene_code"], "P2024146")
+        self.assertEqual(
+            asyncio.run(self.service.get_orchestration(view["intent_type"]))["scene_code"],
+            "P2024146",
+        )
+        self.assertEqual(
+            asyncio.run(self.service.list_orchestrations())["items"][0]["scene_code"],
+            "P2024146",
+        )
+        # 存量/未带场景码的编排归 unscoped，且 scene_code 不写进 SDK intent 载荷
+        plain = asyncio.run(self.service.create_orchestration({
+            "name": "无归属编排",
+            "pattern_type": "ROUTING",
+            "sub_agent_names": ["analyst"],
+        }, operator="u1"))
+        self.assertEqual(plain["scene_code"], "unscoped")
+        intent_calls = [c for c in self.client.calls if c[1] == "intents" and c[0] == "create"]
+        self.assertTrue(all("scene_code" not in c[2] for c in intent_calls))
 
     def test_create_rolls_back_intent_when_mapping_write_fails(self) -> None:
         self.client.fail_mapping_create = True

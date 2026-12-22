@@ -6,9 +6,10 @@
   （``target_type`` = ``agent`` | ``orchestration``，``target_code`` 为
   ``agent_code`` 或编排 ``intent_type``），``payload`` 只有 ``containers``
   （该场景独占容器配额），未配置回退默认 1。
-- 全局真源 ``concurrency_settings`` 单行：``max_containers``（容器总上限=
-  物理容器数，启动全预热）、``debug_containers``（调试池配额）、
-  ``per_user_sessions``（单用户对话防刷，0=不限）。
+- 全局真源 ``concurrency_settings`` 单行：``debug_containers``（调试池配额）、
+  ``per_user_sessions``（单用户对话防刷，0=不限）。容器总上限
+  ``max_containers`` 是服务启动时的物理容器数（``ADP_MAX_CONTAINERS``），
+  只读，不从平台仓储读取，也不允许平台修改。
 - 唯一容量约束：``debug_containers + Σ场景containers ≤ max_containers``。
 - 热层：Redis Hash ``agentscope:pool:{owner}.containers`` 供容器配额闸门与
   workspace 池大小解析共用；全局字段写 ``agentscope:chat_concurrency:global``。
@@ -115,7 +116,7 @@ async def runtime_global_limits() -> dict[str, int]:
 
 
 async def get_global_limits() -> dict[str, Any]:
-    """读取平台级全局/每用户并发配置（单一真源为平台仓储）。"""
+    """读取平台级并发配置：容器总上限取启动配置，其余取平台仓储真源。"""
     from ....products.store import get_product_repository
 
     values = _default_global_values()
@@ -129,7 +130,7 @@ async def get_global_limits() -> dict[str, Any]:
         values.update(
             {
                 field: _parse_value(payload[field], field)
-                for field in _ALLOWED_GLOBAL_FIELDS
+                for field in _WRITABLE_GLOBAL_FIELDS
                 if field in payload
             }
         )
@@ -169,23 +170,32 @@ async def sync_global_runtime() -> bool:
 async def save_global_limits(
     payload: dict[str, Any], *, operator: str
 ) -> dict[str, Any]:
-    """写平台级全局/每用户并发配置：真源 + 热层同步。"""
+    """写平台级可编辑并发配置（调试池配额/单用户对话上限）。
+
+    容器总上限是服务启动时的物理容器数（``ADP_MAX_CONTAINERS``），
+    不接受平台修改，请求携带该字段直接拒绝。
+    """
     from ....products.store import get_product_repository
 
-    incoming = _validated_values(payload, _ALLOWED_GLOBAL_FIELDS)
+    if FIELD_MAX_CONTAINERS in payload:
+        raise ValueError(
+            "容器总上限是服务启动时的物理容器数，不可通过平台修改"
+        )
+    incoming = _validated_values(payload, _WRITABLE_GLOBAL_FIELDS)
     if not incoming:
         raise ValueError("至少提供一个并发配置项")
     current = await get_global_limits()
     values = {field: current[field] for field in _ALLOWED_GLOBAL_FIELDS}
     values.update(incoming)
     _validate_global_relation(values)
-    # 调小总上限时，不能低于「调试配额 + 已分配场景配额」的现有占用。
+    # 调大调试配额时，不能超过容器总上限中已分配场景之外的剩余容量。
     allocated = await configured_scene_containers()
     required = values[FIELD_DEBUG_CONTAINERS] + allocated
     if required > values[FIELD_MAX_CONTAINERS]:
         raise ValueError(
-            f"容器总上限不能小于调试配额与已分配场景配额之和"
-            f"（当前至少需要 {required}）"
+            f"调试配额与已分配场景配额之和超过容器总上限"
+            f"（容器总上限 {values[FIELD_MAX_CONTAINERS]}，"
+            f"当前至少需要 {required}）"
         )
 
     repo = get_product_repository()
@@ -194,12 +204,12 @@ async def save_global_limits(
         (item for item in records if item.get("id") == SETTINGS_ID),
         None,
     )
-    data = {field: values[field] for field in _ALLOWED_GLOBAL_FIELDS}
+    data = {field: values[field] for field in _WRITABLE_GLOBAL_FIELDS}
     if record is None:
         record = {
             "id": SETTINGS_ID,
             "user_id": operator,
-            **data,
+            "payload": data,
             "created_at": _now_iso(),
             "updated_at": _now_iso(),
         }
@@ -208,14 +218,14 @@ async def save_global_limits(
         updated = await repo.update(
             SETTINGS_DOMAIN,
             record["id"],
-            {**data, "updated_at": _now_iso()},
+            {"payload": data, "updated_at": _now_iso()},
         )
         record = updated or record
 
-    synced = await _sync_global_runtime(data)
+    synced = await _sync_global_runtime(values)
     _invalidate_all_pool_caches()
     return {
-        **data,
+        **values,
         "configured": True,
         "updated_at": record.get("updated_at"),
         "runtime_synced": synced,
@@ -295,6 +305,13 @@ _ALLOWED_GLOBAL_FIELDS = frozenset(
         FIELD_PER_USER_SESSIONS,
     }
 )
+# 容器总上限来自启动时的物理容器数，只读；平台可写的仅调试配额与单用户上限。
+_WRITABLE_GLOBAL_FIELDS = frozenset(
+    {
+        FIELD_DEBUG_CONTAINERS,
+        FIELD_PER_USER_SESSIONS,
+    }
+)
 
 
 def _validated_values(
@@ -356,6 +373,7 @@ def _view(record: dict[str, Any], *, configured: bool = True) -> dict[str, Any]:
     return {
         "target_type": record.get("target_type", TARGET_AGENT),
         "target_code": record.get("target_code", ""),
+        "scene_code": record.get("scene_code", ""),
         **values,
         "configured": configured,
         "created_at": record.get("created_at"),
@@ -535,6 +553,7 @@ async def get_concurrency(
     return {
         "target_type": target_type,
         "target_code": target_code,
+        "scene_code": "",
         FIELD_CONTAINERS: default_scene_containers(),
         "configured": False,
         "created_at": None,
@@ -556,10 +575,12 @@ async def save_concurrency(
     *,
     operator: str,
     target_type: str = TARGET_AGENT,
+    scene_code: str = "",
 ) -> dict[str, Any]:
     """写场景容器配额：真源落库 + 池热层同步 + manager 缓存失效。
 
     payload 只接受 ``containers``；未知字段拒绝，不塞进 payload。
+    ``scene_code`` 是归属维度，落在独立列，不进 payload。
     返回视图给路由层，``runtime_synced`` 反映热层是否同步成功。
     """
     target_type, target_code = normalize_target(target_type, target_code)
@@ -585,11 +606,14 @@ async def save_concurrency(
     data: dict[str, Any] = {
         FIELD_CONTAINERS: values[FIELD_CONTAINERS],
     }
+    # 归属维度：显式传入的场景码优先；否则保留已有值，兼容存量配置。
+    existing_scene = str(records[0].get("scene_code") or "") if records else ""
+    effective_scene = scene_code or existing_scene
     if records:
         updated = await repo.update(
             DOMAIN,
             records[0]["id"],
-            {"payload": data},
+            {"payload": data, "scene_code": effective_scene},
         )
         record = updated or records[0]
     else:
@@ -598,6 +622,7 @@ async def save_concurrency(
             "user_id": operator,
             "target_type": target_type,
             "target_code": target_code,
+            "scene_code": effective_scene,
             "payload": data,
             "created_at": _now_iso(),
             "updated_at": _now_iso(),
@@ -609,6 +634,7 @@ async def save_concurrency(
     return {
         "target_type": target_type,
         "target_code": target_code,
+        "scene_code": effective_scene,
         **data,
         "configured": True,
         "created_at": record.get("created_at"),

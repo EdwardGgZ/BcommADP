@@ -130,9 +130,7 @@ class ConcurrencyConfigTests(unittest.TestCase):
     def test_save_writes_source_pool_hot_layer_and_invalidates(self) -> None:
         import asyncio
 
-        repo = _FakeRepo(
-            settings=_settings_record(max_containers=80, debug_containers=2)
-        )
+        repo = _FakeRepo(settings=_settings_record(debug_containers=2))
         redis = _FakeRedis()
         mgr = _Mgr()
 
@@ -346,120 +344,176 @@ class ConcurrencyConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "不能为空"):
             normalize_target("agent", "  ")
 
-    def test_global_settings_writes_new_fields(self) -> None:
+    def test_global_settings_writes_editable_fields(self) -> None:
         import asyncio
+        import os
 
         repo = _FakeRepo()
         redis = _FakeRedis()
 
         async def run():
-            with patch.object(cc, "_redis", return_value=redis), patch(
-                "bocomadp.products.store.get_product_repository",
-                return_value=repo,
-            ):
-                return await cc.save_global_limits(
-                    {
-                        "max_containers": 80,
-                        "debug_containers": 4,
-                        "per_user_sessions": 3,
-                    },
-                    operator="admin",
-                )
+            with patch.dict(os.environ, {"ADP_MAX_CONTAINERS": "80"}, clear=False):
+                with patch.object(cc, "_redis", return_value=redis), patch(
+                    "bocomadp.products.store.get_product_repository",
+                    return_value=repo,
+                ):
+                    result = await cc.save_global_limits(
+                        {
+                            "debug_containers": 4,
+                            "per_user_sessions": 3,
+                        },
+                        operator="admin",
+                    )
+                    listed = await cc.get_global_limits()
+                    return result, listed
 
-        result = asyncio.run(run())
+        result, listed = asyncio.run(run())
         self.assertEqual(result["max_containers"], 80)
         self.assertEqual(result["debug_containers"], 4)
         self.assertEqual(result["per_user_sessions"], 3)
         self.assertTrue(result["runtime_synced"])
+        self.assertEqual(listed["max_containers"], 80)
+        self.assertEqual(listed["debug_containers"], 4)
         runtime = redis.hashes[cc.GLOBAL_RUNTIME_KEY]
         self.assertEqual(runtime["max_containers"], 80)
         self.assertEqual(runtime["debug_containers"], 4)
         self.assertEqual(runtime["per_user_sessions"], 3)
+        stored = repo._buckets[cc.SETTINGS_DOMAIN][0]["payload"]
+        self.assertNotIn("max_containers", stored)
 
-    def test_debug_cannot_exceed_total(self) -> None:
+    def test_global_settings_rejects_max_containers(self) -> None:
         import asyncio
+        import os
 
         repo = _FakeRepo()
         redis = _FakeRedis()
 
         async def run():
-            with patch.object(cc, "_redis", return_value=redis), patch(
-                "bocomadp.products.store.get_product_repository",
-                return_value=repo,
-            ):
-                return await cc.save_global_limits(
-                    {"max_containers": 2, "debug_containers": 5},
-                    operator="admin",
-                )
+            with patch.dict(os.environ, {"ADP_MAX_CONTAINERS": "80"}, clear=False):
+                with patch.object(cc, "_redis", return_value=redis), patch(
+                    "bocomadp.products.store.get_product_repository",
+                    return_value=repo,
+                ):
+                    await cc.save_global_limits(
+                        {"max_containers": 20}, operator="admin"
+                    )
+
+        with self.assertRaisesRegex(ValueError, "不可通过平台修改"):
+            asyncio.run(run())
+        self.assertEqual(repo._buckets[cc.SETTINGS_DOMAIN], [])
+
+    def test_global_settings_ignores_stored_max_containers(self) -> None:
+        import asyncio
+        import os
+
+        repo = _FakeRepo(
+            settings=_settings_record(max_containers=999, debug_containers=2)
+        )
+
+        async def run():
+            with patch.dict(os.environ, {"ADP_MAX_CONTAINERS": "80"}, clear=False):
+                with patch(
+                    "bocomadp.products.store.get_product_repository",
+                    return_value=repo,
+                ):
+                    return await cc.get_global_limits()
+
+        limits = asyncio.run(run())
+        self.assertEqual(limits["max_containers"], 80)
+        self.assertEqual(limits["debug_containers"], 2)
+
+    def test_debug_cannot_exceed_total(self) -> None:
+        import asyncio
+        import os
+
+        repo = _FakeRepo()
+        redis = _FakeRedis()
+
+        async def run():
+            with patch.dict(os.environ, {"ADP_MAX_CONTAINERS": "2"}, clear=False):
+                with patch.object(cc, "_redis", return_value=redis), patch(
+                    "bocomadp.products.store.get_product_repository",
+                    return_value=repo,
+                ):
+                    return await cc.save_global_limits(
+                        {"debug_containers": 5},
+                        operator="admin",
+                    )
 
         with self.assertRaisesRegex(ValueError, "不能大于容器总上限"):
             asyncio.run(run())
         self.assertEqual(repo.records, [])
 
-    def test_total_cannot_shrink_below_allocated(self) -> None:
+    def test_debug_cannot_exceed_budget_with_allocated(self) -> None:
         import asyncio
+        import os
 
         repo = _FakeRepo(
             [
                 _target_record("r1", "agent", "agent-1", 10),
                 _target_record("r2", "orchestration", "INTENT.A", 8),
             ],
-            settings=_settings_record(max_containers=80, debug_containers=2),
+            settings=_settings_record(debug_containers=2),
         )
         redis = _FakeRedis()
 
         async def run():
-            with patch.object(cc, "_redis", return_value=redis), patch(
-                "bocomadp.products.store.get_product_repository",
-                return_value=repo,
-            ):
-                return await cc.save_global_limits(
-                    {"max_containers": 15}, operator="admin"
-                )
+            with patch.dict(os.environ, {"ADP_MAX_CONTAINERS": "20"}, clear=False):
+                with patch.object(cc, "_redis", return_value=redis), patch(
+                    "bocomadp.products.store.get_product_repository",
+                    return_value=repo,
+                ):
+                    return await cc.save_global_limits(
+                        {"debug_containers": 3}, operator="admin"
+                    )
 
-        # debug 2 + allocated 18 = 20 > 15
-        with self.assertRaisesRegex(ValueError, "至少需要 20"):
+        # debug 3 + allocated 18 = 21 > 20
+        with self.assertRaisesRegex(ValueError, "至少需要 21"):
             asyncio.run(run())
 
     def test_container_budget_rejects_new_scene(self) -> None:
         import asyncio
+        import os
 
         repo = _FakeRepo(
             [
                 _target_record("r1", "agent", "agent-1", 10),
                 _target_record("r2", "agent", "agent-2", 6),
             ],
-            settings=_settings_record(max_containers=20, debug_containers=2),
+            settings=_settings_record(debug_containers=2),
         )
 
         async def run():
-            with patch(
-                "bocomadp.products.store.get_product_repository",
-                return_value=repo,
-            ):
-                # 已分配 16，空闲 = 20-2-16 = 2；申请 5 应拒绝
-                with self.assertRaisesRegex(ValueError, "超出剩余容量"):
-                    await cc.check_container_budget("agent", "agent-3", 5)
-                # 申请 2 通过
-                await cc.check_container_budget("agent", "agent-3", 2)
+            with patch.dict(os.environ, {"ADP_MAX_CONTAINERS": "20"}, clear=False):
+                with patch(
+                    "bocomadp.products.store.get_product_repository",
+                    return_value=repo,
+                ):
+                    # 已分配 16，空闲 = 20-2-16 = 2；申请 5 应拒绝
+                    with self.assertRaisesRegex(ValueError, "超出剩余容量"):
+                        await cc.check_container_budget("agent", "agent-3", 5)
+                    # 申请 2 通过
+                    await cc.check_container_budget("agent", "agent-3", 2)
 
         asyncio.run(run())
 
     def test_container_budget_excludes_self_on_update(self) -> None:
         import asyncio
+        import os
 
         repo = _FakeRepo(
             [_target_record("r1", "agent", "agent-1", 10)],
-            settings=_settings_record(max_containers=20, debug_containers=2),
+            settings=_settings_record(debug_containers=2),
         )
 
         async def run():
-            with patch(
-                "bocomadp.products.store.get_product_repository",
-                return_value=repo,
-            ):
-                # 更新 agent-1 自身：排除自身 10，空闲 = 20-2 = 18，申请 12 通过
-                await cc.check_container_budget("agent", "agent-1", 12)
+            with patch.dict(os.environ, {"ADP_MAX_CONTAINERS": "20"}, clear=False):
+                with patch(
+                    "bocomadp.products.store.get_product_repository",
+                    return_value=repo,
+                ):
+                    # 更新 agent-1 自身：排除自身 10，空闲 = 20-2 = 18，申请 12 通过
+                    await cc.check_container_budget("agent", "agent-1", 12)
 
         asyncio.run(run())
 
