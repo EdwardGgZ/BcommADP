@@ -15,8 +15,8 @@ DEFAULT_MANAGE_PREFIX = "/api/manage"
 class PlatformSettings:
     """平台自身运行配置。
 
-    存储使用独立的 ``BOCOMADP_DB_*`` 前缀，与 SDK 运行态库
-    （``OB_MYSQL_*``）解耦：两者可指向同一实例，也可完全分离。
+    管理端存储由平台独立维护（``platform_*`` 表），连接 OceanBase（MySQL 模式）；
+    使用平台自有 ``BOCOMADP_DB_*`` 前缀，不依赖 SDK 的 ``OB_MYSQL_*`` 配置。
     """
 
     storage_backend: str = "mysql"
@@ -28,12 +28,13 @@ class PlatformSettings:
 
     workspace_backend: str = "k8s"
     workspace_isolation: str = "session"
-    chat_concurrency_limit: int = 1
-    chat_global_concurrency_limit: int = 10
-    chat_per_user_concurrency_limit: int = 3
-    # 调试池上限：未发布智能体的开发调试会话共用，不随智能体数量增长。
-    debug_pool_max_running: int = 2
-    debug_pool_max_active_pods: int = 2
+    # 统一容器配额模型：并发上限 = 容器数。
+    # 全局硬上限（物理容器总数），启动时一次性全预热；默认 sit=10 / prd=80。
+    max_containers: int = 10
+    # 调试池容器配额（所有未发布智能体调试共享），默认 sit=8 / prd=2。
+    debug_containers: int = 8
+    # 单用户同时对话数上限（防刷，0=不限），与容器配额正交。
+    per_user_sessions: int = 0
     online_search_api_base_url: str = ""
     online_search_timeout_seconds: float = 15.0
     # 部署环境身份：由部署参数 ENV 决定，代码内不做其他 dev/prod 分支。
@@ -42,11 +43,11 @@ class PlatformSettings:
     seed_mock_data: bool = True
     # 冷启动引导管理员：必须是可经 GUWP 登录的真实 userCode，不写死为 "admin"。
     bootstrap_admin: str = ""
-    # 业务池容器总上限（已审核通过的目标按并发配置分配池容器数，默认 15）。
-    business_pool_max_active_pods: int = 15
 
     @classmethod
     def from_env(cls) -> "PlatformSettings":
+        # 环境身份先算一次，用于给容器配额选默认；仍可由显式部署参数覆盖。
+        is_production = os.getenv("ENV", "").strip().lower() == "prd"
         return cls(
             storage_backend=os.getenv("BOCOMADP_STORAGE_BACKEND", "mysql").lower(),
             db_host=os.getenv("BOCOMADP_DB_HOST", "127.0.0.1"),
@@ -60,35 +61,28 @@ class PlatformSettings:
             .strip()
             .lower()
             or "session",
-            chat_concurrency_limit=int(
-                os.getenv("CHAT_CONCURRENCY_LIMIT", "1")
+            max_containers=int(
+                os.getenv(
+                    "ADP_MAX_CONTAINERS", "80" if is_production else "10"
+                )
             ),
-            chat_global_concurrency_limit=int(
-                os.getenv("CHAT_GLOBAL_CONCURRENCY_LIMIT", "10")
+            debug_containers=int(
+                os.getenv(
+                    "ADP_DEBUG_POOL_CONTAINERS", "2" if is_production else "8"
+                )
             ),
-            chat_per_user_concurrency_limit=int(
-                os.getenv("CHAT_PER_USER_CONCURRENCY_LIMIT", "3")
-            ),
-            debug_pool_max_running=int(
-                os.getenv("ADP_DEBUG_POOL_MAX_RUNNING", "2")
-            ),
-            debug_pool_max_active_pods=int(
-                os.getenv("ADP_DEBUG_POOL_MAX_ACTIVE_PODS", "2")
-            ),
+            per_user_sessions=int(os.getenv("ADP_PER_USER_SESSIONS", "0")),
             online_search_api_base_url=os.getenv(
                 "ONLINE_SEARCH_API_BASE_URL", ""
             ).strip(),
             online_search_timeout_seconds=float(
                 os.getenv("ONLINE_SEARCH_API_TIMEOUT", "15")
             ),
-            is_production=os.getenv("ENV", "").strip().lower() == "prd",
+            is_production=is_production,
             seed_mock_data=os.getenv(
                 "ADP_SEED_MOCK_DATA", "true"
             ).strip().lower() not in ("0", "false", "no", "off"),
             bootstrap_admin=os.getenv("BOCOMADP_BOOTSTRAP_ADMIN", "").strip(),
-            business_pool_max_active_pods=int(
-                os.getenv("ADP_BUSINESS_POOL_MAX_ACTIVE_PODS", "15")
-            ),
         )
 
     def workspace_config(self, *, enabled: bool = True) -> dict[str, Any] | None:
@@ -135,15 +129,15 @@ class PlatformSettings:
                 if self.is_production:
                     raise ValueError(message)
                 warnings.append(message)
-        if (
-            self.chat_global_concurrency_limit > 0
-            and self.chat_per_user_concurrency_limit
-            > self.chat_global_concurrency_limit
-        ):
+        if self.max_containers <= 0:
+            raise ValueError("ADP_MAX_CONTAINERS 必须为正整数")
+        if self.debug_containers < 0 or self.debug_containers > self.max_containers:
             raise ValueError(
-                "CHAT_PER_USER_CONCURRENCY_LIMIT 不能大于 "
-                "CHAT_GLOBAL_CONCURRENCY_LIMIT（0 表示不限）"
+                "ADP_DEBUG_POOL_CONTAINERS 不能为负，且不能大于 "
+                "ADP_MAX_CONTAINERS"
             )
+        if self.per_user_sessions < 0:
+            raise ValueError("ADP_PER_USER_SESSIONS 不能为负数（0 表示不限）")
         if not self.online_search_api_base_url:
             warnings.append(
                 "ONLINE_SEARCH_API_BASE_URL 未配置：platform_online_search "
@@ -152,7 +146,7 @@ class PlatformSettings:
         return warnings
 
     def dsn(self) -> str:
-        """构造 aiomysql DSN；账号密码按 URL 规则转义。"""
+        """构造 OceanBase（MySQL 模式）aiomysql DSN；账号密码按 URL 规则转义。"""
         from urllib.parse import quote_plus
 
         return (

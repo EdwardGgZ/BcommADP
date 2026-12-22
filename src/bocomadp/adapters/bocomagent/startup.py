@@ -9,6 +9,23 @@ from __future__ import annotations
 from bocomagent.common.startup import StartupContext, StartupStep
 
 
+class OceanBaseDdlCompatStartup(StartupStep):
+    """在 SDK 建表前注册 OceanBase DDL 方言兼容。"""
+
+    name = "bocomadp.oceanbase_ddl"
+    description = "重写微秒时间戳默认值以兼容 OceanBase"
+    critical = True
+
+    def order(self) -> int:
+        # infra.boot=100 内执行 create_all，必须先于它注册事件
+        return 99
+
+    async def init(self, ctx: StartupContext) -> None:
+        from .oceanbase_ddl import install_oceanbase_ddl_compat
+
+        install_oceanbase_ddl_compat()
+
+
 class BuiltinAgentsStartup(StartupStep):
     """在配置快照装载前注册平台内置智能体。"""
 

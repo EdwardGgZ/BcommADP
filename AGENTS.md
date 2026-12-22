@@ -29,7 +29,7 @@ openspec/
 
 - SDK：固定基线 `bocomagent==1.3.1`、`agentscope==2.0.11`（`BocomAgentFramework` tag `v1.3.1`）；`wheels/` 内的 whl 随仓库提交并需与基线 tag 一致，或通过 `BOCOM_WHEEL_INDEX` 注入私有源。升级 SDK 需单独变更并回归 `adapters/bocomagent`。
 - 实施顺序：环境 → 契约 → 能力 → 割接；按条目推进，进度以 `tasks.md` 勾选为准。
-- 存储：本地 MySQL 8.4.6 + Redis 6379 + `mock/start.sh --all`；配置以 `bocom-starter/src/micro_config/.env.local` 为准，本地手册旧段落不作为依据。
+- 存储：与 SDK 一致使用 OceanBase（MySQL 模式，本地 `quay.io/oceanbase/oceanbase-ce:4.4.2-lts` / 2881），生产切换只改连接配置；Redis 6379 + `mock/start.sh --all`。SDK 运行态库 `bocomagent`（`OB_MYSQL_*`）、平台管理端库 `bocomadp`（`BOCOMADP_DB_*`，`platform_*` 表），同一实例各自维护。SDK 1.3.1 的 `DATETIME(6) DEFAULT (now())` 在 OceanBase 4.4 非法，由 `src/bocomadp/adapters/bocomagent/oceanbase_ddl.py` 在 `infra.boot` 前注册 DDL 兼容（不改 whl）。配置以 `bocom-starter/src/micro_config/.env.local` 为准，本地手册旧段落不作为依据。
 - 范围外：TTS、渠道 Channel、行内真实基础设施与微应用通道联调。
 
 ## 本仓库的迁移红线

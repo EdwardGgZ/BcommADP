@@ -76,7 +76,7 @@ def _loads(value: Any, default: Any) -> Any:
 
 
 def dsn_from_env() -> str:
-    """从 ``BOCOMADP_DB_*`` 环境变量构造平台存储 DSN。"""
+    """从平台自有 ``BOCOMADP_DB_*`` 构造 OceanBase（MySQL 模式）存储 DSN。"""
     from ..config import PlatformSettings
 
     return PlatformSettings.from_env().dsn()

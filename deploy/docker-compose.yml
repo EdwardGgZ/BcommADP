@@ -1,27 +1,30 @@
 name: bocomadp
 
 services:
-  mysql:
-    image: mysql:8.4.6
-    container_name: bocomadp-mysql
+  oceanbase:
+    image: quay.io/oceanbase/oceanbase-ce:4.4.2-lts
+    container_name: bocomadp-oceanbase
     networks:
       - bocomadp-net
     environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
-      MYSQL_DATABASE: bocomagent
-      MYSQL_USER: bocomadp
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-bocomadp}
+      MODE: mini
+      # 不额外限制资源，使用镜像默认规格；本地与生产都先单独部署 OB 再启动平台
+      OB_TENANT_NAME: ${OB_TENANT_NAME:-test}
+      OB_TENANT_PASSWORD: ${OB_TENANT_PASSWORD:-bocomadp}
+      OB_TENANT_INIT_SQL_DIR: /root/boot/init.d
       TZ: Asia/Shanghai
     ports:
-      - "3306:3306"
+      - "2881:2881"
     volumes:
-      - mysql_data:/var/lib/mysql
-      - ./mysql/init:/docker-entrypoint-initdb.d:ro
+      - oceanbase_data:/root/ob
+      - oceanbase_obd:/root/.obd
+      - ./oceanbase/init:/root/boot/init.d:ro
     healthcheck:
-      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
-      interval: 5s
+      test: ["CMD-SHELL", "obclient -h127.1 -uroot@$$OB_TENANT_NAME -p$$OB_TENANT_PASSWORD -P2881 -e 'SELECT 1' >/dev/null 2>&1"]
+      interval: 10s
       timeout: 5s
-      retries: 20
+      retries: 30
+      start_period: 30s
 
   redis:
     image: redis:7.4-alpine
@@ -76,17 +79,18 @@ services:
       PORT: 8012
       TZ: Asia/Shanghai
       BAGENT_CONFIG_DIR: /app/runtime/agent_configs
-      OB_MYSQL_HOST: mysql
-      OB_MYSQL_PORT: 3306
-      OB_MYSQL_DATABASE: bocomagent
-      OB_MYSQL_USER: bocomadp
-      OB_MYSQL_PASSWORD: ${MYSQL_PASSWORD:-bocomadp}
-      # 平台管理端存储（platform_* 表），独立于 SDK 的 OB_MYSQL_*
-      BOCOMADP_DB_HOST: mysql
-      BOCOMADP_DB_PORT: 3306
-      BOCOMADP_DB_DATABASE: bocomagent
-      BOCOMADP_DB_USER: bocomadp
-      BOCOMADP_DB_PASSWORD: ${MYSQL_PASSWORD:-bocomadp}
+      # OceanBase（MySQL 模式）：SDK 运行态与平台管理端共用实例，库各自维护
+      OB_MYSQL_HOST: ${OB_MYSQL_HOST:-oceanbase}
+      OB_MYSQL_PORT: ${OB_MYSQL_PORT:-2881}
+      OB_MYSQL_DATABASE: ${OB_MYSQL_DATABASE:-bocomagent}
+      OB_MYSQL_USER: ${OB_MYSQL_USER:-root@test}
+      OB_MYSQL_PASSWORD: ${OB_MYSQL_PASSWORD:-bocomadp}
+      # 平台管理端存储（platform_* 表），平台自有变量与数据库
+      BOCOMADP_DB_HOST: ${BOCOMADP_DB_HOST:-oceanbase}
+      BOCOMADP_DB_PORT: ${BOCOMADP_DB_PORT:-2881}
+      BOCOMADP_DB_DATABASE: ${BOCOMADP_DB_DATABASE:-bocomadp}
+      BOCOMADP_DB_USER: ${BOCOMADP_DB_USER:-root@test}
+      BOCOMADP_DB_PASSWORD: ${BOCOMADP_DB_PASSWORD:-bocomadp}
       REDIS_HOST: redis
       REDIS_PORT: 6379
       REDIS_PASSWORD: ""
@@ -101,10 +105,11 @@ services:
       # 本地 compose 默认 local（仅联调）；生产部署（.env.sit）使用 k8s，后续可改 opentrek_http
       WORKSPACE_BACKEND: ${WORKSPACE_BACKEND:-local}
       WORKSPACE_ISOLATION: ${WORKSPACE_ISOLATION:-session}
-      # 调试池对话并发上限（闸机层）：未发布智能体开发调试共用；测试调大、生产保持较小
-      ADP_DEBUG_POOL_MAX_RUNNING: ${ADP_DEBUG_POOL_MAX_RUNNING:-2}
-      # 槽位模式下容器数由 ADP_SESSION_SLOT_SLOTS 决定，本项被强制为 1 不生效；仅非槽位模式使用
-      ADP_DEBUG_POOL_MAX_ACTIVE_PODS: ${ADP_DEBUG_POOL_MAX_ACTIVE_PODS:-2}
+      # 统一容器配额：并发上限 = 容器数，启动全预热；默认 sit=10 / prd=80。
+      # 调试池默认 sit=8 / prd=2；单用户对话防刷默认不限。
+      ADP_MAX_CONTAINERS: ${ADP_MAX_CONTAINERS:-10}
+      ADP_DEBUG_POOL_CONTAINERS: ${ADP_DEBUG_POOL_CONTAINERS:-8}
+      ADP_PER_USER_SESSIONS: ${ADP_PER_USER_SESSIONS:-0}
       # K8s 沙箱配置（WORKSPACE_BACKEND=k8s 时生效，本地 Docker Desktop 与云端 K8s 仅换 .env）
       ADP_K8S_KUBECONFIG: ${ADP_K8S_KUBECONFIG:-/app/kubeconfig/config}
       ADP_K8S_NAMESPACE: ${ADP_K8S_NAMESPACE:-agentscope}
@@ -130,7 +135,7 @@ services:
       ADP_LOCAL_DOCKER_SCOPE: ${ADP_LOCAL_DOCKER_SCOPE:-bocomadp}
       # 会话粘滞 + 无状态沙箱归还复用（默认关闭；生产开启后归档走 MinIO）
       ADP_SESSION_SLOT_ENABLED: ${ADP_SESSION_SLOT_ENABLED:-false}
-      ADP_SESSION_SLOT_SLOTS: ${ADP_SESSION_SLOT_SLOTS:-8}
+      # 槽位数 = ADP_MAX_CONTAINERS，不再单独配置 SLOTS。
       ADP_SESSION_SLOT_IDLE_TTL: ${ADP_SESSION_SLOT_IDLE_TTL:-300}
       ADP_SESSION_SLOT_SWEEP_INTERVAL: ${ADP_SESSION_SLOT_SWEEP_INTERVAL:-60}
       ADP_SESSION_SLOT_TENANT: ${ADP_SESSION_SLOT_TENANT:-default}
@@ -145,26 +150,26 @@ services:
       ONLINE_SEARCH_API_BASE_URL: ${ONLINE_SEARCH_API_BASE_URL:-}
       ONLINE_SEARCH_API_TIMEOUT: ${ONLINE_SEARCH_API_TIMEOUT:-15}
       FAQ_ENABLED: ${FAQ_ENABLED:-true}
-      FAQ_API_BASE_URL: ${FAQ_API_BASE_URL:-http://host.docker.internal:9400/searchKnowledgeStandard.do}
+      FAQ_API_BASE_URL: ${FAQ_API_BASE_URL:-http://12.244.167.46/ELLM.ELLM-AICODE.V-1.0/searchKnowledgeStandard.do}
       KNOWLEDGE_ENABLED: ${KNOWLEDGE_ENABLED:-true}
-      KNOWLEDGE_API_BASE_URL: ${KNOWLEDGE_API_BASE_URL:-http://host.docker.internal:9400/searchKnowledgeStandard.do}
+      KNOWLEDGE_API_BASE_URL: ${KNOWLEDGE_API_BASE_URL:-http://12.244.167.46/ELLM.ELLM-AICODE.V-1.0/searchKnowledgeStandard.do}
       KNOWLEDGE_USER_CODE: ${KNOWLEDGE_USER_CODE:-}
       KNOWLEDGE_PARAMS: '${KNOWLEDGE_PARAMS:-{"caller":"TEST_FAQ","spaceCodeList":["SP0000001"],"searchType":"0","textTopN":1,"vectorTopN":1}}'
       ELLM_SCENE_CODE: ${ELLM_SCENE_CODE-P2024146}
       ELLM_MICRO_APP_ENABLE: ${ELLM_MICRO_APP_ENABLE:-false}
-      ELLM_BASE_URL: ${ELLM_BASE_URL:-http://host.docker.internal:9200/v1}
-      ELLM_API_KEY_URL: ${ELLM_API_KEY_URL-}
+      ELLM_BASE_URL: ${ELLM_BASE_URL:-http://eaip-ellm-1.bocomm.com/ELLM.ELLM-ADAPTER.V-1.0/v1}
+      ELLM_API_KEY_URL: ${ELLM_API_KEY_URL:-http://eaip-ellm-1.bocomm.com/ELLM.ELLM-OMSERVICE.V-1.0/createSceneApiKey.do}
       ELLM_API_KEY: ${ELLM_API_KEY:-}
       ELLM_MODEL: ${ELLM_MODEL:-deepseek-flash}
-      GUWP_BASE_URL: ${GUWP_BASE_URL:-http://host.docker.internal:9300}
+      GUWP_BASE_URL: ${GUWP_BASE_URL:-}
       GUWP_MICRO_APP_ENABLE: ${GUWP_MICRO_APP_ENABLE:-true}
-      JIAOXIN_SKILLHUB_BASE_URL: ${JIAOXIN_SKILLHUB_BASE_URL:-http://host.docker.internal:9090/EAGP.EAGP-AGENT.V-1.0}
+      JIAOXIN_SKILLHUB_BASE_URL: ${JIAOXIN_SKILLHUB_BASE_URL:-http://eaip-2.bocomm.com/EAGP.EAGP-BOCOMSKILL.V-1.0}
       SKILLHUB_LOGIN_NAME: ${SKILLHUB_LOGIN_NAME:-zhangy_1798}
       SKILLHUB_CHANNEL: ${SKILLHUB_CHANNEL:-aioffice}
     ports:
       - "8012:8012"
     depends_on:
-      mysql:
+      oceanbase:
         condition: service_healthy
       redis:
         condition: service_healthy
@@ -191,7 +196,8 @@ services:
       retries: 12
 
 volumes:
-  mysql_data:
+  oceanbase_data:
+  oceanbase_obd:
   redis_data:
   minio_data:
 

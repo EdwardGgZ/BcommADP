@@ -61,7 +61,7 @@ agentscope==2.0.11
 
 - `CONFIG_SOURCE=database`
 - `CONFIG_SEED_FROM_FILES=true`
-- MySQL 库名：`bocomagent`
+- OceanBase（MySQL 模式）：SDK 库 `bocomagent`，平台库 `bocomadp`（端口 `2881`）
 - Redis：`127.0.0.1:6379`
 
 平台对外接口统一使用 `agent_id`，内部映射为 SDK 的 `agent_code`。SDK 生成的字符串 `agent_id` 不作为平台业务字段。
