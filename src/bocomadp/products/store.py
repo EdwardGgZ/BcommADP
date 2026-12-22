@@ -49,7 +49,7 @@ TABLES: dict[str, str] = {
     "uploads": "platform_uploads",
 }
 
-# 各表实际列（与 deploy/mysql/init/002-platform-products.sql 保持一致）。
+# 各表实际列（由本模块 _DDL 幂等建表，历史 MySQL init 脚本已移除）。
 # insert 时只写存在的列，其余字段进 payload。
 _COLUMNS: dict[str, tuple[str, ...]] = {
     "credentials": ("id", "user_id", "created_at", "updated_at", "payload"),

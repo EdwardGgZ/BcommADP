@@ -30,11 +30,11 @@ config/                        依赖冻结与本地存储配置
 runtime/                       SDK starter 运行资产与容器启动入口
 deploy/Dockerfile              平台容器镜像
 deploy/Dockerfile.sdk-update   SDK whl 快速替换镜像
-deploy/docker-compose.yml      MySQL + Redis + 平台（唯一 compose 入口，模式由 .env 切换）
+deploy/docker-compose.yml      OceanBase + Redis + MinIO + 平台（唯一 compose 入口，模式由 .env 切换）
 deploy/up.sh                   按指定 env 一键重建平台（默认 deploy/.env）
 deploy/.env.prd                生产云 K8s 配置（不含密钥）
 deploy/k8s/                    K8s 沙箱镜像与本地联调脚本（本地配置不提交）
-deploy/mysql/init/             MySQL 初始化脚本
+deploy/oceanbase/init/         OceanBase 初始化脚本（建 bocomagent / bocomadp 两库）
 deploy/mock/                   本地 Mock 服务（按 profile 启用）
 deploy/.env.example            compose 变量示例（实际 deploy/.env 不提交）
 docs/                          现状解读、迁移说明与部署运维文档
