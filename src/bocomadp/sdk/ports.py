@@ -118,7 +118,7 @@ class RuntimeToolsPort(Protocol):
         func: Any,
         *,
         description: str,
-        json_schema: dict[str, Any],
+        json_schema: dict[str, Any] | None,
         agent_codes: list[str] | None = None,
     ) -> None:
         """注册工具并可按 Agent 绑定。"""
@@ -135,6 +135,10 @@ class SessionContextPort(Protocol):
 
     def session_id(self) -> str:
         """当前会话标识；缺失返回空串。"""
+        ...
+
+    def params(self) -> dict[str, str]:
+        """当前会话的全部服务端/透传参数（含 guwp_token 等）。"""
         ...
 
 

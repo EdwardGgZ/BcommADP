@@ -25,3 +25,35 @@ class BocomAgentSessionContext:
 
     def session_id(self) -> str:
         return str(self._params().get("session_id") or "").strip()
+
+    def params(self) -> dict[str, str]:
+        return self._params()
+
+
+def register_session_auth_provider() -> None:
+    """把请求级 guwpToken 透传到 SDK 会话参数，供企业工具认证头读取。"""
+    from bocomagent.common.core.session_context import default_registry
+
+    if getattr(default_registry, "_adp_auth_provider", False):
+        return
+
+    class _GuwpTokenProvider:
+        def resolve(
+            self, *, request=None, current_user=None, session_id=None, **kwargs
+        ):
+            token = ""
+            if request is not None:
+                state = getattr(request, "state", None)
+                token = str(getattr(state, "guwp_token", "") or "")
+                if not token:
+                    headers = getattr(request, "headers", None)
+                    if headers is not None:
+                        token = str(
+                            headers.get("guwp-token")
+                            or headers.get("guwptoken")
+                            or ""
+                        )
+            return {"guwp_token": token} if token else {}
+
+    default_registry.register(_GuwpTokenProvider())
+    setattr(default_registry, "_adp_auth_provider", True)

@@ -281,6 +281,16 @@ async def update_agent(
             await skill_service.replace_private_bindings(
                 operator, code, private_codes
             )
+        from ..versions.service import record_agent_version
+
+        try:
+            await record_agent_version(code)
+        except Exception:  # noqa: BLE001 - 版本补记失败不改变配置结果
+            import logging
+
+            logging.getLogger("bocomadp.agent_manage_tools").warning(
+                "记录智能体版本失败 agent=%s", code, exc_info=True
+            )
         detail = await _profile_detail(
             service, code, operator=operator, skill_service=skill_service
         )
@@ -365,6 +375,16 @@ async def set_agent_tools(
             await service.update_profile(code, {"tools": tools})
         if local_tools is not None:
             await service.update_agent(code, {"local_tools": local_tools})
+        from ..versions.service import record_agent_version
+
+        try:
+            await record_agent_version(code)
+        except Exception:  # noqa: BLE001 - 版本补记失败不改变配置结果
+            import logging
+
+            logging.getLogger("bocomadp.agent_manage_tools").warning(
+                "记录智能体版本失败 agent=%s", code, exc_info=True
+            )
         profile = await service.get_profile(code)
         agent = profile.get("agent") or {}
     except (ManageClientError, AgentServiceError, OwnershipError, ValueError) as exc:

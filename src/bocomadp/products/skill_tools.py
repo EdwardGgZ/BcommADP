@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 
 from ..adapters.bocomagent import get_session_context
@@ -19,6 +20,8 @@ from ..services.skill_service import (
     SkillService,
     SkillServiceError,
 )
+
+logger = logging.getLogger("bocomadp.skill_tools")
 
 TOOL_NAMES = (
     "platform_list_skill_hub",
@@ -256,6 +259,12 @@ async def bind_skill(
             await service.bind_for_user(code, skill_code, user_id=operator)
     except (ManageClientError, SkillServiceError) as exc:
         return _err(_error_detail(exc))
+    try:
+        from ..versions.service import record_agent_version
+
+        await record_agent_version(code)
+    except Exception:  # noqa: BLE001 - 版本补记失败不改变绑定结果，日志留痕
+        logger.warning("记录智能体版本失败 agent=%s", code, exc_info=True)
     return _ok(agent_code=code, skill_code=skill_code, action=action)
 
 

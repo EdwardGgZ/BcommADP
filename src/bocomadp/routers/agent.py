@@ -220,11 +220,13 @@ async def update_agent_profile(
     agent_code: str, payload: dict[str, Any], request: Request
 ) -> dict[str, Any]:
     """按 SDK profile 语义写配置块、技能或工具绑定。"""
-    await _require_owner(agent_code, request)
+    operator, _ = await _require_owner(agent_code, request)
     try:
-        return await _service().update_profile(agent_code, payload)
+        result = await _service().update_profile(agent_code, payload)
     except (ManageClientError, AgentServiceError) as exc:
         raise _as_http_error(exc) from exc
+    await _record_after_change(_agent_code(agent_code))
+    return result
 
 
 @router.get("/{agent_code}/skills")
@@ -255,6 +257,7 @@ async def bind_agent_skill(
         )
     except (ManageClientError, SkillServiceError) as exc:
         raise _skill_http_error(exc) from exc
+    await _record_after_change(_agent_code(agent_code))
     return {"agent_code": _agent_code(agent_code), "skill_code": skill_code}
 
 
@@ -269,6 +272,7 @@ async def unbind_agent_skill(
         )
     except (ManageClientError, SkillServiceError) as exc:
         raise _skill_http_error(exc) from exc
+    await _record_after_change(_agent_code(agent_code))
 
 
 @router.get("/{agent_code}/tools")
@@ -287,10 +291,14 @@ async def bind_agent_tool(
     if not tool_code:
         raise HTTPException(status_code=400, detail="tool_code is required")
     await _require_owner(agent_code, request)
+    from ..products.tool_names import normalize_tool_name
+
+    tool_code = normalize_tool_name(tool_code)
     try:
         await _tool_service().bind(agent_code, tool_code, tool_filter=payload.get("tool_filter"))
     except ManageClientError as exc:
         raise _as_http_error(exc) from exc
+    await _record_after_change(_agent_code(agent_code))
     return {"agent_code": _agent_code(agent_code), "tool_code": tool_code}
 
 
@@ -299,10 +307,13 @@ async def unbind_agent_tool(
     agent_code: str, tool_code: str, request: Request
 ) -> None:
     await _require_owner(agent_code, request)
+    from ..products.tool_names import normalize_tool_name
+
     try:
-        await _tool_service().unbind(agent_code, tool_code)
+        await _tool_service().unbind(agent_code, normalize_tool_name(tool_code))
     except ManageClientError as exc:
         raise _as_http_error(exc) from exc
+    await _record_after_change(_agent_code(agent_code))
 
 
 @router.get("/{agent_code}/scene")
@@ -314,6 +325,19 @@ async def get_agent_scene(agent_code: str, request: Request) -> dict[str, str]:
         "agent_code": code,
         "scene_code": await resolve_agent_scene_code(code),
     }
+
+
+async def _record_after_change(
+    agent_code: str, scene_code: str | None = None
+) -> None:
+    """配置变更（字段/技能/工具/profile）后统一补记一个版本快照。"""
+    scene = scene_code or await resolve_agent_scene_code(agent_code)
+    try:
+        await _version_service().record_sdk_state(
+            agent_code, scene_code=scene
+        )
+    except AgentVersionServiceError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 async def _after_create(
@@ -418,9 +442,7 @@ async def update_agent(
                 await unbind_scene(agent_code)
             else:
                 await bind_scene(agent_code, scene_code, user_id=operator)
-            await _version_service().record_sdk_state(
-                agent_code, scene_code=scene_code
-            )
+        await _record_after_change(agent_code, scene_code=scene_code)
         return result
     except (ManageClientError, AgentServiceError, AgentVersionServiceError) as exc:
         raise _as_http_error(exc) from exc

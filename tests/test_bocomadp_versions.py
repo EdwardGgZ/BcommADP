@@ -362,3 +362,41 @@ class VersionServiceTests(TestCase):
         self.assertEqual(active, "v20261202.1")
         self.assertEqual(published, "v20261202.2")
         self.assertEqual(after_ops, "v20261202.2")
+
+    def test_snapshot_payload_contains_tools_skills_and_local_tools(self) -> None:
+        async def scenario() -> tuple[dict, dict]:
+            service = self._state_service()
+            snapshot = {
+                "agent_code": "research_qa",
+                "agent_name": "问答",
+                "local_tools": ["contact_search"],
+                "skills": [{"skill_code": "skill-creator"}],
+                "tools": [{"tool_code": "inlineMCPgateway1", "tool_filter": None}],
+                "config_json": {"workspace": {"enabled": True}},
+            }
+            service.client.export_agents = MagicMock(
+                side_effect=lambda ids: asyncio.sleep(
+                    0,
+                    result={"format_version": 1, "agents": [snapshot]},
+                )
+            )
+            record = await service.record_sdk_state(
+                "research_qa", scene_code="s1", now=self.NOW
+            )
+            stored = await service.repository.get_version(
+                "research_qa", record["version_no"]
+            )
+            await service.switch(
+                "s1", "research_qa", record["version_no"]
+            )
+            payload = service.client.update_profile.call_args.args[1]
+            return stored or {}, payload
+
+        stored, payload = asyncio.run(scenario())
+        self.assertEqual(stored["payload"]["local_tools"], ["contact_search"])
+        self.assertEqual(
+            stored["payload"]["skills"], [{"skill_code": "skill-creator"}]
+        )
+        self.assertEqual(payload["local_tools"], ["contact_search"])
+        self.assertEqual(payload["skills"], ["skill-creator"])
+        self.assertEqual(payload["tools"][0]["tool_code"], "inlineMCPgateway1")

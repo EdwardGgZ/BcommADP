@@ -1,0 +1,69 @@
+contact_search:
+  api_url: ${CONTACT_SEARCH_API_URL:-http://12.244.66.225/ELLM.ELLM-OFFICE.V-1.0/contactSearchTool.do}
+  timeout: 30
+  headers:
+    jumpCloud-Env: BASE
+physical_contact_search:
+  api_url: ${PHYSICAL_CONTACT_SEARCH_API_URL:-http://12.244.66.225/ELLM.ELLM-OFFICE.V-1.0/querySysInfoByKeyword.do}
+  timeout: 30
+  headers:
+    jumpCloud-Env: BASE
+raw_request:
+  api_url: ${RAW_REQUEST_API_URL:-http://12.244.113.82}
+  timeout: 30
+rate_currency:
+  api_url: ${RATE_CURRENCY_API_URL:-http://12.244.113.82}
+  timeout: 30
+vector_search:
+  api_url: ${VECTOR_SEARCH_API_URL:-http://12.244.113.82/EUVD.EUVD-JXCHAT.V-1.0/querySources.do}
+  timeout: 30
+  page_size: 10
+  text_top_n: 7
+  vector_top_n: 10
+  space_codes:
+  - SP0999999
+  - SP0000214
+personal_search:
+  api_url: ${PERSONAL_SEARCH_API_URL:-http://12.244.113.82/EUVD.EUVD-JXCHAT.V-1.0/querySources.do}
+  timeout: 30
+  source_type: WDZS
+  repository: personal-search
+  search_type: '0'
+  headers:
+    jumpCloud-Env: BASE
+online_search:
+  api_url: ${ONLINE_SEARCH_API_URL:-http://12.244.130.39/ELLM.ELLM-OFFICE.V-1.0/querySources.do}
+  timeout: 30
+  max_results: 5
+cross_search:
+  api_url: ${CROSS_SEARCH_API_URL:-http://12.244.113.82/EUVD.EUVD-ADAPTER.V-1.0/searchKnowledgeStandard.do}
+  timeout: 30
+  caller: VD2026000
+  search_type: '0'
+  text_top_n: 5
+  vector_top_n: 5
+  qa_type:
+  - 0
+  - 1
+  attach_flag: 1
+  rerank_flag: 1
+  rewrite_flag: 'ON'
+  rerank_top_n: 5
+  rerank_rule_code: RR0005
+  vector_min_score: 0.54
+  user_role: '0'
+  space_code_list:
+  - SP00000011
+  user_code: '9501173'
+  headers:
+    Accept: '*/*'
+    Accept-Encoding: gzip, deflate, br
+    Connection: keep-alive
+    Content-Type: multipart/form-data
+    jumpcloud-ENV: BASE
+cross_search_space:
+  api_url: http://12.244.113.82/EUVD.EUVD-OPENAPI.V-1.0/queryPageKnSpace.do
+  timeout: 20
+personal_knowledge_request:
+  api_url: ${PK_REQUEST_API_URL:-http://12.244.167.46}
+  timeout: 30

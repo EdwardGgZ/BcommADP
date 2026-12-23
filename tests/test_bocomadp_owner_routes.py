@@ -90,6 +90,8 @@ class OwnerIsolationTests(unittest.TestCase):
                 new=AsyncMock(return_value=None),
             ), patch.object(
                 agent_routes, "_orchestration_service", return_value=_FakeOrch()
+            ), patch.object(
+                agent_routes, "_record_after_change", new=AsyncMock()
             ):
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=app),

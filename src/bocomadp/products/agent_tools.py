@@ -106,11 +106,26 @@ async def register_platform_tools(agent_codes: list[str] | None = None) -> None:
             json_schema=schema,
             agent_codes=[AGENT_CREATOR_CODE],
         )
+    from .enterprise_tools.registration import register_enterprise_tools
+
+    enterprise_tools = await register_enterprise_tools(runtime_tools)
     registered = [
         TOOL_NAME,
         ONLINE_SEARCH_TOOL_NAME,
         CREATE_APP_TOOL_NAME,
         *(spec[0] for spec in SKILL_TOOL_SPECS),
         *(spec[0] for spec in AGENT_MANAGE_TOOL_SPECS),
+        *enterprise_tools,
     ]
+    _register_session_auth_provider()
     logger.info("已注册 SDK 平台工具 %s", " / ".join(registered))
+
+
+def _register_session_auth_provider() -> None:
+    """把请求级 guwpToken 透传到 SDK 会话参数，供企业工具认证头读取。"""
+    from ..adapters.bocomagent import register_session_auth_provider
+
+    try:
+        register_session_auth_provider()
+    except Exception:  # noqa: BLE001 - 认证参数扩展失败不影响平台工具注册
+        logger.warning("注册企业工具认证会话参数提供者失败", exc_info=True)

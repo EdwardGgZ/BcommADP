@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from .config_mount import install_config, plan_from_agents
+from .products.tool_names import normalize_tool_name as _normalize_tool_name
 from .ids import normalize_agent_code
 
 
@@ -29,9 +30,12 @@ def build_manage_payloads(
             "agent_name": item.get("name") or agent_code,
             "description": item.get("description") or "",
             "system_prompt": item.get("system_prompt") or "",
-            "local_tools": item.get("local_tools")
-            or item.get("custom_tools")
-            or [],
+            "local_tools": [
+                _normalize_tool_name(name)
+                for name in (
+                    item.get("local_tools") or item.get("custom_tools") or []
+                )
+            ],
         }
         if config_json:
             payload["config_json"] = config_json

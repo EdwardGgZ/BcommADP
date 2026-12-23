@@ -22,6 +22,7 @@ from bocomadp import (
 
 SETTINGS = SdkAdapterSettings(base_url="http://sdk.test")
 PROFILE_URL = "http://sdk.test/api/manage/agents/agent-1/profile"
+LOCAL_TOOLS_URL = "http://sdk.test/api/manage/local-tools"
 
 Call = tuple[str, str, dict[str, Any] | None]
 
@@ -92,6 +93,7 @@ class TestBindingServices(unittest.TestCase):
         self.assertEqual(
             calls,
             [
+                ("GET", LOCAL_TOOLS_URL, None),
                 ("GET", PROFILE_URL, None),
                 (
                     "PUT",

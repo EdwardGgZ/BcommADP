@@ -25,6 +25,18 @@ class AgentVersionServiceError(ValueError):
     """版本服务异常。"""
 
 
+def _snapshot_from_package(
+    package: Any, agent_code: str
+) -> dict[str, Any] | None:
+    """从 SDK 导出包中取完整 agent 快照（含 skills/tools/local_tools/config）。"""
+    if not isinstance(package, dict):
+        return None
+    for item in package.get("agents") or []:
+        if isinstance(item, dict) and item.get("agent_code") == agent_code:
+            return dict(item)
+    return None
+
+
 class AgentVersionService:
     """把 SDK 原地覆盖包装为平台侧可回滚的版本管理。"""
 
@@ -50,11 +62,14 @@ class AgentVersionService:
         )
         config = payload or {"agent_code": agent_code, "name": name}
         try:
+            package = await self.client.export_agents([agent_code])
+            snapshot = _snapshot_from_package(package, agent_code)
+            if snapshot:
+                config = snapshot
             await self.repository.upsert_identity(agent_code, sdk_agent_id, name)
             await self.repository.add_version(
                 agent_code, version_no, scene_code, config, now=now
             )
-            package = await self.client.export_agents([agent_code])
             await self.repository.attach_package(agent_code, version_no, package)
             binding = await self.repository.bind_scene(
                 scene_code, agent_code, version_no
@@ -85,6 +100,10 @@ class AgentVersionService:
             [str(item.get("version_no", "")) for item in versions], now=now
         )
         try:
+            package = await self.client.export_agents([agent_code])
+            snapshot = _snapshot_from_package(package, agent_code)
+            if snapshot:
+                payload = snapshot
             if sdk_agent_id:
                 await self.repository.upsert_identity(
                     agent_code, validate_sdk_agent_id(sdk_agent_id), name
@@ -92,7 +111,6 @@ class AgentVersionService:
             record = await self.repository.add_version(
                 agent_code, version_no, scene_code, payload, now=now
             )
-            package = await self.client.export_agents([agent_code])
             await self.repository.attach_package(agent_code, version_no, package)
             await self.repository.bind_scene(scene_code, agent_code, version_no)
             await self.repository.commit()
@@ -296,4 +314,24 @@ class AgentVersionService:
         return sorted(decorated, key=lambda item: str(item.get("created_at", "")))
 
 
-__all__ = ["AgentVersionService", "AgentVersionServiceError"]
+async def record_agent_version(agent_code: str) -> dict[str, Any] | None:
+    """按智能体归属场景补记一个当前 SDK 状态版本（配置变更统一入口）。"""
+    from ..config import PlatformSettings, SdkAdapterSettings
+    from ..products.credentials import resolve_agent_scene_code
+    from ..sdk.manage_client import ManageClient
+    from ..storage import new_repository
+
+    settings = PlatformSettings.from_env()
+    scene_code = await resolve_agent_scene_code(agent_code)
+    service = AgentVersionService(
+        ManageClient(SdkAdapterSettings.from_env()),
+        new_repository(settings.storage_backend),
+    )
+    return await service.record_sdk_state(agent_code, scene_code=scene_code)
+
+
+__all__ = [
+    "AgentVersionService",
+    "AgentVersionServiceError",
+    "record_agent_version",
+]
