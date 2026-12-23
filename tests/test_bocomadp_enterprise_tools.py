@@ -101,3 +101,54 @@ class LocalToolBindingTests(unittest.TestCase):
         ]
         self.assertEqual(len(update), 1)
         self.assertEqual(update[0]["body"]["local_tools"], ["contact_search"])
+
+
+class LegacySettingsMigrationTests(unittest.TestCase):
+    def test_split_whitelist_names_maps_chinese_and_mcp(self) -> None:
+        from bocomadp.products.legacy_migration import split_whitelist_names
+
+        local, mcp = split_whitelist_names(
+            ["通讯录查询", "汇率查询", "读取工具结果", "browser-use", "browser-use"],
+            {"contact_search", "exchange_rate", "read_tool_result"},
+        )
+        self.assertEqual(local, ["contact_search", "exchange_rate", "read_tool_result"])
+        self.assertEqual(mcp, ["browser-use"])
+
+    def test_build_knowledge_policy_from_legacy_config_and_refs(self) -> None:
+        from bocomadp.products.legacy_migration import (
+            build_knowledge_policy,
+            merge_knowledge_policy,
+        )
+
+        policy = build_knowledge_policy(
+            {
+                "user_code": "9501173",
+                "search_type": "0",
+                "space_code_list": ["SP00000011"],
+                "team_space_code_list": ["SP00000012"],
+                "text_top_n": 5,
+                "vector_top_n": 5,
+            },
+            [{"space_code": "SP00000013"}, {"space_code": "SP00000011"}],
+        )
+        self.assertEqual(
+            policy,
+            {
+                "enabled": True,
+                "space_codes": ["SP00000011", "SP00000012", "SP00000013"],
+                "user_code": "9501173",
+                "search_type": "0",
+                "text_top_n": 5,
+                "vector_top_n": 5,
+            },
+        )
+        merged = merge_knowledge_policy(
+            {"enabled": True, "space_codes": ["SP00000001"], "search_type": "1"},
+            policy,
+        )
+        self.assertEqual(
+            merged["space_codes"],
+            ["SP00000001", "SP00000011", "SP00000012", "SP00000013"],
+        )
+        self.assertEqual(merged["search_type"], "0")
+        self.assertIsNone(build_knowledge_policy({"space_code_list": []}))

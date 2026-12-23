@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 
 class BocomAgentSessionContext:
     """读取 SDK 当前协程的会话参数。"""
@@ -31,16 +33,17 @@ class BocomAgentSessionContext:
 
 
 def register_session_auth_provider() -> None:
-    """把请求级 guwpToken 透传到 SDK 会话参数，供企业工具认证头读取。"""
+    """把请求级 guwpToken 与 custom_params 透传到 SDK 会话参数。"""
     from bocomagent.common.core.session_context import default_registry
 
     if getattr(default_registry, "_adp_auth_provider", False):
         return
 
-    class _GuwpTokenProvider:
+    class _SessionToolParamProvider:
         def resolve(
             self, *, request=None, current_user=None, session_id=None, **kwargs
         ):
+            params: dict[str, str] = {}
             token = ""
             if request is not None:
                 state = getattr(request, "state", None)
@@ -53,7 +56,44 @@ def register_session_auth_provider() -> None:
                             or headers.get("guwptoken")
                             or ""
                         )
-            return {"guwp_token": token} if token else {}
+            if token:
+                params["guwp_token"] = token
 
-    default_registry.register(_GuwpTokenProvider())
+            import json
+
+            user_context = kwargs.get("user_context")
+            custom: dict[str, Any] = {}
+            if isinstance(user_context, dict):
+                raw_custom = user_context.get("custom_params")
+                if isinstance(raw_custom, str) and raw_custom.strip():
+                    try:
+                        parsed = json.loads(raw_custom)
+                    except (ValueError, TypeError):
+                        parsed = {}
+                    if isinstance(parsed, dict):
+                        custom.update(parsed)
+                elif isinstance(raw_custom, dict):
+                    custom.update(raw_custom)
+                for key in (
+                    "tools_param",
+                    "usableTools",
+                    "requestId",
+                    "vector_search_switch",
+                    "personal_search_switch",
+                    "personalKnowledgeSearch",
+                ):
+                    if key in user_context and key not in custom:
+                        custom[key] = user_context[key]
+            user_code = ""
+            if current_user is not None:
+                user_code = str(getattr(current_user, "user_id", "") or "")
+            if user_code:
+                custom.setdefault("userCode", user_code)
+            if session_id:
+                custom.setdefault("thread_id", str(session_id))
+            if custom:
+                params["custom_params"] = json.dumps(custom, ensure_ascii=False)
+            return params
+
+    default_registry.register(_SessionToolParamProvider())
     setattr(default_registry, "_adp_auth_provider", True)
