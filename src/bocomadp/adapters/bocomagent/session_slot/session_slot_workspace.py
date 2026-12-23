@@ -24,6 +24,7 @@ import logging
 import os
 import posixpath
 import shutil
+import uuid
 from dataclasses import dataclass
 from typing import Any
 
@@ -33,6 +34,7 @@ from .session_archive import (
     SessionArchiveStore,
     archive_key,
 )
+from .slot_ledger import build_slot_ledger
 from .slot_pool import SlotPool
 
 logger = logging.getLogger("bocomadp.adapters.session_slot_workspace")
@@ -80,6 +82,12 @@ class SessionSlotConfig:
     s3_access_key: str = ""
     s3_secret_key: str = ""
     s3_region: str = "us-east-1"
+    ledger_backend: str = "redis"
+    redis_host: str = "127.0.0.1"
+    redis_port: int = 6379
+    redis_password: str = ""
+    redis_db: int = 0
+    lock_ttl: float = 1800.0
 
     @classmethod
     def from_env(cls) -> "SessionSlotConfig":
@@ -87,6 +95,8 @@ class SessionSlotConfig:
         from ....config import PlatformSettings
 
         slots = PlatformSettings.from_env().max_containers
+        redis_port_raw = os.getenv("REDIS_PORT", "6379") or "6379"
+        redis_db_raw = os.getenv("REDIS_DB", "0") or "0"
         return cls(
             enabled=_env_bool("ENABLED", False),
             slots=slots,
@@ -105,6 +115,14 @@ class SessionSlotConfig:
             s3_access_key=_env("S3_ACCESS_KEY"),
             s3_secret_key=_env("S3_SECRET_KEY"),
             s3_region=_env("S3_REGION", "us-east-1") or "us-east-1",
+            ledger_backend=(_env("LEDGER", "redis") or "redis").lower(),
+            redis_host=(
+                os.getenv("REDIS_HOST", "127.0.0.1") or "127.0.0.1"
+            ).strip(),
+            redis_port=int(redis_port_raw),
+            redis_password=os.getenv("REDIS_PASSWORD", "") or "",
+            redis_db=int(redis_db_raw),
+            lock_ttl=_env_float("LOCK_TTL", 1800.0),
         )
 
     def validate(self) -> None:
@@ -114,6 +132,12 @@ class SessionSlotConfig:
             raise ValueError("ADP_SESSION_SLOT_ARCHIVE_BACKEND 仅支持 local/s3")
         if self.archive_backend == "s3" and not self.s3_bucket:
             raise ValueError("S3 归档需要 ADP_SESSION_SLOT_S3_BUCKET")
+        if self.ledger_backend not in ("redis", "memory"):
+            raise ValueError(
+                "ADP_SESSION_SLOT_LEDGER 仅支持 redis 或 memory"
+            )
+        if self.lock_ttl <= 0:
+            raise ValueError("ADP_SESSION_SLOT_LOCK_TTL 必须为正数")
 
 
 def build_archive_store(config: SessionSlotConfig) -> SessionArchiveStore:
@@ -143,15 +167,29 @@ class SessionSlotWorkspace:
         self._config = config
         self._manager = manager
         self._archive = archive or build_archive_store(config)
-        self._pool = pool or SlotPool(
-            slots=config.slots,
-            archive=self._archive,
-            workdir_root=config.workdir_root,
-            sticky_idle_ttl=config.idle_ttl,
-            tenant=config.tenant,
-            on_clear_session=self._clear_session_files,
-            on_stage_out=self._stage_out_via_backend,
-        )
+        if pool is not None:
+            self._pool = pool
+        else:
+            ledger = build_slot_ledger(
+                backend=config.ledger_backend,
+                slots=config.slots,
+                tenant=config.tenant,
+                redis_host=config.redis_host,
+                redis_port=config.redis_port,
+                redis_password=config.redis_password,
+                redis_db=config.redis_db,
+            )
+            self._pool = SlotPool(
+                slots=config.slots,
+                archive=self._archive,
+                workdir_root=config.workdir_root,
+                sticky_idle_ttl=config.idle_ttl,
+                tenant=config.tenant,
+                on_clear_session=self._clear_session_files,
+                on_stage_out=self._stage_out_via_backend,
+                ledger=ledger,
+                lock_ttl=config.lock_ttl,
+            )
         # 会话 → workspace 引用，供归还时经沙箱后端清空会话子树。
         self._session_workspaces: dict[str, Any] = {}
         # 会话 → 激活参数，workspace 已关闭时经 manager 重新激活同一槽位。
@@ -174,12 +212,15 @@ class SessionSlotWorkspace:
                 pass  # 已关闭，走下面的重新激活
         meta = self._session_meta.get(session)
         if meta is None:
+            meta = await self._pool.session_meta(session)
+        if meta is None:
             return None
+        workspace_id = meta.get("workspace_id") or None
         return await self._manager.get_workspace(
             meta["user"],
             meta["agent"],
             session,
-            meta["workspace_id"],
+            workspace_id,
             physical_owner=self._physical_owner(slot_index),
             workspace_root=str(self._pool.slot_root(slot_index)),
         )
@@ -271,7 +312,7 @@ class SessionSlotWorkspace:
     async def _stage_in_local(self, session: str, key: str) -> None:
         """宿主侧恢复（原型/无沙箱后端场景）：建空目录并从归档还原文件。"""
         # 复用宿主目录布局：结构 slot-{i}/sessions/{sid}，由会话当前槽位定位。
-        slot = self._pool.session_slot(session)
+        slot = await self._pool.session_slot(session)
         if slot is None:
             return
         target = self._pool.slot_root(slot.index) / "sessions" / session
@@ -308,27 +349,39 @@ class SessionSlotWorkspace:
         与网关，合成会话目录无任何消费者，成功后立即删除，避免在每个槽位
         残留 ``sessions/slot_prewarm__-{i}`` 空壳。
         """
+        token = uuid.uuid4().hex
+        if not await self._pool.claim_prewarm(
+            token, self._config.lock_ttl
+        ):
+            logger.info(
+                "session slot prewarm skipped: another replica holds "
+                "the prewarm lease"
+            )
+            return {"slots": self._config.slots, "containers": 0}
         created = 0
-        for index in range(self._config.slots):
-            session = f"{_PREWARM_IDENTITY}:{index}"
-            try:
-                ws = await self._manager.get_workspace(
-                    user_id=_PREWARM_IDENTITY,
-                    agent_id=_PREWARM_IDENTITY,
-                    session_id=session,
-                    workspace_id=session,
-                    physical_owner=self._physical_owner(index),
-                    workspace_root=str(self._pool.slot_root(index)),
-                )
-                # 合成目录只用于触发容器/网关初始化，清掉它保留 shared/。
-                if hasattr(ws, "get_backend"):
-                    await ws.get_backend().delete_path(ws.workdir)
-                created += 1
-            except Exception:  # noqa: BLE001 - 单槽位失败不阻断启动
-                logger.warning(
-                    "session slot prewarm failed: slot=%d", index,
-                    exc_info=True,
-                )
+        try:
+            for index in range(self._config.slots):
+                session = f"{_PREWARM_IDENTITY}:{index}"
+                try:
+                    ws = await self._manager.get_workspace(
+                        user_id=_PREWARM_IDENTITY,
+                        agent_id=_PREWARM_IDENTITY,
+                        session_id=session,
+                        workspace_id=session,
+                        physical_owner=self._physical_owner(index),
+                        workspace_root=str(self._pool.slot_root(index)),
+                    )
+                    # 合成目录只用于触发容器/网关初始化，清掉它保留 shared/。
+                    if hasattr(ws, "get_backend"):
+                        await ws.get_backend().delete_path(ws.workdir)
+                    created += 1
+                except Exception:  # noqa: BLE001 - 单槽位失败不阻断启动
+                    logger.warning(
+                        "session slot prewarm failed: slot=%d", index,
+                        exc_info=True,
+                    )
+        finally:
+            await self._pool.finish_prewarm(token)
         logger.info(
             "session slot prewarm done: slots=%d created=%d",
             self._config.slots, created,
@@ -354,7 +407,7 @@ class SessionSlotWorkspace:
         运行期尚未归档的新产物。
         """
         quota_owner = (owner or agent).strip() or agent
-        already_bound = self._pool.session_slot(session_id) is not None
+        already_bound = await self._pool.session_slot(session_id) is not None
         slot = await self._pool.acquire(
             owner=quota_owner,
             agent=agent,
@@ -362,6 +415,7 @@ class SessionSlotWorkspace:
             session=session_id,
             quota=quota,
             stage_in=False,
+            workspace_id=workspace_id or "",
         )
         index = slot.index
         ws = await self._manager.get_workspace(
@@ -376,7 +430,7 @@ class SessionSlotWorkspace:
         self._session_meta[session_id] = {
             "user": user_id or "anonymous",
             "agent": agent,
-            "workspace_id": workspace_id,
+            "workspace_id": workspace_id or "",
         }
         if not already_bound:
             await self._stage_in_via_backend(
@@ -389,13 +443,18 @@ class SessionSlotWorkspace:
         """会话关闭：stage-out 并清空槽位会话子树，槽位转 IDLE 供复用。"""
         await self._pool.release(session=session_id)
 
+    async def touch_session(self, session_id: str) -> None:
+        """run 心跳刷新会话所在槽位活跃时间。"""
+        if session_id:
+            await self._pool.touch_session(session_id)
+
     async def sweep(self) -> int:
         """回收超时槽位；返回回收数量。"""
         return await self._pool.sweep()
 
-    def snapshot(self) -> list[dict[str, Any]]:
+    async def snapshot(self) -> list[dict[str, Any]]:
         """槽位状态快照（验证与排障用）。"""
-        return self._pool.snapshot()
+        return await self._pool.snapshot()
 
     def _ensure_sweeper(self) -> None:
         if self._sweep_task is not None and not self._sweep_task.done():
@@ -416,12 +475,12 @@ class SessionSlotWorkspace:
             raise
 
     async def close(self) -> None:
-        if self._sweep_task is None:
-            return
-        self._sweep_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError, Exception):
-            await self._sweep_task
-        self._sweep_task = None
+        if self._sweep_task is not None:
+            self._sweep_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self._sweep_task
+            self._sweep_task = None
+        await self._pool.close()
 
 
 _runtime: SessionSlotWorkspace | None = None
@@ -462,12 +521,29 @@ def get_session_slot_workspace(manager: Any) -> SessionSlotWorkspace | None:
     _runtime = SessionSlotWorkspace(config=config, manager=manager)
     _runtime_marker = marker
     logger.info(
-        "session slot workspace enabled: slots=%d ttl=%.0fs archive=%s",
+        "session slot workspace enabled: slots=%d ttl=%.0fs archive=%s "
+        "ledger=%s",
         config.slots,
         config.idle_ttl,
         config.archive_backend,
+        config.ledger_backend,
     )
     return _runtime
+
+
+async def touch_session_slot(session_id: str) -> None:
+    """run 心跳刷新槽位账本活跃时间；未启用槽位模式时 no-op。"""
+    runtime = _runtime
+    if runtime is None or not session_id:
+        return
+    try:
+        await runtime.touch_session(session_id)
+    except Exception:  # noqa: BLE001 - 心跳失败不阻断 run
+        logger.warning(
+            "session slot heartbeat failed (session=%r)",
+            session_id,
+            exc_info=True,
+        )
 
 
 def release_session_slot(session_id: str) -> None:
@@ -497,5 +573,6 @@ __all__ = [
     "prewarm_session_slots",
     "get_session_slot_workspace",
     "release_session_slot",
+    "touch_session_slot",
     "close_session_slot_workspace",
 ]

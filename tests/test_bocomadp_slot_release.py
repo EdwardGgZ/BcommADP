@@ -70,6 +70,23 @@ class SlotReleaseMiddlewareTests(unittest.TestCase):
         asyncio.run(run())
         self.assertEqual(ws.active, False)
 
+    def test_refresh_active_touches_slot_ledger(self) -> None:
+        ws = _FakeWorkspace()
+        touched: list[str] = []
+
+        async def fake_touch(session_id: str) -> None:
+            touched.append(session_id)
+
+        mw = SlotReleaseMiddleware(session_id="s1")
+        with patch(
+            "bocomadp.adapters.bocomagent.session_slot."
+            "session_slot_workspace.touch_session_slot",
+            new=fake_touch,
+        ):
+            asyncio.run(mw._refresh_active(ws))
+        self.assertEqual(touched, ["s1"])
+        self.assertEqual(ws.refreshed, 1)
+
     def test_no_workspace_degrades_to_noop(self) -> None:
         async def run() -> list[str]:
             mw = SlotReleaseMiddleware(session_id="s1")

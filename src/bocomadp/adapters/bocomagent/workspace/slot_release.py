@@ -80,6 +80,20 @@ class SlotReleaseMiddleware(MiddlewareBase):
             )
 
     async def _refresh_active(self, ws: Any) -> None:
+        # 槽位账本活跃时间：多副本下由账本 sweeper 判定超时，run 心跳需同时
+        # 刷新账本，否则长 run 会被其他副本误回收。
+        try:
+            from ..session_slot.session_slot_workspace import (
+                touch_session_slot,
+            )
+
+            await touch_session_slot(self._session_id)
+        except Exception:  # noqa: BLE001 - 槽位保活失败不阻断 run
+            logger.warning(
+                "SlotReleaseMiddleware: touch slot ledger failed (session=%r)",
+                self._session_id,
+                exc_info=True,
+            )
         if ws is None:
             return
         refresh = getattr(ws, "refresh_active", None)

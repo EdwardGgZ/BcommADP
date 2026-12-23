@@ -49,6 +49,7 @@ class SessionSlotWorkspaceTests(unittest.IsolatedAsyncioTestCase):
             "ADP_SESSION_SLOT_IDLE_TTL": "100",
             "ADP_SESSION_SLOT_SWEEP_INTERVAL": "1000",
             "ADP_SESSION_SLOT_TENANT": "default",
+            "ADP_SESSION_SLOT_LEDGER": "memory",
             "ADP_SESSION_SLOT_WORKDIR_ROOT": str(self.root / "work"),
             "ADP_SESSION_SLOT_ARCHIVE_ROOT": str(self.root / "archive"),
         }
@@ -86,7 +87,9 @@ class SessionSlotWorkspaceTests(unittest.IsolatedAsyncioTestCase):
         for index, root in enumerate(roots):
             self.assertEqual(root, str(self.root / "work" / f"slot-{index}"))
         # 预热只建容器，不占用槽位状态
-        self.assertTrue(all(slot["state"] == "idle" for slot in runtime.snapshot()))
+        self.assertTrue(
+            all(slot["state"] == "idle" for slot in await runtime.snapshot())
+        )
 
     async def test_prewarm_removes_synthetic_session_dir(self) -> None:
         deleted: list[str] = []
@@ -219,8 +222,8 @@ class SessionSlotWorkspaceTests(unittest.IsolatedAsyncioTestCase):
         # s1 子树清空，s2 保留，槽位仍被 alice 占用
         self.assertFalse((Path(a.workdir) / "only-s1.txt").exists())
         self.assertTrue((Path(a2.workdir) / "only-s2.txt").exists())
-        self.assertEqual(runtime.snapshot()[0]["state"], "busy")
-        self.assertEqual(runtime.snapshot()[0]["sessions"], ["s2"])
+        self.assertEqual((await runtime.snapshot())[0]["state"], "busy")
+        self.assertEqual((await runtime.snapshot())[0]["sessions"], ["s2"])
 
     async def test_release_then_other_user_reuses_same_slot(self) -> None:
         with patch.dict(os.environ, {**self.env, "ADP_MAX_CONTAINERS": "1"}):
@@ -232,7 +235,7 @@ class SessionSlotWorkspaceTests(unittest.IsolatedAsyncioTestCase):
             (Path(ws.workdir) / "secret.txt").write_bytes(b"private")
 
             await runtime.release_session("s1")
-            self.assertEqual(runtime.snapshot()[0]["state"], "idle")
+            self.assertEqual((await runtime.snapshot())[0]["state"], "idle")
 
             ws2 = await runtime.get_workspace(
                 user_id="bob", agent="agent-1", session_id="s2"
@@ -311,6 +314,7 @@ class SandboxBackendTransferTests(unittest.IsolatedAsyncioTestCase):
             "ADP_SESSION_SLOT_IDLE_TTL": "100",
             "ADP_SESSION_SLOT_SWEEP_INTERVAL": "1000",
             "ADP_SESSION_SLOT_TENANT": "default",
+            "ADP_SESSION_SLOT_LEDGER": "memory",
             "ADP_SESSION_SLOT_WORKDIR_ROOT": str(self.root / "work"),
             "ADP_SESSION_SLOT_ARCHIVE_ROOT": str(self.root / "archive"),
         }
