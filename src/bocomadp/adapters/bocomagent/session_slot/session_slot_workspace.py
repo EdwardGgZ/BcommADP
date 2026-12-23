@@ -32,6 +32,7 @@ from .session_archive import (
     LocalDirArchiveStore,
     S3ArchiveStore,
     SessionArchiveStore,
+    SessionArchiveWriter,
     archive_key,
 )
 from .slot_ledger import build_slot_ledger
@@ -196,25 +197,54 @@ class SessionSlotWorkspace:
         self._session_meta: dict[str, dict[str, Any]] = {}
         self._sweep_task: asyncio.Task | None = None
 
+    async def _evict_manager_workspace(self, workspace_id: str) -> None:
+        """驱逐 manager 进程内缓存，避免槽位复用后命中原副本旧 workspace。"""
+        if not workspace_id:
+            return
+        evict = getattr(self._manager, "evict_workspace", None)
+        if evict is None:
+            return
+        try:
+            await evict(workspace_id)
+        except Exception:  # noqa: BLE001 - 缓存驱逐失败不阻断主流程
+            logger.warning(
+                "evict manager workspace failed (workspace_id=%r)",
+                workspace_id,
+                exc_info=True,
+            )
+
     async def _resolve_workspace(self, slot_index: int, session: str) -> Any | None:
         """取该会话的可用 workspace：缓存优先，失效则经 manager 重新激活。
 
         SDK 会话删除可能已关闭 workspace（is_alive=False、backend=None）；
         此时按 workspace_id 让 manager 重新激活同一槽位容器，拿到可用 backend。
-        无 workspace 引用时返回 None，调用方退回宿主路径（原型场景）。
+        账本元数据为跨副本权威源；本地缓存世代不一致时先驱逐再重挂。
         """
+        local_meta = self._session_meta.get(session)
+        ledger_meta = await self._pool.session_meta(session)
+        meta = ledger_meta or local_meta
+        if meta is None:
+            return None
         ws = self._session_workspaces.get(session)
+        if local_meta is not None and ledger_meta is not None:
+            if (
+                int(local_meta.get("generation", -1))
+                != int(ledger_meta.get("generation", -1))
+                or int(local_meta.get("slot", -2))
+                != int(ledger_meta.get("slot", -3))
+            ):
+                self._session_workspaces.pop(session, None)
+                self._session_meta.pop(session, None)
+                await self._evict_manager_workspace(
+                    str(local_meta.get("workspace_id") or "")
+                )
+                ws = None
         if ws is not None and hasattr(ws, "get_backend"):
             try:
                 ws.get_backend()
                 return ws
             except Exception:
                 pass  # 已关闭，走下面的重新激活
-        meta = self._session_meta.get(session)
-        if meta is None:
-            meta = await self._pool.session_meta(session)
-        if meta is None:
-            return None
         workspace_id = meta.get("workspace_id") or None
         return await self._manager.get_workspace(
             meta["user"],
@@ -223,7 +253,17 @@ class SessionSlotWorkspace:
             workspace_id,
             physical_owner=self._physical_owner(slot_index),
             workspace_root=str(self._pool.slot_root(slot_index)),
+            physical_generation=int(meta.get("generation", 0) or 0),
         )
+
+    async def _forget_local_session(
+        self, session_id: str, workspace_id: str = ""
+    ) -> None:
+        """清理本副本会话缓存并关闭 manager 缓存中的旧 workspace。"""
+        self._session_workspaces.pop(session_id, None)
+        meta = self._session_meta.pop(session_id, None)
+        target = workspace_id or str((meta or {}).get("workspace_id") or "")
+        await self._evict_manager_workspace(target)
 
     async def _clear_session_files(self, slot_index: int, session: str) -> None:
         """经沙箱后端删除会话子树；无 workspace/后端不可用时退回宿主删除。
@@ -233,13 +273,37 @@ class SessionSlotWorkspace:
         SDK 会话删除时关闭，此时按 workspace_id 让 manager 重新激活同一
         槽位容器再删。任一步失败抛异常，由 SlotPool 转 DEGRADED 不复用。
         """
+        meta = self._session_meta.get(session)
+        if meta is None:
+            meta = await self._pool.session_meta(session)
+        workspace_id = str((meta or {}).get("workspace_id") or "")
         ws = await self._resolve_workspace(slot_index, session)
         if ws is None or not hasattr(ws, "get_backend"):
             self._clear_session_files_local(slot_index, session)
         else:
             await ws.get_backend().delete_path(ws.workdir)
-        self._session_workspaces.pop(session, None)
-        self._session_meta.pop(session, None)
+        await self._forget_local_session(session, workspace_id)
+
+    async def _rollback_session_safely(
+        self,
+        session_id: str,
+        *,
+        clear_files: bool = True,
+        workspace_id: str = "",
+    ) -> None:
+        """acquire 后初始化失败的回滚；回滚异常只记录不覆盖原始异常。"""
+        try:
+            await self._pool.rollback_session(
+                session_id, clear_files=clear_files
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "rollback slot session failed (session=%r)",
+                session_id,
+                exc_info=True,
+            )
+        finally:
+            await self._forget_local_session(session_id, workspace_id)
 
     def _clear_session_files_local(self, slot_index: int, session: str) -> None:
         """宿主侧删除（原型/无沙箱后端场景）。"""
@@ -259,27 +323,48 @@ class SessionSlotWorkspace:
         """
         ws = await self._resolve_workspace(slot_index, session)
         key = self._archive_key(agent, user, session)
-        if ws is None or not hasattr(ws, "get_backend"):
-            await self._stage_out_local(slot_index, session, key)
-            return
-        backend = ws.get_backend()
-        workdir = str(ws.workdir)
-        for full_path in await backend.list_dir(workdir, recursive=True):
-            rel = posixpath.relpath(str(full_path), workdir)
-            data = await backend.read_file(str(full_path))
-            await self._archive.put(key, rel, data)
+        writer: SessionArchiveWriter = await self._archive.begin_write(key)
+        try:
+            if ws is None or not hasattr(ws, "get_backend"):
+                await self._stage_out_local_files(
+                    slot_index, session, writer
+                )
+            else:
+                backend = ws.get_backend()
+                workdir = str(ws.workdir)
+                for full_path in await backend.list_dir(
+                    workdir, recursive=True
+                ):
+                    rel = posixpath.relpath(str(full_path), workdir)
+                    data = await backend.read_file(str(full_path))
+                    await writer.put(rel, data)
+            await writer.commit()
+        except BaseException:
+            try:
+                await writer.abort()
+            except Exception:  # noqa: BLE001 - 清理失败不覆盖原始异常
+                logger.warning(
+                    "会话 %r 归档事务回滚失败 (slot=%d)",
+                    session,
+                    slot_index,
+                    exc_info=True,
+                )
+            raise
 
-    async def _stage_out_local(
-        self, slot_index: int, session: str, key: str
+    async def _stage_out_local_files(
+        self,
+        slot_index: int,
+        session: str,
+        writer: SessionArchiveWriter,
     ) -> None:
-        """宿主侧归档（原型/无沙箱后端场景）。"""
+        """宿主侧归档（原型/无沙箱后端场景）：把文件流写入未提交版本。"""
         source = self._pool.slot_root(slot_index) / "sessions" / session
         if not source.is_dir():
             return
         for path in source.rglob("*"):
             if path.is_file():
                 rel = path.relative_to(source).as_posix()
-                await self._archive.put(key, rel, path.read_bytes())
+                await writer.put(rel, path.read_bytes())
 
     async def _stage_in_via_backend(
         self,
@@ -349,18 +434,55 @@ class SessionSlotWorkspace:
         与网关，合成会话目录无任何消费者，成功后立即删除，避免在每个槽位
         残留 ``sessions/slot_prewarm__-{i}`` 空壳。
         """
+        if not await self._pool.health_check():
+            raise RuntimeError("槽位账本探活失败，无法启动槽位预热")
         token = uuid.uuid4().hex
-        if not await self._pool.claim_prewarm(
-            token, self._config.lock_ttl
-        ):
+        lease_ttl = self._config.lock_ttl
+        if not await self._pool.claim_prewarm(token, lease_ttl):
             logger.info(
                 "session slot prewarm skipped: another replica holds "
                 "the prewarm lease"
             )
             return {"slots": self._config.slots, "containers": 0}
+        lease_lost = asyncio.Event()
+
+        async def _renew_lease_loop() -> None:
+            interval = max(lease_ttl / 3.0, 0.05)
+            while not lease_lost.is_set():
+                try:
+                    await asyncio.wait_for(
+                        lease_lost.wait(), timeout=interval
+                    )
+                    return
+                except asyncio.TimeoutError:
+                    pass
+                try:
+                    ok = await self._pool.renew_prewarm(token, lease_ttl)
+                except Exception:  # noqa: BLE001 - 续租失败视为租约失效
+                    logger.warning(
+                        "session slot prewarm lease renew failed",
+                        exc_info=True,
+                    )
+                    lease_lost.set()
+                    return
+                if not ok:
+                    logger.warning(
+                        "session slot prewarm lease lost; stop remaining "
+                        "slots to let other replica recover"
+                    )
+                    lease_lost.set()
+                    return
+
+        renew_task = asyncio.create_task(_renew_lease_loop())
         created = 0
         try:
             for index in range(self._config.slots):
+                if lease_lost.is_set():
+                    logger.warning(
+                        "session slot prewarm aborted at slot=%d: lease lost",
+                        index,
+                    )
+                    break
                 session = f"{_PREWARM_IDENTITY}:{index}"
                 try:
                     ws = await self._manager.get_workspace(
@@ -381,7 +503,23 @@ class SessionSlotWorkspace:
                         exc_info=True,
                     )
         finally:
-            await self._pool.finish_prewarm(token)
+            lease_lost.set()
+            renew_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await renew_task
+            try:
+                released = await self._pool.finish_prewarm(token)
+            except Exception:  # noqa: BLE001 - 租约按 TTL 自动过期，不覆盖主异常
+                logger.warning(
+                    "session slot prewarm lease finish failed",
+                    exc_info=True,
+                )
+            else:
+                if not released:
+                    logger.warning(
+                        "session slot prewarm lease finish skipped: token no "
+                        "longer owner (another replica recovered)"
+                    )
         logger.info(
             "session slot prewarm done: slots=%d created=%d",
             self._config.slots, created,
@@ -418,30 +556,73 @@ class SessionSlotWorkspace:
             workspace_id=workspace_id or "",
         )
         index = slot.index
-        ws = await self._manager.get_workspace(
-            user_id or "anonymous",
-            agent,
-            session_id,
-            workspace_id,
-            physical_owner=self._physical_owner(index),
-            workspace_root=str(self._pool.slot_root(index)),
-        )
+        generation = int(slot.generation)
+        local_meta = self._session_meta.get(session_id)
+        if local_meta is not None and (
+            int(local_meta.get("generation", -1)) != generation
+            or int(local_meta.get("slot", -2)) != index
+        ):
+            self._session_workspaces.pop(session_id, None)
+            self._session_meta.pop(session_id, None)
+            await self._evict_manager_workspace(
+                str(local_meta.get("workspace_id") or "")
+            )
+        try:
+            ws = await self._manager.get_workspace(
+                user_id or "anonymous",
+                agent,
+                session_id,
+                workspace_id,
+                physical_owner=self._physical_owner(index),
+                workspace_root=str(self._pool.slot_root(index)),
+                physical_generation=generation,
+            )
+        except Exception:
+            if not already_bound:
+                # 新绑定尚未写入任何会话文件，回滚只需释放账本占用，
+                # 避免清理钩子再次触发同样的 workspace 获取失败。
+                await self._rollback_session_safely(
+                    session_id, clear_files=False
+                )
+            raise
         self._session_workspaces[session_id] = ws
+        resolved_workspace_id = str(
+            workspace_id or getattr(ws, "workspace_id", "") or ""
+        )
         self._session_meta[session_id] = {
+            "slot": index,
+            "generation": generation,
             "user": user_id or "anonymous",
             "agent": agent,
-            "workspace_id": workspace_id or "",
+            "workspace_id": resolved_workspace_id,
         }
         if not already_bound:
-            await self._stage_in_via_backend(
-                ws, session_id, agent, user_id or "anonymous"
-            )
+            try:
+                await self._stage_in_via_backend(
+                    ws, session_id, agent, user_id or "anonymous"
+                )
+            except Exception:
+                await self._rollback_session_safely(
+                    session_id, workspace_id=resolved_workspace_id
+                )
+                raise
         self._ensure_sweeper()
         return ws
 
     async def release_session(self, session_id: str) -> None:
         """会话关闭：stage-out 并清空槽位会话子树，槽位转 IDLE 供复用。"""
+        local_meta = self._session_meta.get(session_id)
         await self._pool.release(session=session_id)
+        # 跨副本已先完成归还时账本 release 为 no-op，本副本仍需丢弃陈旧
+        # 本地 workspace/manager 缓存，避免长驻进程泄漏旧工作区引用。
+        if (
+            session_id in self._session_meta
+            or session_id in self._session_workspaces
+        ):
+            meta = local_meta or self._session_meta.get(session_id) or {}
+            await self._forget_local_session(
+                session_id, str(meta.get("workspace_id") or "")
+            )
 
     async def touch_session(self, session_id: str) -> None:
         """run 心跳刷新会话所在槽位活跃时间。"""
@@ -455,6 +636,14 @@ class SessionSlotWorkspace:
     async def snapshot(self) -> list[dict[str, Any]]:
         """槽位状态快照（验证与排障用）。"""
         return await self._pool.snapshot()
+
+    async def health_check(self) -> bool:
+        """账本存储探活（启动预热与运维排障用）。"""
+        return await self._pool.health_check()
+
+    async def metrics(self) -> dict[str, int]:
+        """槽位池观测指标快照（操作计数 + 槽位状态计数）。"""
+        return await self._pool.metrics()
 
     def _ensure_sweeper(self) -> None:
         if self._sweep_task is not None and not self._sweep_task.done():
@@ -485,6 +674,7 @@ class SessionSlotWorkspace:
 
 _runtime: SessionSlotWorkspace | None = None
 _runtime_marker: Any = None
+_release_tasks: set[asyncio.Task[Any]] = set()
 
 
 def slot_mode_enabled() -> bool:
@@ -546,21 +736,36 @@ async def touch_session_slot(session_id: str) -> None:
         )
 
 
+def _consume_release_task(task: asyncio.Task[Any]) -> None:
+    _release_tasks.discard(task)
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.warning("session slot release task failed", exc_info=exc)
+
+
 def release_session_slot(session_id: str) -> None:
     """会话删除钩子调用；未开启槽位模式或未初始化则 no-op。"""
     if _runtime is None or not session_id:
         return
     try:
-        asyncio.get_running_loop().create_task(
-            _runtime.release_session(session_id)
-        )
+        loop = asyncio.get_running_loop()
     except RuntimeError:  # 无事件循环（如同步单测）时忽略
         logger.debug("session slot release skipped: no running loop")
+        return
+    task = loop.create_task(_runtime.release_session(session_id))
+    _release_tasks.add(task)
+    task.add_done_callback(_consume_release_task)
 
 
 async def close_session_slot_workspace() -> None:
     global _runtime, _runtime_marker
     runtime, _runtime, _runtime_marker = _runtime, None, None
+    if _release_tasks:
+        await asyncio.gather(
+            *list(_release_tasks), return_exceptions=True
+        )
     if runtime is not None:
         await runtime.close()
 

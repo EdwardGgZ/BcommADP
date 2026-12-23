@@ -195,6 +195,41 @@ class LocalDockerManagerTests(unittest.TestCase):
         )
         self.assertFalse(container._config["Labels"][ld.VOLUME_LABEL])
 
+    def test_cache_rejects_stale_generation_and_evicts_workspace(
+        self,
+    ) -> None:
+        manager, docker = _manager(pool_size=2)
+
+        async def run():
+            a = await manager.get_workspace(
+                "alice", "agent-1", "s1", "w1",
+                physical_owner="session-slot:0",
+                workspace_root="/slots/slot-0",
+                physical_generation=1,
+            )
+            again = await manager.get_workspace(
+                "alice", "agent-1", "s1", "w1",
+                physical_owner="session-slot:0",
+                workspace_root="/slots/slot-0",
+                physical_generation=1,
+            )
+            b = await manager.get_workspace(
+                "alice", "agent-1", "s1", "w1",
+                physical_owner="session-slot:1",
+                workspace_root="/slots/slot-1",
+                physical_generation=2,
+            )
+            self.assertIs(a, again)
+            self.assertIsNot(a, b)
+            self.assertTrue(a.closed)
+            self.assertEqual(b._container_name, "as-ws-slot-1")
+            await manager.evict_workspace("w1")
+            return b
+
+        b = asyncio.run(run())
+        self.assertTrue(b.closed)
+        self.assertIsNone(manager.find_workspace_by_id("w1"))
+
     def test_slot_binding_requires_both_params(self) -> None:
         manager, docker = _manager(pool_size=2)
 

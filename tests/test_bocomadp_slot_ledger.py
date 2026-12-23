@@ -114,6 +114,7 @@ class RedisSlotLedgerTests(unittest.IsolatedAsyncioTestCase):
                 "agent": "agent-1",
                 "user": "alice",
                 "workspace_id": "ws-1",
+                "generation": 1,
             },
         )
 
@@ -319,22 +320,57 @@ class RedisSlotLedgerTests(unittest.IsolatedAsyncioTestCase):
         await pool_a.acquire(agent="agent-1", user="alice", session="s1")
         self.clock.advance(200.0)
         self.assertEqual(await pool_a.sweep(), 0)
-        self.assertEqual(
-            (await pool_b.snapshot())[0]["state"],
-            SlotState.DEGRADED.value,
-        )
+        degraded = (await pool_b.snapshot())[0]
+        self.assertEqual(degraded["state"], SlotState.DEGRADED.value)
+        self.assertEqual(degraded["sessions"], ["s1"])
+        self.assertIsNotNone(await pool_b.session_meta("s1"))
         await pool_b.rebuild(0)
-        self.assertEqual(
-            (await pool_a.snapshot())[0]["state"], SlotState.IDLE.value
-        )
+        rebuilt = (await pool_a.snapshot())[0]
+        self.assertEqual(rebuilt["state"], SlotState.IDLE.value)
+        self.assertEqual(rebuilt["sessions"], [])
+        self.assertIsNone(await pool_b.session_meta("s1"))
 
     async def test_prewarm_lease_shared_across_clients(self) -> None:
         a = self._ledger(slots=1)
         b = self._ledger(slots=1)
+        self.assertTrue(await a.health_check())
         self.assertTrue(await a.claim_prewarm("tok-a", 10.0))
         self.assertFalse(await b.claim_prewarm("tok-b", 10.0))
-        await a.finish_prewarm("tok-a")
+        self.assertTrue(await a.renew_prewarm("tok-a", 10.0))
+        self.assertFalse(await b.renew_prewarm("tok-wrong", 10.0))
+        self.assertFalse(await a.finish_prewarm("tok-b"))
+        self.assertTrue(await a.finish_prewarm("tok-a"))
         self.assertTrue(await b.claim_prewarm("tok-b", 10.0))
+        self.assertTrue(await b.finish_prewarm("tok-b"))
+
+    async def test_prewarm_lease_recovers_after_expiry_memory(self) -> None:
+        ledger = MemorySlotLedger(slots=1, clock=self.clock)
+        self.assertTrue(await ledger.health_check())
+        self.assertTrue(await ledger.claim_prewarm("tok-a", 5.0))
+        self.clock.advance(6.0)
+        self.assertFalse(await ledger.renew_prewarm("tok-a", 5.0))
+        self.assertTrue(await ledger.claim_prewarm("tok-b", 5.0))
+        self.assertFalse(await ledger.finish_prewarm("tok-a"))
+        self.assertTrue(await ledger.finish_prewarm("tok-b"))
+
+    async def test_redis_keys_share_cluster_hash_tag(self) -> None:
+        ledger = self._ledger(slots=1, tenant="t-tag")
+        keys = [
+            ledger._slots_key,
+            ledger._sessions_key,
+            ledger._prewarm_key,
+        ]
+        self.assertEqual(len({key.split(":")[0] for key in keys}), 1)
+        for key in keys:
+            self.assertTrue(key.startswith("{bocomadp:session-slot:t-tag}"))
+        self.assertEqual(
+            keys,
+            [
+                "{bocomadp:session-slot:t-tag}:slots",
+                "{bocomadp:session-slot:t-tag}:sessions",
+                "{bocomadp:session-slot:t-tag}:prewarm",
+            ],
+        )
 
     async def test_cross_replica_workspace_resolves_ledger_meta(self) -> None:
         seen: list[tuple] = []
@@ -353,6 +389,7 @@ class RedisSlotLedgerTests(unittest.IsolatedAsyncioTestCase):
                 *,
                 physical_owner=None,
                 workspace_root=None,
+                physical_generation=None,
             ):
                 seen.append(
                     (
@@ -423,6 +460,92 @@ class RedisSlotLedgerTests(unittest.IsolatedAsyncioTestCase):
         )
         await ws_a.close()
         await ws_b.close()
+
+    async def test_rollback_acquire_release_and_degraded_rebuild_cleanup(
+        self,
+    ) -> None:
+        ledger = self._ledger(slots=1)
+        first = await ledger.acquire(
+            owner="agent-1",
+            agent="agent-1",
+            user="alice",
+            session="s1",
+            workspace_id="ws-1",
+            quota=0,
+            sticky_ttl=100.0,
+        )
+        self.assertEqual(first.slot.generation, 1)
+        self.assertTrue(await ledger.rollback_acquire("s1"))
+        snap = (await ledger.snapshot())[0]
+        self.assertEqual(snap["state"], SlotState.IDLE.value)
+        self.assertEqual(snap["generation"], 2)
+        self.assertIsNone(await ledger.session_meta("s1"))
+
+        second = await ledger.acquire(
+            owner="agent-1",
+            agent="agent-1",
+            user="bob",
+            session="s2",
+            workspace_id="ws-2",
+            quota=0,
+            sticky_ttl=100.0,
+        )
+        self.assertEqual(second.slot.generation, 3)
+        self.assertTrue(await ledger.rollback_acquire("s2", mark_degraded=True))
+        snap = (await ledger.snapshot())[0]
+        self.assertEqual(snap["state"], SlotState.DEGRADED.value)
+        self.assertEqual(snap["sessions"], ["s2"])
+        self.assertIsNotNone(await ledger.session_meta("s2"))
+
+        claimed = await ledger.claim_rebuild(
+            0, token="rebuild", lock_ttl=10.0
+        )
+        self.assertIsNotNone(claimed)
+        self.assertTrue(
+            await ledger.finish_rebuild(0, token="rebuild", success=True)
+        )
+        snap = (await ledger.snapshot())[0]
+        self.assertEqual(snap["state"], SlotState.IDLE.value)
+        self.assertEqual(snap["sessions"], [])
+        self.assertEqual(snap["generation"], 4)
+        self.assertIsNone(await ledger.session_meta("s2"))
+
+    async def test_operation_lock_renew_extends_lease_and_checks_token(
+        self,
+    ) -> None:
+        ledger = self._ledger(slots=1)
+        await ledger.acquire(
+            owner="agent-1",
+            agent="agent-1",
+            user="alice",
+            session="s1",
+            workspace_id="ws-1",
+            quota=0,
+            sticky_ttl=100.0,
+        )
+        claimed = await ledger.claim_session_release(
+            "s1", token="tok", lock_ttl=10.0
+        )
+        self.assertIsNotNone(claimed)
+        self.clock.advance(8.0)
+        self.assertTrue(
+            await ledger.renew_operation_lock(0, token="tok", ttl=10.0)
+        )
+        self.assertFalse(
+            await ledger.renew_operation_lock(0, token="wrong", ttl=10.0)
+        )
+        # 原租约在 t=10 到期，但续租后 t=16 仍持有锁
+        self.clock.advance(8.0)
+        self.assertIsNone(
+            await ledger.claim_session_release(
+                "s1", token="tok-2", lock_ttl=10.0
+            )
+        )
+        self.assertTrue(
+            await ledger.finish_session_release(
+                "s1", 0, token="tok", success=True
+            )
+        )
 
 
 if __name__ == "__main__":

@@ -48,8 +48,6 @@
 - WHEN admin 回收 alice 的 reviewer 角色
 - THEN alice 恢复为无角色普通用户
 
-## MODIFIED Requirements
-
 ### Requirement: 运维接口按 reviewer 鉴权
 系统 MUST 将并发设置与限额接口（`/api/concurrency-settings`、`/api/concurrency-limits`）的鉴权归并为 reviewer（admin 隐含通过）；普通用户返回 403。
 

@@ -455,6 +455,75 @@ class SharedPvcSlotModeTests(unittest.TestCase):
             ),
         )
 
+    def test_cache_rejects_stale_generation_and_evicts_workspace(
+        self,
+    ) -> None:
+        try:
+            self._manager()
+        except ImportError:  # pragma: no cover - 无 SDK 环境跳过
+            self.skipTest("bocomagent SDK 不可用")
+
+        class _WS:
+            def __init__(self, workdir: str) -> None:
+                self.workdir = workdir
+                self.closed = False
+
+            async def close(self) -> None:
+                self.closed = True
+
+        manager = self._manager()
+        built: list[_WS] = []
+
+        async def fake_route(*args, **kw):
+            return "as-ws-slot-0"
+
+        async def fake_build(**kw):
+            ws = _WS(f"/workspace/sessions/{kw['session_id']}")
+            built.append(ws)
+            return ws
+
+        manager._route_pod = fake_route
+        manager._build_and_start = fake_build
+
+        async def run():
+            a = await manager.get_workspace(
+                "alice",
+                "agent-1",
+                "s1",
+                workspace_id="w1",
+                physical_owner="session-slot:0",
+                workspace_root="/tmp/slots/slot-0",
+                physical_generation=1,
+            )
+            again = await manager.get_workspace(
+                "alice",
+                "agent-1",
+                "s1",
+                workspace_id="w1",
+                physical_owner="session-slot:0",
+                workspace_root="/tmp/slots/slot-0",
+                physical_generation=1,
+            )
+            b = await manager.get_workspace(
+                "alice",
+                "agent-1",
+                "s1",
+                workspace_id="w1",
+                physical_owner="session-slot:1",
+                workspace_root="/tmp/slots/slot-1",
+                physical_generation=2,
+            )
+            self.assertIs(a, again)
+            self.assertIsNot(a, b)
+            self.assertTrue(a.closed)
+            self.assertEqual(len(built), 2)
+            await manager.evict_workspace("w1")
+            return b
+
+        b = asyncio.run(run())
+        self.assertTrue(b.closed)
+        self.assertIsNone(manager.find_workspace_by_id("w1"))
+
     def test_physical_owner_and_workspace_root_must_be_paired(self) -> None:
         try:
             self._manager()

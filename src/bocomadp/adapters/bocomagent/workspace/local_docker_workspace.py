@@ -282,6 +282,7 @@ class LocalDockerPoolManager:
         self._owns_docker_client = docker_client is None
         self._client_lock = asyncio.Lock()
         self._cache: dict[str, tuple[Any, float]] = {}
+        self._cache_signatures: dict[str, tuple[str, int]] = {}
         self._lock = asyncio.Lock()
         self._pool_last_used: dict[str, float] = {}
         self._sweep_task: asyncio.Task | None = None
@@ -485,7 +486,9 @@ class LocalDockerPoolManager:
         *,
         physical_owner: str | None = None,
         workspace_root: str | None = None,
+        physical_generation: int | None = None,
     ) -> Any:
+        """获取本地 Docker 工作区；槽位模式按 (owner, 世代) 校验缓存签名。"""
         # 配置键保持裸 owner（agent_code / orchestration:* / debug:{user}），
         # 供并发热层读取与清理标签使用；物理池/卷按 user::owner 拆开隔离。
         # 槽位复用模式由通用接入层传入 slot 维度的 physical_owner 与
@@ -502,15 +505,19 @@ class LocalDockerPoolManager:
             )
         owner_key = physical_owner or physical_owner_key(user_id, owner)
         pool_hash = self._pool_hash(owner_key)
+        cache_signature = (owner_key, int(physical_generation or 0))
 
         cached = await self._cache_get(workspace_id)
         if cached is not None:
-            if await self._workspace_alive(cached):
+            if (
+                self._cache_signatures.get(workspace_id) == cache_signature
+                and await self._workspace_alive(cached)
+            ):
                 self.touch_pool(pool_hash)
-                self._cache[workspace_id] = (cached, time.monotonic())
+                async with self._lock:
+                    self._cache[workspace_id] = (cached, time.monotonic())
                 return cached
             await self._evict_cached(workspace_id)
-            await self._safe_close(cached)
 
         pool_size = await self._get_pool_size(owner)
         on_demand = pool_size <= 0
@@ -577,6 +584,7 @@ class LocalDockerPoolManager:
         await ws.initialize()
         async with self._lock:
             self._cache[workspace_id] = (ws, time.monotonic())
+            self._cache_signatures[workspace_id] = cache_signature
         self.touch_pool(pool_hash)
         self._ensure_sweeper()
         return ws
@@ -589,9 +597,14 @@ class LocalDockerPoolManager:
     async def _evict_cached(self, workspace_id: str) -> None:
         async with self._lock:
             entry = self._cache.pop(workspace_id, None)
+            self._cache_signatures.pop(workspace_id, None)
         ws = entry[0] if entry else None
         if ws is not None:
             await self._safe_close(ws)
+
+    async def evict_workspace(self, workspace_id: str) -> None:
+        """驱逐并关闭指定工作区的进程内缓存（跨副本世代/槽位切换时使用）。"""
+        await self._evict_cached(workspace_id)
 
     @staticmethod
     async def _safe_close(ws: Any) -> None:
@@ -810,6 +823,7 @@ class LocalDockerPoolManager:
         async with self._lock:
             cached = [ws for ws, _ in self._cache.values()]
             self._cache.clear()
+            self._cache_signatures.clear()
         for ws in cached:
             await self._safe_close(ws)
         try:

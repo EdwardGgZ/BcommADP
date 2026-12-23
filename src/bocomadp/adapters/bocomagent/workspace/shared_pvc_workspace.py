@@ -971,6 +971,9 @@ class SharedPvcK8sWorkspaceManager(K8sWorkspaceManager):
             delete_pvc_on_close=delete_pvc_on_close,
         )
         self._shared_pvc_access_mode = shared_pvc_access_mode
+        # 缓存签名：workspace_id -> (physical_owner, physical_generation)，
+        # 槽位跨副本复用递增世代后拒绝命中旧副本残留的 workspace。
+        self._cache_signatures: dict[str, tuple[str, int]] = {}
 
         # ── 池化 ──
         self._pool_idle_ttl = pool_idle_ttl
@@ -1024,6 +1027,7 @@ class SharedPvcK8sWorkspaceManager(K8sWorkspaceManager):
         *,
         physical_owner: str | None = None,
         workspace_root: str | None = None,
+        physical_generation: int | None = None,
     ) -> SharedPvcK8sWorkspace:
         """返回 session-scoped workspace，挂载到 hash 路由的池 Pod。
 
@@ -1041,6 +1045,9 @@ class SharedPvcK8sWorkspaceManager(K8sWorkspaceManager):
                 工作区根路径。与 ``physical_owner`` 成对出现表示槽位模式；
                 K8s 工作区根由槽位 PVC 承担，不额外处理路径，仅作为槽位
                 语义标识，与本地 Docker 后端接口保持一致。
+            physical_generation (`int | None`, optional):
+                槽位复用世代；与 ``physical_owner`` 组成缓存签名，世代变化后
+                命中旧缓存会被驱逐并重新装配。
 
         Returns:
             `SharedPvcK8sWorkspace`: 已初始化的 workspace。
@@ -1119,17 +1126,28 @@ class SharedPvcK8sWorkspaceManager(K8sWorkspaceManager):
             ).hexdigest()
         )
 
+        # 缓存签名包含物理归属与槽位世代，避免跨副本复用旧 workspace。
+        cache_signature = (physical_owner, int(physical_generation or 0))
+
         # ── 缓存查找（session-scoped key） ──
         cached_ws: SharedPvcK8sWorkspace | None = None
+        stale_ws: SharedPvcK8sWorkspace | None = None
         await self._acquire_lock_with_warning("cache lookup")
         try:
             cached = self._cache.get(workspace_id)
             if cached is not None:
                 ws, _ = cached
-                self._cache[workspace_id] = (ws, time.monotonic())
-                cached_ws = ws
+                if self._cache_signatures.get(workspace_id) == cache_signature:
+                    self._cache[workspace_id] = (ws, time.monotonic())
+                    cached_ws = ws
+                else:
+                    self._cache.pop(workspace_id, None)
+                    self._cache_signatures.pop(workspace_id, None)
+                    stale_ws = ws
         finally:
             self._lock.release()
+        if stale_ws is not None:
+            await self._safe_close(stale_ws)
 
         if cached_ws is not None:
             # ── 挂载前自检：池 Pod 可能已被任意实例的 sweeper ──
@@ -1154,6 +1172,7 @@ class SharedPvcK8sWorkspaceManager(K8sWorkspaceManager):
                 cur = self._cache.get(workspace_id)
                 if cur is not None and cur[0] is cached_ws:
                     self._cache.pop(workspace_id, None)
+                    self._cache_signatures.pop(workspace_id, None)
             finally:
                 self._lock.release()
             await self._safe_close(cached_ws)
@@ -1204,13 +1223,18 @@ class SharedPvcK8sWorkspaceManager(K8sWorkspaceManager):
             )
 
         # ── 构建/初始化 workspace（锁内；整体超时防止锁被永久持有） ──
+        stale_build_ws: SharedPvcK8sWorkspace | None = None
         await self._acquire_lock_with_warning("build workspace")
         try:
             cached = self._cache.get(workspace_id)
             if cached is not None:
                 ws, _ = cached
-                self._cache[workspace_id] = (ws, time.monotonic())
-                return ws  # type: ignore[return-value]
+                if self._cache_signatures.get(workspace_id) == cache_signature:
+                    self._cache[workspace_id] = (ws, time.monotonic())
+                    return ws  # type: ignore[return-value]
+                self._cache.pop(workspace_id, None)
+                self._cache_signatures.pop(workspace_id, None)
+                stale_build_ws = ws
 
             logger.info(
                 "SharedPvcK8sWorkspaceManager: building workspace %r "
@@ -1231,8 +1255,11 @@ class SharedPvcK8sWorkspaceManager(K8sWorkspaceManager):
                 timeout=self.WORKSPACE_INIT_TIMEOUT_SECS,
             )
             self._cache[workspace_id] = (ws, time.monotonic())
+            self._cache_signatures[workspace_id] = cache_signature
         finally:
             self._lock.release()
+        if stale_build_ws is not None:
+            await self._safe_close(stale_build_ws)
         logger.info(
             "SharedPvcK8sWorkspaceManager: get_workspace done "
             "(session=%r, workdir=%s)",
@@ -2242,6 +2269,12 @@ class SharedPvcK8sWorkspaceManager(K8sWorkspaceManager):
                     self._cache[wid] = (ws, now)
         await self._sweep_pool()
         await super()._sweep_once()
+        async with self._lock:
+            stale_meta = [
+                wid for wid in self._cache_signatures if wid not in self._cache
+            ]
+            for wid in stale_meta:
+                self._cache_signatures.pop(wid, None)
 
     async def _sweep_pool(self) -> None:
         """周期扫描全部池 Pod：不可用删除 + 全池空闲回收。
@@ -2405,6 +2438,7 @@ class SharedPvcK8sWorkspaceManager(K8sWorkspaceManager):
             for wid, (ws, _ts) in list(self._cache.items()):
                 if getattr(ws, "_assigned_pod_name", "") == pod_name:
                     self._cache.pop(wid, None)
+                    self._cache_signatures.pop(wid, None)
                     evicted.append(ws)
         for ws in evicted:
             await self._safe_close(ws)
@@ -2490,6 +2524,30 @@ class SharedPvcK8sWorkspaceManager(K8sWorkspaceManager):
                 "SharedPvcK8sWorkspaceManager: list PVCs for "
                 "cleanup failed: %s",
                 e,
+            )
+
+    async def evict_workspace(self, workspace_id: str) -> None:
+        """驱逐并关闭指定工作区的进程内缓存（跨副本世代/槽位切换时使用）。"""
+        async with self._lock:
+            entry = self._cache.pop(workspace_id, None)
+            self._cache_signatures.pop(workspace_id, None)
+        if entry is not None:
+            await self._safe_close(entry[0])
+
+    async def close(self, workspace_id: str) -> None:
+        """关闭单个 workspace 并同步清理缓存签名元数据。"""
+        await self.evict_workspace(workspace_id)
+
+    async def close_all(self) -> None:
+        """关闭全部缓存 workspace 并清空缓存签名元数据。"""
+        async with self._lock:
+            entries = list(self._cache.values())
+            self._cache.clear()
+            self._cache_signatures.clear()
+        if entries:
+            await asyncio.gather(
+                *(self._safe_close(ws) for ws, _ in entries),
+                return_exceptions=True,
             )
 
     def find_workspace_by_id(

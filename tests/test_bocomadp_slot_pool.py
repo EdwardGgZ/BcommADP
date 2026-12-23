@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import tempfile
 import unittest
 from pathlib import Path
@@ -223,6 +224,336 @@ class SlotPoolTests(unittest.IsolatedAsyncioTestCase):
         count = await self.pool.sweep()
         self.assertEqual(count, 1)
         self.assertEqual(s.state, SlotState.IDLE)
+
+    async def test_stage_out_commits_complete_snapshot(self) -> None:
+        pool = SlotPool(
+            slots=1,
+            archive=self.archive,
+            workdir_root=self.root / "work-snapshot",
+            sticky_idle_ttl=100.0,
+            clock=self.clock,
+        )
+        key = self._key("agent-1", "alice", "s1")
+        await self.archive.put(key, "outputs/stale.txt", b"stale")
+        await self.archive.put(key, "outputs/a.txt", b"old-a")
+        await pool.acquire(
+            agent="agent-1", user="alice", session="s1"
+        )
+        workdir = (
+            self.root
+            / "work-snapshot"
+            / "slot-0"
+            / "sessions"
+            / "s1"
+        )
+        (workdir / "outputs" / "stale.txt").unlink()
+        (workdir / "outputs" / "a.txt").write_bytes(b"new-a")
+        (workdir / "outputs" / "b.txt").write_bytes(b"new-b")
+
+        await pool.release(session="s1")
+        self.assertEqual(
+            await self.archive.list(key),
+            ["outputs/a.txt", "outputs/b.txt"],
+        )
+        self.assertIsNone(
+            await self.archive.get(key, "outputs/stale.txt")
+        )
+        self.assertEqual(
+            await self.archive.get(key, "outputs/a.txt"), b"new-a"
+        )
+
+    async def test_stage_out_failure_keeps_previous_committed_archive(
+        self,
+    ) -> None:
+        class _FailingWriter:
+            def __init__(self, inner, fail_rel: str) -> None:
+                self._inner = inner
+                self._fail_rel = fail_rel
+
+            async def put(self, rel_path: str, data: bytes) -> None:
+                if rel_path == self._fail_rel:
+                    raise RuntimeError("archive write failed")
+                await self._inner.put(rel_path, data)
+
+            async def commit(self) -> None:
+                await self._inner.commit()
+
+            async def abort(self) -> None:
+                await self._inner.abort()
+
+        class _FailingArchive(LocalDirArchiveStore):
+            async def begin_write(self, key: str):
+                inner = await super().begin_write(key)
+                return _FailingWriter(inner, "outputs/b.txt")
+
+        archive = _FailingArchive(self.root / "archive-fail")
+        pool = SlotPool(
+            slots=1,
+            archive=archive,
+            workdir_root=self.root / "work-fail",
+            sticky_idle_ttl=100.0,
+            clock=self.clock,
+        )
+        key = self._key("agent-1", "alice", "s1")
+        await archive.put(key, "outputs/old.txt", b"old")
+        await pool.acquire(
+            agent="agent-1", user="alice", session="s1"
+        )
+        workdir = (
+            self.root / "work-fail" / "slot-0" / "sessions" / "s1"
+        )
+        (workdir / "outputs" / "a.txt").write_bytes(b"new-a")
+        (workdir / "outputs" / "b.txt").write_bytes(b"new-b")
+
+        with self.assertRaises(SlotReclaimError):
+            await pool.release(session="s1")
+        snap = (await pool.snapshot())[0]
+        self.assertEqual(snap["state"], SlotState.DEGRADED)
+        self.assertEqual(await archive.list(key), ["outputs/old.txt"])
+        self.assertEqual(
+            await archive.get(key, "outputs/old.txt"), b"old"
+        )
+        self.assertIsNone(await archive.get(key, "outputs/a.txt"))
+
+    async def test_rollback_session_releases_slot_without_degrade(self) -> None:
+        slot = await self.pool.acquire(
+            agent="a", user="alice", session="s1"
+        )
+        before = (await self.pool.snapshot())[slot.index]["generation"]
+        await self.pool.rollback_session("s1")
+        self.assertIsNone(await self.pool.session_slot("s1"))
+        snap = (await self.pool.snapshot())[slot.index]
+        self.assertEqual(snap["state"], SlotState.IDLE)
+        self.assertEqual(snap["generation"], before + 1)
+
+    async def test_rollback_session_degrades_when_clear_fails_and_rebuild_cleans_meta(
+        self,
+    ) -> None:
+        failing = True
+
+        async def maybe_fail_clear(index: int, session: str) -> None:
+            if failing:
+                raise RuntimeError("clear failed")
+
+        pool = SlotPool(
+            slots=1,
+            archive=self.archive,
+            workdir_root=self.root / "work3",
+            sticky_idle_ttl=100.0,
+            clock=self.clock,
+            on_clear_session=maybe_fail_clear,
+        )
+        await pool.acquire(agent="a", user="alice", session="s1")
+        await pool.rollback_session("s1")
+        snap = (await pool.snapshot())[0]
+        self.assertEqual(snap["state"], SlotState.DEGRADED)
+        self.assertEqual(snap["sessions"], ["s1"])
+        self.assertIsNotNone(await pool.session_meta("s1"))
+
+        failing = False
+        await pool.rebuild(0)
+        snap = (await pool.snapshot())[0]
+        self.assertEqual(snap["state"], SlotState.IDLE)
+        self.assertEqual(snap["sessions"], [])
+        self.assertIsNone(await pool.session_meta("s1"))
+
+    async def test_release_raises_when_finish_commit_rejected(self) -> None:
+        from bocomadp.adapters.bocomagent.session_slot.slot_ledger import (
+            MemorySlotLedger,
+        )
+
+        class _LostLockLedger(MemorySlotLedger):
+            async def finish_session_release(
+                self, session, index, *, token, success
+            ):
+                if success:
+                    return False
+                return await super().finish_session_release(
+                    session, index, token=token, success=success
+                )
+
+        ledger = _LostLockLedger(slots=1, clock=self.clock)
+        pool = SlotPool(
+            slots=1,
+            archive=self.archive,
+            workdir_root=self.root / "work4",
+            sticky_idle_ttl=100.0,
+            clock=self.clock,
+            ledger=ledger,
+        )
+        await pool.acquire(agent="a", user="alice", session="s1")
+        with self.assertRaises(SlotReclaimError) as ctx:
+            await pool.release(session="s1")
+        self.assertIn("提交失败", str(ctx.exception))
+
+    async def test_stage_in_failure_rolls_back_slot(self) -> None:
+        class _FailingArchive(LocalDirArchiveStore):
+            async def list(self, key: str) -> list[str]:
+                raise RuntimeError("archive unavailable")
+
+        archive = _FailingArchive(self.root / "archive-stagein-fail")
+        pool = SlotPool(
+            slots=1,
+            archive=archive,
+            workdir_root=self.root / "work-stagein-fail",
+            sticky_idle_ttl=100.0,
+            clock=self.clock,
+        )
+        with self.assertRaises(RuntimeError):
+            await pool.acquire(agent="a", user="alice", session="s1")
+        snap = (await pool.snapshot())[0]
+        self.assertEqual(snap["state"], SlotState.IDLE)
+        self.assertIsNone(await pool.session_slot("s1"))
+        metrics = await pool.metrics()
+        self.assertEqual(metrics["acquire_failed"], 1)
+        self.assertEqual(metrics["rollback_total"], 1)
+
+    async def test_metrics_track_operations_and_slot_states(self) -> None:
+        self.assertTrue(await self.pool.health_check())
+        self.assertTrue(await self.pool.claim_prewarm("prewarm-tok", 5.0))
+        self.assertTrue(await self.pool.renew_prewarm("prewarm-tok", 5.0))
+        self.assertTrue(await self.pool.finish_prewarm("prewarm-tok"))
+        before = await self.pool.metrics()
+        self.assertEqual(before["slots_idle"], 2)
+        self.assertEqual(before["acquire_total"], 0)
+        self.assertEqual(before["release_total"], 0)
+
+        await self.pool.acquire(
+            agent="agent-1", user="alice", session="s1", quota=1
+        )
+        with self.assertRaises(SlotCapacityError):
+            await self.pool.acquire(
+                agent="agent-1", user="bob", session="s2", quota=1
+            )
+        after_acquire = await self.pool.metrics()
+        self.assertEqual(after_acquire["acquire_total"], 2)
+        self.assertEqual(after_acquire["acquire_failed"], 1)
+        self.assertEqual(after_acquire["slots_busy"], 1)
+        self.assertEqual(after_acquire["slots_idle"], 1)
+
+        await self.pool.release(session="s1")
+        after_release = await self.pool.metrics()
+        self.assertEqual(after_release["release_total"], 1)
+        self.assertEqual(after_release["slots_idle"], 2)
+        self.assertEqual(after_release["slots_busy"], 0)
+
+    async def test_operation_lock_renews_during_long_stage_out(self) -> None:
+        from bocomadp.adapters.bocomagent.session_slot.slot_ledger import (
+            MemorySlotLedger,
+        )
+
+        class _CountingLedger(MemorySlotLedger):
+            def __init__(self, **kwargs) -> None:
+                super().__init__(**kwargs)
+                self.renewals: list[int] = []
+
+            async def renew_operation_lock(self, index, *, token, ttl):
+                self.renewals.append(index)
+                return await super().renew_operation_lock(
+                    index, token=token, ttl=ttl
+                )
+
+        async def slow_stage_out(
+            index: int, session: str, agent: str, user: str
+        ) -> None:
+            await asyncio.sleep(0.25)
+
+        ledger = _CountingLedger(slots=1, clock=self.clock)
+        pool = SlotPool(
+            slots=1,
+            archive=self.archive,
+            workdir_root=self.root / "work5",
+            sticky_idle_ttl=100.0,
+            clock=self.clock,
+            on_stage_out=slow_stage_out,
+            ledger=ledger,
+            lock_ttl=0.15,
+        )
+        await pool.acquire(agent="a", user="alice", session="s1")
+        await pool.release(session="s1")
+        self.assertGreaterEqual(len(ledger.renewals), 1)
+
+    async def test_release_lock_contention_raises_and_keeps_binding(
+        self,
+    ) -> None:
+        from bocomadp.adapters.bocomagent.session_slot.slot_ledger import (
+            MemorySlotLedger,
+        )
+
+        class _LockedLedger(MemorySlotLedger):
+            async def claim_session_release(
+                self, session, *, token, lock_ttl
+            ):
+                return None
+
+        ledger = _LockedLedger(slots=1, clock=self.clock)
+        pool = SlotPool(
+            slots=1,
+            archive=self.archive,
+            workdir_root=self.root / "work-lock",
+            sticky_idle_ttl=100.0,
+            clock=self.clock,
+            ledger=ledger,
+        )
+        await pool.acquire(agent="a", user="alice", session="s1")
+        with self.assertRaises(SlotReclaimError):
+            await pool.release(session="s1")
+        self.assertIsNotNone(await pool.session_meta("s1"))
+        self.assertEqual((await pool.metrics())["release_failed"], 1)
+
+    async def test_rollback_session_without_clear_skips_hook(self) -> None:
+        cleared: list[tuple[int, str]] = []
+
+        async def on_clear(index: int, session: str) -> None:
+            cleared.append((index, session))
+            raise RuntimeError("should not clear on acquire failure")
+
+        pool = SlotPool(
+            slots=1,
+            archive=self.archive,
+            workdir_root=self.root / "work-rollback",
+            sticky_idle_ttl=100.0,
+            clock=self.clock,
+            on_clear_session=on_clear,
+        )
+        await pool.acquire(agent="a", user="alice", session="s1")
+        await pool.rollback_session("s1", clear_files=False)
+        self.assertEqual(cleared, [])
+        snap = (await pool.snapshot())[0]
+        self.assertEqual(snap["state"], SlotState.IDLE)
+        self.assertIsNone(await pool.session_meta("s1"))
+
+    async def test_acquire_rebuilds_degraded_slot_holding_session(self) -> None:
+        fail = True
+
+        async def maybe_clear(index: int, session: str) -> None:
+            if fail:
+                raise RuntimeError("clear failed")
+
+        pool = SlotPool(
+            slots=1,
+            archive=self.archive,
+            workdir_root=self.root / "work-degraded",
+            sticky_idle_ttl=100.0,
+            clock=self.clock,
+            on_clear_session=maybe_clear,
+        )
+        await pool.acquire(agent="a", user="alice", session="s1")
+        await pool.rollback_session("s1")
+        self.assertEqual(
+            (await pool.snapshot())[0]["state"], SlotState.DEGRADED
+        )
+        # 降级槽位归还请求不得抛出锁竞争错误，也不得提前丢失会话元数据。
+        await pool.release(session="s1")
+        self.assertIsNotNone(await pool.session_meta("s1"))
+
+        fail = False
+        slot = await pool.acquire(agent="a", user="alice", session="s1")
+        self.assertEqual(slot.index, 0)
+        snap = (await pool.snapshot())[0]
+        self.assertEqual(snap["state"], SlotState.BUSY)
+        self.assertEqual(snap["sessions"], ["s1"])
+        self.assertIsNotNone(await pool.session_meta("s1"))
 
 
 if __name__ == "__main__":

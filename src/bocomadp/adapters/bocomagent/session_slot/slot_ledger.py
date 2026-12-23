@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Awaitable, Callable
 
+
 class SlotState(str, Enum):
     IDLE = "idle"
     BUSY = "busy"
@@ -39,11 +40,13 @@ class Slot:
     # 槽位操作锁（归还/回收/重建）：带 token 的短期租约，不跨副本共享锁对象。
     lock: str = ""
     lock_expires: float = 0.0
+    # 槽位复用世代：每次重新分配给新会话/归还复位后递增，供跨副本缓存校验。
+    generation: int = 0
 
 
 @dataclass
 class AcquireOutcome:
-    """账本 acquire 结果：ok / quota / capacity / need_reclaim。"""
+    """账本 acquire 结果：ok / quota / capacity / need_reclaim / need_rebuild。"""
 
     status: str
     slot: Slot | None = None
@@ -68,6 +71,7 @@ def _clone_slot(slot: Slot) -> Slot:
         last_active=slot.last_active,
         lock=slot.lock,
         lock_expires=slot.lock_expires,
+        generation=slot.generation,
     )
 
 
@@ -96,6 +100,7 @@ def slot_to_json(slot: Slot) -> str:
             "last_active": slot.last_active,
             "lock": slot.lock,
             "lock_expires": slot.lock_expires,
+            "generation": int(slot.generation),
         },
         ensure_ascii=False,
         sort_keys=True,
@@ -122,6 +127,7 @@ def slot_from_json(index: int, raw: str) -> Slot:
         last_active=float(data.get("last_active", 0.0) or 0.0),
         lock=str(data.get("lock", "")),
         lock_expires=float(data.get("lock_expires", 0.0) or 0.0),
+        generation=int(data.get("generation", 0) or 0),
     )
 
 
@@ -133,6 +139,7 @@ def meta_to_json(meta: dict[str, Any]) -> str:
             "agent": str(meta.get("agent", "")),
             "user": str(meta.get("user", "")),
             "workspace_id": str(meta.get("workspace_id", "")),
+            "generation": int(meta.get("generation", 0) or 0),
         },
         ensure_ascii=False,
         sort_keys=True,
@@ -148,6 +155,7 @@ def meta_from_json(raw: str) -> dict[str, Any]:
         "agent": str(data.get("agent", "")),
         "user": str(data.get("user", "")),
         "workspace_id": str(data.get("workspace_id", "")),
+        "generation": int(data.get("generation", 0) or 0),
     }
 
 
@@ -165,6 +173,7 @@ def _session_meta(
         "agent": agent,
         "user": user,
         "workspace_id": workspace_id,
+        "generation": slot.generation,
     }
 
 
@@ -219,6 +228,21 @@ def apply_acquire(
                 workspace_id=workspace_id or meta.get("workspace_id", ""),
             )
             return AcquireOutcome("ok", slot=slot)
+        try:
+            bound_index = int(meta.get("slot", -1))
+        except (TypeError, ValueError):
+            bound_index = -1
+        if (
+            0 <= bound_index < len(slots)
+            and slots[bound_index].state == SlotState.DEGRADED
+        ):
+            # DEGRADED 槽位保留会话以做 rebuild 清理；期间不得把同一会话
+            # 改绑其他槽位，否则旧槽位清理会误伤新绑定。
+            return AcquireOutcome(
+                "need_rebuild",
+                slot=slots[bound_index],
+                message="会话所在槽位已降级，等待重建",
+            )
         sessions.pop(session, None)
 
     # 2) 粘滞命中：同 owner + 同 user 仍持有且未超时
@@ -259,6 +283,7 @@ def apply_acquire(
     for slot in slots:
         _expire_lock(slot, now)
         if slot.state == SlotState.IDLE and not slot.lock:
+            slot.generation += 1
             slot.state = SlotState.BUSY
             slot.owner = owner
             slot.owner_user = user
@@ -329,12 +354,13 @@ def apply_finish_reclaim(
         slot.owner_user = ""
         slot.sessions = {}
         slot.last_active = 0.0
+        slot.generation += 1
+        for sid in session_ids:
+            sessions.pop(sid, None)
     else:
+        # 保留 sessions/元数据，交由 rebuild 按后端通道逐个清理残留目录
         slot.state = SlotState.DEGRADED
-        slot.sessions = {}
     _clear_lock(slot)
-    for sid in session_ids:
-        sessions.pop(sid, None)
     return True
 
 
@@ -360,6 +386,9 @@ def apply_claim_session_release(
     slot = slots[index]
     _expire_lock(slot, now)
     if slot.lock:
+        return None
+    if slot.state == SlotState.DEGRADED:
+        # 降级槽位保留会话元数据，rebuild 成功时统一清理。
         return None
     if slot.state != SlotState.BUSY or session not in slot.sessions:
         sessions.pop(session, None)
@@ -392,13 +421,12 @@ def apply_finish_session_release(
             slot.owner = ""
             slot.owner_user = ""
             slot.last_active = 0.0
+            slot.generation += 1
         else:
             slot.last_active = now
     else:
+        # 保留其余会话与元数据，rebuild 时统一清理
         slot.state = SlotState.DEGRADED
-        for sid in list(slot.sessions):
-            sessions.pop(sid, None)
-        slot.sessions = {}
     _clear_lock(slot)
     return True
 
@@ -424,6 +452,7 @@ def apply_claim_rebuild(
 
 def apply_finish_rebuild(
     slots: list[Slot],
+    sessions: dict[str, dict[str, Any]],
     *,
     index: int,
     token: str,
@@ -435,11 +464,22 @@ def apply_finish_rebuild(
     if slot.lock != token:
         return False
     if success:
+        for sid in list(slot.sessions):
+            meta = sessions.get(sid)
+            if meta is None:
+                continue
+            try:
+                bound_index = int(meta.get("slot", -1))
+            except (TypeError, ValueError):
+                continue
+            if bound_index == index:
+                sessions.pop(sid, None)
         slot.state = SlotState.IDLE
         slot.owner = ""
         slot.owner_user = ""
         slot.sessions = {}
         slot.last_active = 0.0
+        slot.generation += 1
     _clear_lock(slot)
     return True
 
@@ -460,6 +500,69 @@ def apply_touch(
     return True
 
 
+def apply_renew_operation_lock(
+    slots: list[Slot],
+    *,
+    index: int,
+    token: str,
+    ttl: float,
+    now: float,
+) -> bool:
+    """续租槽位操作锁；token 不匹配说明锁已失效/被抢占。"""
+    if not 0 <= index < len(slots):
+        return False
+    slot = slots[index]
+    if slot.lock != token:
+        return False
+    slot.lock_expires = now + ttl
+    return True
+
+
+def apply_rollback_acquire(
+    slots: list[Slot],
+    sessions: dict[str, dict[str, Any]],
+    *,
+    session: str,
+    mark_degraded: bool,
+    now: float,
+) -> bool:
+    """回滚 acquire 后失败的会话绑定。
+
+    ``mark_degraded=False`` 时仅移除该会话；槽位无剩余会话则回 IDLE 并递增世代。
+    ``mark_degraded=True`` 表示清理失败，槽位转 DEGRADED 并保留会话记录供 rebuild
+    统一清理。
+    """
+    meta = sessions.get(session)
+    if not meta:
+        return False
+    try:
+        index = int(meta.get("slot", -1))
+    except (TypeError, ValueError):
+        sessions.pop(session, None)
+        return True
+    if not 0 <= index < len(slots):
+        sessions.pop(session, None)
+        return True
+    slot = slots[index]
+    _expire_lock(slot, now)
+    if slot.lock:
+        return False
+    if mark_degraded:
+        slot.state = SlotState.DEGRADED
+        return True
+    slot.sessions.pop(session, None)
+    sessions.pop(session, None)
+    if not slot.sessions:
+        slot.state = SlotState.IDLE
+        slot.owner = ""
+        slot.owner_user = ""
+        slot.last_active = 0.0
+        slot.generation += 1
+    else:
+        slot.last_active = now
+    return True
+
+
 def slot_snapshot(slots: list[Slot]) -> list[dict[str, Any]]:
     return [
         {
@@ -468,6 +571,7 @@ def slot_snapshot(slots: list[Slot]) -> list[dict[str, Any]]:
             "owner": slot.owner,
             "owner_user": slot.owner_user,
             "sessions": sorted(slot.sessions),
+            "generation": slot.generation,
         }
         for slot in slots
     ]
@@ -519,6 +623,16 @@ class SlotLedger:
     ) -> bool:  # pragma: no cover
         raise NotImplementedError
 
+    async def renew_operation_lock(
+        self, index: int, *, token: str, ttl: float
+    ) -> bool:  # pragma: no cover
+        raise NotImplementedError
+
+    async def rollback_acquire(
+        self, session: str, *, mark_degraded: bool = False
+    ) -> bool:  # pragma: no cover
+        raise NotImplementedError
+
     async def touch_session(self, session: str) -> bool:  # pragma: no cover
         raise NotImplementedError
 
@@ -538,8 +652,14 @@ class SlotLedger:
     ) -> bool:  # pragma: no cover
         raise NotImplementedError
 
-    async def finish_prewarm(self, token: str) -> None:  # pragma: no cover
-        return None
+    async def finish_prewarm(self, token: str) -> bool:  # pragma: no cover
+        raise NotImplementedError
+
+    async def renew_prewarm(self, token: str, ttl: float) -> bool:  # pragma: no cover
+        raise NotImplementedError
+
+    async def health_check(self) -> bool:  # pragma: no cover
+        raise NotImplementedError
 
     async def close(self) -> None:  # pragma: no cover
         return None
@@ -658,9 +778,34 @@ class MemorySlotLedger(SlotLedger):
         async with self._lock:
             return apply_finish_rebuild(
                 self._slots,
+                self._sessions,
                 index=index,
                 token=token,
                 success=success,
+            )
+
+    async def renew_operation_lock(
+        self, index: int, *, token: str, ttl: float
+    ) -> bool:
+        async with self._lock:
+            return apply_renew_operation_lock(
+                self._slots,
+                index=index,
+                token=token,
+                ttl=ttl,
+                now=float(self._clock()),
+            )
+
+    async def rollback_acquire(
+        self, session: str, *, mark_degraded: bool = False
+    ) -> bool:
+        async with self._lock:
+            return apply_rollback_acquire(
+                self._slots,
+                self._sessions,
+                session=session,
+                mark_degraded=mark_degraded,
+                now=float(self._clock()),
             )
 
     async def touch_session(self, session: str) -> bool:
@@ -696,11 +841,28 @@ class MemorySlotLedger(SlotLedger):
             self._prewarm_expires = now + ttl
             return True
 
-    async def finish_prewarm(self, token: str) -> None:
+    async def finish_prewarm(self, token: str) -> bool:
         async with self._lock:
-            if self._prewarm_token == token:
+            if self._prewarm_token != token:
+                return False
+            self._prewarm_token = ""
+            self._prewarm_expires = 0.0
+            return True
+
+    async def renew_prewarm(self, token: str, ttl: float) -> bool:
+        async with self._lock:
+            now = float(self._clock())
+            if self._prewarm_token != token:
+                return False
+            if self._prewarm_expires <= now:
                 self._prewarm_token = ""
                 self._prewarm_expires = 0.0
+                return False
+            self._prewarm_expires = now + ttl
+            return True
+
+    async def health_check(self) -> bool:
+        return True
 
 
 class RedisSlotLedger(SlotLedger):
@@ -740,10 +902,13 @@ class RedisSlotLedger(SlotLedger):
         self._owns_client = client is None
         self._on_close = on_close
         self._client_lock = asyncio.Lock()
-        prefix = f"bocomadp:session-slot:{self._tenant}"
-        self._slots_key = f"{prefix}:slots"
-        self._sessions_key = f"{prefix}:sessions"
-        self._prewarm_key = f"{prefix}:prewarm"
+        # 所有键共用 Redis Cluster hash tag（``{...}``），保证 WATCH/MULTI
+        # 跨键事务与 Lua/多键操作落在同一 hash slot。
+        key_tag = f"bocomadp:session-slot:{self._tenant}"
+        self._key_prefix = f"{{{key_tag}}}"
+        self._slots_key = f"{self._key_prefix}:slots"
+        self._sessions_key = f"{self._key_prefix}:sessions"
+        self._prewarm_key = f"{self._key_prefix}:prewarm"
 
     async def _redis(self) -> Any:
         if self._client is not None:
@@ -966,9 +1131,36 @@ class RedisSlotLedger(SlotLedger):
         return await self._transact(
             lambda slots, sessions, now: apply_finish_rebuild(
                 slots,
+                sessions,
                 index=index,
                 token=token,
                 success=success,
+            )
+        )
+
+    async def renew_operation_lock(
+        self, index: int, *, token: str, ttl: float
+    ) -> bool:
+        return await self._transact(
+            lambda slots, sessions, now: apply_renew_operation_lock(
+                slots,
+                index=index,
+                token=token,
+                ttl=ttl,
+                now=now,
+            )
+        )
+
+    async def rollback_acquire(
+        self, session: str, *, mark_degraded: bool = False
+    ) -> bool:
+        return await self._transact(
+            lambda slots, sessions, now: apply_rollback_acquire(
+                slots,
+                sessions,
+                session=session,
+                mark_degraded=mark_degraded,
+                now=now,
             )
         )
 
@@ -1007,7 +1199,7 @@ class RedisSlotLedger(SlotLedger):
         )
         return bool(ok)
 
-    async def finish_prewarm(self, token: str) -> None:
+    async def finish_prewarm(self, token: str) -> bool:
         from redis.exceptions import WatchError
 
         client = await self._redis()
@@ -1018,15 +1210,42 @@ class RedisSlotLedger(SlotLedger):
                 current = await pipe.get(self._prewarm_key)
                 if current != token:
                     await pipe.unwatch()
-                    return
+                    return False
                 pipe.multi()
                 pipe.delete(self._prewarm_key)
                 await pipe.execute()
-                return
+                return True
             except WatchError:
                 continue
             finally:
                 await pipe.reset()
+        raise RuntimeError("预热租约释放冲突重试次数超限")
+
+    async def renew_prewarm(self, token: str, ttl: float) -> bool:
+        from redis.exceptions import WatchError
+
+        client = await self._redis()
+        for _ in range(self.TRANSACTION_RETRIES):
+            pipe = client.pipeline(transaction=True)
+            try:
+                await pipe.watch(self._prewarm_key)
+                current = await pipe.get(self._prewarm_key)
+                if current != token:
+                    await pipe.unwatch()
+                    return False
+                pipe.multi()
+                pipe.pexpire(self._prewarm_key, max(1, int(ttl * 1000)))
+                await pipe.execute()
+                return True
+            except WatchError:
+                continue
+            finally:
+                await pipe.reset()
+        raise RuntimeError("预热租约续租冲突重试次数超限")
+
+    async def health_check(self) -> bool:
+        client = await self._redis()
+        return bool(await client.ping())
 
     async def close(self) -> None:
         if self._on_close is not None:

@@ -7,14 +7,17 @@
 """
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 import shutil
 import time
 import uuid
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from .session_archive import archive_key
+from .session_archive import SessionArchiveWriter, archive_key
 from .slot_ledger import (
     DEFAULT_LOCK_TTL,
     MemorySlotLedger,
@@ -95,6 +98,23 @@ class SlotPool:
         self._ledger: SlotLedger = ledger or MemorySlotLedger(
             slots=self._slot_count, clock=self._clock
         )
+        self._metrics: dict[str, int] = {
+            "acquire_total": 0,
+            "acquire_failed": 0,
+            "release_total": 0,
+            "release_failed": 0,
+            "sweep_total": 0,
+            "sweep_reclaimed": 0,
+            "sweep_failed": 0,
+            "rebuild_total": 0,
+            "rebuild_failed": 0,
+            "rollback_total": 0,
+            "rollback_degraded": 0,
+            "lock_renew_failures": 0,
+        }
+
+    def _inc_metric(self, name: str, amount: int = 1) -> None:
+        self._metrics[name] = self._metrics.get(name, 0) + amount
 
     def _slot_dir(self, slot: Slot) -> Path:
         return self._slot_dir_by_index(slot.index)
@@ -155,14 +175,28 @@ class SlotPool:
             )
         else:
             source = self._session_dir(slot, session)
-            if source.is_dir():
-                key = self._key(agent, slot.owner_user, session)
-                for path in source.rglob("*"):
-                    if path.is_file():
-                        rel = path.relative_to(source).as_posix()
-                        await self._archive.put(
-                            key, rel, path.read_bytes()
-                        )
+            key = self._key(agent, slot.owner_user, session)
+            writer: SessionArchiveWriter = await self._archive.begin_write(
+                key
+            )
+            try:
+                if source.is_dir():
+                    for path in source.rglob("*"):
+                        if path.is_file():
+                            rel = path.relative_to(source).as_posix()
+                            await writer.put(rel, path.read_bytes())
+                await writer.commit()
+            except BaseException:
+                try:
+                    await writer.abort()
+                except Exception:  # noqa: BLE001 - 清理失败不覆盖原始异常
+                    logger.warning(
+                        "会话 %r 归档事务回滚失败 (slot=%d)",
+                        session,
+                        slot.index,
+                        exc_info=True,
+                    )
+                raise
         await self._clear_session_files(slot.index, session)
 
     async def _clear_session_files(self, slot_index: int, session: str) -> None:
@@ -193,28 +227,75 @@ class SlotPool:
         if sessions.is_dir():
             shutil.rmtree(sessions)
 
+    @contextlib.asynccontextmanager
+    async def _hold_operation_lock(
+        self, slot_index: int, token: str
+    ) -> AsyncIterator[None]:
+        """持锁期间周期续租，避免大工作区归档/清空超过初始锁租约。"""
+        stop = asyncio.Event()
+        interval = max(self._lock_ttl / 3.0, 0.05)
+
+        async def renew_loop() -> None:
+            while not stop.is_set():
+                try:
+                    await asyncio.wait_for(stop.wait(), timeout=interval)
+                    return
+                except asyncio.TimeoutError:
+                    pass
+                try:
+                    ok = await self._ledger.renew_operation_lock(
+                        slot_index, token=token, ttl=self._lock_ttl
+                    )
+                except Exception:  # noqa: BLE001 - 续租失败由最终 token 校验兜底
+                    self._inc_metric("lock_renew_failures")
+                    logger.warning(
+                        "槽位 %d 操作锁续租异常", slot_index, exc_info=True
+                    )
+                    return
+                if not ok:
+                    self._inc_metric("lock_renew_failures")
+                    logger.warning(
+                        "槽位 %d 操作锁续租失败，锁可能已被其他副本抢占",
+                        slot_index,
+                    )
+                    return
+
+        task = asyncio.create_task(renew_loop())
+        try:
+            yield
+        finally:
+            stop.set()
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+
     async def _reclaim_claimed(self, slot: Slot, token: str) -> None:
         """对已领锁的超时槽位执行归还：stage-out → 停进程 → 清空。"""
-        try:
-            await self._stage_out(slot)
-            if self._on_before_clear is not None:
-                await self._on_before_clear(slot.index)
-            await self._clear(slot)
-        except Exception as exc:  # noqa: BLE001 - 闸门失败转 DEGRADED
-            await self._ledger.finish_reclaim(
-                slot.index, token=token, success=False
+        async with self._hold_operation_lock(slot.index, token):
+            try:
+                await self._stage_out(slot)
+                if self._on_before_clear is not None:
+                    await self._on_before_clear(slot.index)
+                await self._clear(slot)
+            except Exception as exc:  # noqa: BLE001 - 闸门失败转 DEGRADED
+                committed = await self._ledger.finish_reclaim(
+                    slot.index, token=token, success=False
+                )
+                if not committed:
+                    logger.warning(
+                        "槽位 %d 归还失败状态提交未生效：锁已失效",
+                        slot.index,
+                    )
+                raise SlotReclaimError(
+                    f"槽位 {slot.index} 归还失败，已标记 DEGRADED"
+                ) from exc
+            ok = await self._ledger.finish_reclaim(
+                slot.index, token=token, success=True
             )
-            raise SlotReclaimError(
-                f"槽位 {slot.index} 归还失败，已标记 DEGRADED"
-            ) from exc
-        ok = await self._ledger.finish_reclaim(
-            slot.index, token=token, success=True
-        )
-        if not ok:
-            logger.warning(
-                "槽位 %d 回收完成提交时锁已失效，状态由其他副本接管",
-                slot.index,
-            )
+            if not ok:
+                raise SlotReclaimError(
+                    f"槽位 {slot.index} 回收提交失败：锁已失效"
+                )
 
     async def acquire(
         self,
@@ -236,6 +317,7 @@ class SlotPool:
         原子完成；``stage_in=False`` 时跳过归档恢复，仅绑定与刷新活跃时间。
         """
         owner = (owner or agent).strip() or agent
+        self._inc_metric("acquire_total")
         for _ in range(self._slot_count + 2):
             outcome = await self._ledger.acquire(
                 owner=owner,
@@ -249,11 +331,25 @@ class SlotPool:
             if outcome.status == "ok" and outcome.slot is not None:
                 slot = outcome.slot
                 if stage_in:
-                    await self._stage_in(
-                        slot, agent=agent, user=user, session=session
-                    )
+                    try:
+                        await self._stage_in(
+                            slot, agent=agent, user=user, session=session
+                        )
+                    except Exception:
+                        self._inc_metric("acquire_failed")
+                        try:
+                            await self.rollback_session(session)
+                        except Exception:  # noqa: BLE001 - 保留原始失败
+                            logger.warning(
+                                "槽位 %d 会话 %r stage-in 失败回滚异常",
+                                slot.index,
+                                session,
+                                exc_info=True,
+                            )
+                        raise
                 return slot
             if outcome.status == "quota":
+                self._inc_metric("acquire_failed")
                 raise SlotCapacityError(
                     outcome.message
                     or f"场景 {owner} 的容器配额已用尽（上限 {quota}）"
@@ -267,11 +363,20 @@ class SlotPool:
                 )
                 if stale is None:
                     continue
-                await self._reclaim_claimed(stale, token)
+                try:
+                    await self._reclaim_claimed(stale, token)
+                except SlotReclaimError:
+                    continue
                 continue
+            if outcome.status == "need_rebuild" and outcome.slot is not None:
+                # 同会话原槽位降级：先完成清理重建再重试分配。
+                await self.rebuild(outcome.slot.index)
+                continue
+            self._inc_metric("acquire_failed")
             raise SlotCapacityError(
                 outcome.message or "无可用槽位（全部占用或损坏）"
             )
+        self._inc_metric("acquire_failed")
         raise SlotCapacityError("无可用槽位（全部占用或损坏）")
 
     async def session_slot(self, session: str) -> Slot | None:
@@ -288,40 +393,98 @@ class SlotPool:
 
     async def release(self, *, session: str) -> None:
         """会话结束：移除会话；槽位无剩余会话时立即归还供其他用户使用。"""
+        self._inc_metric("release_total")
         token = _new_token()
         slot = await self._ledger.claim_session_release(
             session, token=token, lock_ttl=self._lock_ttl
         )
         if slot is None:
+            meta = await self._ledger.session_meta(session)
+            if meta is not None:
+                try:
+                    meta_index = int(meta.get("slot", -1))
+                except (TypeError, ValueError):
+                    meta_index = -1
+                snap = await self._ledger.snapshot()
+                degraded = (
+                    0 <= meta_index < len(snap)
+                    and snap[meta_index]["state"]
+                    == SlotState.DEGRADED.value
+                )
+                if not degraded:
+                    # 并发归还可能刚完成并移除元数据，复核后再判定锁竞争。
+                    if await self._ledger.session_meta(session) is None:
+                        return
+                    self._inc_metric("release_failed")
+                    raise SlotReclaimError(
+                        f"会话 {session!r} 归还未能取得槽位锁"
+                    )
             return
         agent = slot.sessions.get(session, "")
         remaining = len(slot.sessions) > 1
+        async with self._hold_operation_lock(slot.index, token):
+            try:
+                await self._stage_out_session(slot, session, agent)
+                if not remaining:
+                    slot.sessions.pop(session, None)
+                    if self._on_before_clear is not None:
+                        await self._on_before_clear(slot.index)
+                    await self._clear(slot)
+            except Exception as exc:  # noqa: BLE001 - 闸门失败转 DEGRADED
+                self._inc_metric("release_failed")
+                committed = await self._ledger.finish_session_release(
+                    session, slot.index, token=token, success=False
+                )
+                if not committed:
+                    logger.warning(
+                        "会话 %r 归还失败状态提交未生效：槽位 %d 锁已失效",
+                        session,
+                        slot.index,
+                    )
+                raise SlotReclaimError(
+                    f"槽位 {slot.index} 归还失败，已标记 DEGRADED"
+                ) from exc
+            ok = await self._ledger.finish_session_release(
+                session, slot.index, token=token, success=True
+            )
+            if not ok:
+                self._inc_metric("release_failed")
+                raise SlotReclaimError(
+                    f"槽位 {slot.index} 归还提交失败：锁已失效"
+                )
+
+    async def rollback_session(
+        self, session: str, *, clear_files: bool = True
+    ) -> None:
+        """acquire 后初始化失败时回滚绑定：按需清理半成品并释放槽位占用。"""
+        self._inc_metric("rollback_total")
+        meta = await self._ledger.session_meta(session)
+        if not meta:
+            return
         try:
-            await self._stage_out_session(slot, session, agent)
-            if not remaining:
-                slot.sessions.pop(session, None)
-                if self._on_before_clear is not None:
-                    await self._on_before_clear(slot.index)
-                await self._clear(slot)
-        except Exception as exc:  # noqa: BLE001 - 闸门失败转 DEGRADED
-            await self._ledger.finish_session_release(
-                session, slot.index, token=token, success=False
-            )
-            raise SlotReclaimError(
-                f"槽位 {slot.index} 归还失败，已标记 DEGRADED"
-            ) from exc
-        ok = await self._ledger.finish_session_release(
-            session, slot.index, token=token, success=True
+            index = int(meta.get("slot", -1))
+        except (TypeError, ValueError):
+            index = -1
+        mark_degraded = False
+        if clear_files and index >= 0:
+            try:
+                await self._clear_session_files(index, session)
+            except Exception:  # noqa: BLE001 - 清理失败转 DEGRADED
+                mark_degraded = True
+                self._inc_metric("rollback_degraded")
+                logger.warning(
+                    "槽位 %d 会话 %r acquire 回滚清理失败，转 DEGRADED",
+                    index,
+                    session,
+                    exc_info=True,
+                )
+        await self._ledger.rollback_acquire(
+            session, mark_degraded=mark_degraded
         )
-        if not ok:
-            logger.warning(
-                "会话 %r 归还完成提交时槽位 %d 锁已失效",
-                session,
-                slot.index,
-            )
 
     async def sweep(self) -> int:
         """回收超时槽位，返回回收数量（DEGRADED 不计入）。"""
+        self._inc_metric("sweep_total")
         reclaimed = 0
         while True:
             token = _new_token()
@@ -335,26 +498,42 @@ class SlotPool:
             try:
                 await self._reclaim_claimed(slot, token)
                 reclaimed += 1
+                self._inc_metric("sweep_reclaimed")
             except SlotReclaimError:
+                self._inc_metric("sweep_failed")
                 continue
         return reclaimed
 
     async def rebuild(self, index: int) -> None:
-        """重建 DEGRADED 槽位（状态复位；生产由槽位层重建 Pod）。"""
+        """重建 DEGRADED 槽位（清理残留会话后状态复位）。"""
+        self._inc_metric("rebuild_total")
         token = _new_token()
         slot = await self._ledger.claim_rebuild(
             index, token=token, lock_ttl=self._lock_ttl
         )
         if slot is None:
             return
-        try:
-            await self._clear(slot)
-        except Exception:
-            await self._ledger.finish_rebuild(
-                index, token=token, success=False
+        async with self._hold_operation_lock(slot.index, token):
+            try:
+                await self._clear(slot)
+            except Exception:
+                self._inc_metric("rebuild_failed")
+                committed = await self._ledger.finish_rebuild(
+                    index, token=token, success=False
+                )
+                if not committed:
+                    logger.warning(
+                        "槽位 %d 重建失败状态提交未生效：锁已失效", index
+                    )
+                raise
+            ok = await self._ledger.finish_rebuild(
+                index, token=token, success=True
             )
-            raise
-        await self._ledger.finish_rebuild(index, token=token, success=True)
+            if not ok:
+                self._inc_metric("rebuild_failed")
+                raise SlotReclaimError(
+                    f"槽位 {index} 重建提交失败：锁已失效"
+                )
 
     async def snapshot(self) -> list[dict[str, Any]]:
         """槽位状态快照（供验证与排障）。"""
@@ -364,8 +543,32 @@ class SlotPool:
         """领取预热租约，避免多副本同时重复预热同一批槽位 Pod。"""
         return await self._ledger.claim_prewarm(token, ttl)
 
-    async def finish_prewarm(self, token: str) -> None:
-        await self._ledger.finish_prewarm(token)
+    async def renew_prewarm(self, token: str, ttl: float) -> bool:
+        """续租预热租约；token 不匹配（被其他副本接管/过期）返回 False。"""
+        return await self._ledger.renew_prewarm(token, ttl)
+
+    async def finish_prewarm(self, token: str) -> bool:
+        """释放预热租约；仅当前持有该 token 时成功。"""
+        return await self._ledger.finish_prewarm(token)
+
+    async def health_check(self) -> bool:
+        """账本存储连通性探活（启动预热前调用）。"""
+        return await self._ledger.health_check()
+
+    async def metrics(self) -> dict[str, int]:
+        """观测快照：操作计数 + 当前槽位状态计数。"""
+        snap = await self._ledger.snapshot()
+        result = dict(self._metrics)
+        result["slots_idle"] = sum(
+            1 for item in snap if item["state"] == SlotState.IDLE.value
+        )
+        result["slots_busy"] = sum(
+            1 for item in snap if item["state"] == SlotState.BUSY.value
+        )
+        result["slots_degraded"] = sum(
+            1 for item in snap if item["state"] == SlotState.DEGRADED.value
+        )
+        return result
 
     async def close(self) -> None:
         await self._ledger.close()

@@ -27,8 +27,6 @@
 - WHEN 创建携带该编排目标的会话
 - THEN 会话绑定 `pool_class=business`、`pool_owner=orchestration:TASK.DECOMPOSE`
 
-## MODIFIED Requirements
-
 ### Requirement: workspace 池归属解析读会话绑定
 系统 MUST 在解析 workspace 池/PVC 归属键时，优先使用会话绑定中的 `pool_owner`；无绑定或绑定无 pool_owner 时回退现有 owner 推导逻辑。
 

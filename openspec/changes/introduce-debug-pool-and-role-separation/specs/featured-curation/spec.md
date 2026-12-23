@@ -33,8 +33,6 @@
 - WHEN 调用精品列表接口
 - THEN 返回空列表
 
-## MODIFIED Requirements
-
 ### Requirement: 发布档案保留精选状态
 系统 MUST 在发布、审批补插市场行时默认 `featured=false`，且不覆盖已存在的精选状态。
 
