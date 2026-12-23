@@ -63,12 +63,16 @@ class IdentityHeaderTests(unittest.TestCase):
             state=SimpleNamespace(user=SimpleNamespace(user_id="张三"))
         )
         self.assertEqual(product_identity.current_user(request), "张三")
-        request_without_user = SimpleNamespace(state=SimpleNamespace())
+        request_without_user = SimpleNamespace(
+            state=SimpleNamespace(), query_params={}
+        )
         with self.assertRaises(Exception) as ctx:
             product_identity.current_user(request_without_user)
         self.assertEqual(ctx.exception.status_code, 401)
         spoofed = SimpleNamespace(
-            headers={"X-User-ID": "admin"}, state=SimpleNamespace()
+            headers={"X-User-ID": "admin"},
+            state=SimpleNamespace(),
+            query_params={},
         )
         with self.assertRaises(Exception):
             product_identity.current_user(spoofed)

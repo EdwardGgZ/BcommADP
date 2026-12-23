@@ -1,7 +1,7 @@
 # deepseek-chat 模型卡（DeepSeek 官方 API）
 #
-# 备用模型卡：需要切到官方 DeepSeek Chat 时把本卡置 active，
-# 并把 DeepSeek-V4-Flash.yaml 置 inactive；端点仍由 ELLM_BASE_URL 决定。
+# 备用模型卡：默认 inactive；仅需切回官方 DeepSeek Chat 时启用。
+# 生产内网默认使用 DeepSeek-V4-Flash / GLM-5.1（见 models/*.yaml）。
 name: deepseek-chat
 label: DeepSeek Chat (官方)
 status: inactive

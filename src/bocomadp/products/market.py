@@ -64,11 +64,37 @@ def _service() -> AgentService:
     return AgentService(ManageClient(SdkAdapterSettings.from_env()))
 
 
-async def is_agent_published(agent_code: str) -> bool:
-    """智能体是否已通过发布审批并上架（市场名单有 published 行）。
+_VERSION_REPOSITORY: Any = None
 
-    生产环境工作台助手不经市场发布，直接按业务目标处理，避免所有用户
-    会话被判为调试池。其余目标只认市场名单；查询失败按未过审处理。
+
+def _version_repository():
+    """进程内复用的版本仓储（生产 MySQL 连接池，测试可按用例覆盖）。"""
+    global _VERSION_REPOSITORY
+    if _VERSION_REPOSITORY is None:
+        from ..storage import new_repository
+
+        _VERSION_REPOSITORY = new_repository(
+            PlatformSettings.from_env().storage_backend
+        )
+    return _VERSION_REPOSITORY
+
+
+def _version_service():
+    from ..versions import AgentVersionService
+
+    return AgentVersionService(
+        ManageClient(SdkAdapterSettings.from_env()),
+        _version_repository(),
+    )
+
+
+async def is_agent_published(agent_code: str) -> bool:
+    """智能体是否处于对外正式可用态。
+
+    同时满足：市场名单有 published 行，且当前生效版本等于正式对外版本。
+    开发列表切到历史版本后生效版本与正式版本不一致，智能体自动进入
+    调试态，只能从调试窗口访问，外部接口不可直接调用。
+    生产环境工作台助手不经市场发布，直接按业务目标处理。
     """
     code = normalize_agent_code(agent_code)
     if code == AGENT_CREATOR_CODE and PlatformSettings.from_env().is_production:
@@ -77,15 +103,41 @@ async def is_agent_published(agent_code: str) -> bool:
         records = await get_product_repository().list(
             MARKET, filters={"agent_code": code}
         )
-    except Exception:  # noqa: BLE001 - 审批状态查询失败时保守限流
+        if not any(
+            str(record.get("status") or "") == MARKET_PUBLISHED
+            for record in records
+        ):
+            return False
+        versions = await _version_repository().list_versions(code)
+        if not versions:
+            # 历史已上架且无版本快照的记录保持兼容
+            return True
+        published = [
+            item
+            for item in versions
+            if item.get("published")
+        ]
+        if not published:
+            return False
+        current = published[-1]
+        published_no = str(current.get("version_no") or "")
+        scene_code = str(current.get("scene_code") or "")
+        bindings = await _version_repository().list_bindings()
+        active_no = next(
+            (
+                str(item.get("version_no") or "")
+                for item in bindings
+                if str(item.get("agent_code") or "") == code
+                and (not scene_code or str(item.get("scene_code") or "") == scene_code)
+            ),
+            "",
+        )
+        return bool(published_no) and active_no == published_no
+    except Exception:  # noqa: BLE001 - 审批/版本状态查询失败时保守限流
         logger.warning(
             "market: approval lookup failed for %s", code, exc_info=True
         )
         return False
-    return any(
-        str(record.get("status") or "") == MARKET_PUBLISHED
-        for record in records
-    )
 
 
 async def ensure_default_concurrency(
@@ -669,6 +721,7 @@ async def _decide(
         raise HTTPException(status_code=409, detail="该申请已办结，不能重复审批")
     review_payload = dict(review.get("payload") or {})
     publish_concurrency: dict[str, int] | None = None
+    published_version_no = ""
     if review_type == REVIEW_TYPE_PUBLISH and decision == STATUS_APPROVED:
         from ..adapters.bocomagent.concurrency import concurrency_config
 
@@ -684,6 +737,18 @@ async def _decide(
             )
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        try:
+            version = await _version_service().publish_approved(
+                agent_code,
+                scene_code=await resolve_agent_scene_code(
+                    agent_code, repository=repo
+                ),
+            )
+            published_version_no = str(version["version_no"])
+        except Exception as exc:  # noqa: BLE001 - 版本落库失败则整次审批不通过
+            raise HTTPException(
+                status_code=502, detail=f"发布审核记录版本失败：{exc}"
+            ) from exc
     review_payload.update({
         "reviewer": reviewer,
         "reason": reason,
@@ -731,7 +796,10 @@ async def _decide(
         except AgentServiceError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         await purge_agent_records(agent_code)
-    return {"success": True, "status": decision}
+    result: dict[str, Any] = {"success": True, "status": decision}
+    if published_version_no:
+        result["version_no"] = published_version_no
+    return result
 
 
 @router.post("/agent/market/reviews/{agent_code}/approve")

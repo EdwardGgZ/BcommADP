@@ -4,9 +4,9 @@
 # 背景：obd 的部署配置（/root/.obd/cluster/obcluster/*.yaml）在首次部署时
 # 固化当时的容器 IP。容器重建后 Docker 会重新分配 IP，obd 用旧 IP 做 SSH
 # 状态检查会失败（OBD-1013），observer 起不来。这里在每次启动时把配置里的
-# IP 改写为当前容器 IP，从根上消除漂移；不改镜像、不焊死固定 IP。
-#
-# 注意：这是本地 compose 的便利逻辑，生产 OB 是外部独立实例，不走此脚本。
+# IP 改写为当前容器 IP；同时 OceanBase 运行态元数据也绑定节点地址，因此
+# docker-compose.yml 固定了 oceanbase 的容器地址（OCEANBASE_IP 可配置），
+# 避免重建后运行态集群因地址漂移无法选举 leader。生产 OB 是外部独立实例，不走此脚本。
 set -euo pipefail
 
 CURRENT_IP="$(hostname -i | awk '{print $1}')"

@@ -6,7 +6,7 @@ import asyncio
 import os
 import unittest
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 from fastapi import FastAPI
@@ -16,7 +16,9 @@ from bocomadp.products import identity as product_identity
 from bocomadp.products import market as product_market
 from bocomadp.products.orchestration import OrchestrationError
 from bocomadp.products.store import InMemoryProductRepository
+from bocomadp.storage import InMemoryRepository
 from bocomadp.routers import agent as agent_routes
+from bocomadp.versions import AgentVersionService
 from bocomadp.sdk.manage_client import ManageClientError
 
 
@@ -218,9 +220,27 @@ class TestMarketReviewFlow(unittest.TestCase):
         self.sdk = _FakeAgentService()
         self.orchestrations = _FakeOrchestrationService(self.sdk)
         self.version_codes: list[str] = []
+        self.version_repo = InMemoryRepository()
 
         async def record_version(agent_code: str) -> None:
             self.version_codes.append(agent_code)
+
+        version_client = MagicMock()
+        version_client.get_agent = AsyncMock(
+            side_effect=lambda code: {
+                "item": {
+                    "agentCode": code,
+                    "agentName": code,
+                    "agentId": "20261202120000" + "a" * 18,
+                }
+            }
+        )
+        version_client.export_agents = AsyncMock(
+            side_effect=lambda codes: {
+                "agents": [{"agent_code": code} for code in codes]
+            }
+        )
+        version_service = AgentVersionService(version_client, self.version_repo)
 
         self._patches = [
             patch.object(product_market, "get_product_repository", return_value=self.repo),
@@ -250,6 +270,16 @@ class TestMarketReviewFlow(unittest.TestCase):
                 product_market,
                 "record_first_version",
                 new=AsyncMock(side_effect=record_version),
+            ),
+            patch.object(
+                product_market,
+                "_version_repository",
+                return_value=self.version_repo,
+            ),
+            patch.object(
+                product_market,
+                "_version_service",
+                return_value=version_service,
             ),
         ]
         for item in self._patches:

@@ -31,8 +31,7 @@ runtime/                       SDK starter 运行资产与容器启动入口
 deploy/Dockerfile              平台容器镜像
 deploy/Dockerfile.sdk-update   SDK whl 快速替换镜像
 deploy/docker-compose.yml      OceanBase + Redis + MinIO + 平台（唯一 compose 入口，模式由 .env 切换）
-deploy/up.sh                   按指定 env 一键重建平台（默认 deploy/.env）
-deploy/.env.prd                生产云 K8s 配置（不含密钥）
+deploy/.env.prd                生产配置参考模板（部署时写入 deploy/.env）
 deploy/k8s/                    K8s 沙箱镜像与本地联调脚本（本地配置不提交）
 deploy/oceanbase/init/         OceanBase 初始化脚本（建 bocomagent / bocomadp 两库）
 deploy/mock/                   本地 Mock 服务（按 profile 启用）
@@ -127,12 +126,14 @@ PYTHONPATH=src python -m unittest discover -s tests -p 'test_bocomadp_*.py' -v
 ```bash
 # 1. wheels/ 已提供 bocomagent-1.3.1 whl，或用 BOCOM_WHEEL_INDEX 指定私有源
 
-# 2. 创建前后端共享网络（只需一次）
-docker network create bocomadp-net
+# 2. 准备环境文件：compose 默认只读取 deploy/.env；
+#    本地复制 deploy/.env.example 为 deploy/.env，生产参考 deploy/.env.prd 填写 deploy/.env
 
-# 3. 启动后端：MySQL 8.4.6 + Redis + platform（8012）
+# 3. 一键启动后端（compose 自动创建 bocomadp-net，等待 OceanBase/Redis/MinIO 健康后启动 platform）
 cd /home/zhenggong/BocomADP
-docker compose -f deploy/docker-compose.yml up -d --build platform
+docker compose -f deploy/docker-compose.yml up -d
+#    或在 deploy 目录直接执行：docker compose up -d
+#    环境差异由 deploy/.env 中的 ENV=sit|prd 等参数控制，不通过 --env-file 切换文件
 
 # 4. 构建前端（agent_platform 独立工程）
 cd /home/zhenggong/agent_platform
@@ -168,12 +169,12 @@ cd /home/zhenggong/agent_platform/deploy/4001 && docker compose -f docker-compos
 
 ## 工作台能力配置
 
-本地联调与生产切换只改配置，不写分支代码。唯一启动文件为 `deploy/docker-compose.yml`，本地 workspace / 本地 Docker Desktop K8s / 云端生产 K8s 的差异全部写入 `deploy/.env`（本地，忽略）或 `deploy/.env.prd`（生产，提交）；相关变量示例见 `deploy/.env.example`：
+本地联调与生产切换只改配置，不写分支代码。唯一启动文件为 `deploy/docker-compose.yml`，compose 默认读取 `deploy/.env`，本地 workspace / 本地 Docker Desktop K8s / 云端生产 K8s 的差异全部写入该 `.env`（`ENV=sit|prd` 仅控制应用逻辑，不控制文件读取；生产值参考 `deploy/.env.prd` 模板）；相关变量示例见 `deploy/.env.example`：
 
 - **Workspace 沙箱**：`WORKSPACE_ENABLED=true`、`WORKSPACE_BASEDIR`、`WORKSPACE_BACKEND`、`WORKSPACE_ISOLATION=session`。
   - 生产（`.env.sit`）默认 `WORKSPACE_BACKEND=k8s`，使用 K8s Pod 沙箱隔离（沿用原平台方案，经适配层接入 `agentscope` 的 K8sWorkspace/K8sWorkspaceManager，不改 SDK whl）；需配置 `ADP_K8S_KUBECONFIG`（可选 `ADP_K8S_NAMESPACE`、`IMAGE`、`IMAGE_PULL_POLICY`、`RESOURCES_*`、`STORAGE_CLASS`、`STORAGE_SIZE`、`DELETE_PVC_ON_CLOSE`、`TTL`、`SWEEP_INTERVAL`、`EXTRA_PIP`）。缺失 kubeconfig 时启动校验告警，`ENV=prd` 拒绝启动。
   - 本地无集群联调使用 `WORKSPACE_BACKEND=local`（无容器隔离，仅限本地，启动校验会告警；`ENV=prd` 拒绝）。
-  - 生产 K8s 部署参考原平台 `Docker-agentscope/内网部署指南.md`：按环境修改 `deploy/.env.prd` 的 kubeconfig 路径、沙箱镜像、StorageClass 与资源规格，构建沙箱镜像 `docker build -f deploy/k8s/Dockerfile.workspace -t <registry>/agentscope-k8s-workspace:latest .` 并推送私有仓库，部署时执行 `./deploy/up.sh deploy/.env.prd` 即可按生产配置重建平台容器，无需改代码。本地 Docker Desktop Kubernetes 联调脚本与 kubeconfig 放在 `deploy/k8s/local/` 和 `deploy/k8s/kubeconfig/`（已 gitignore，不提交）。原平台共享 PVC 模式（`SharedPvcK8sWorkspaceManager`）尚未移植到本平台适配层。
+  - 生产 K8s 部署参考原平台 `Docker-agentscope/内网部署指南.md`：在部署服务器按 `deploy/.env.prd` 模板填写 `deploy/.env`（`ENV=prd`、kubeconfig 路径、沙箱镜像、StorageClass 与资源规格；OceanBase 与平台同机随 compose 一起部署，platform 硬依赖 OceanBase healthcheck；如需调整 Docker 内部网段/容器地址可在 `.env` 中设置 `ADP_DOCKER_SUBNET`/`ADP_DOCKER_GATEWAY`/`OCEANBASE_IP`），构建沙箱镜像 `docker build -f deploy/k8s/Dockerfile.workspace -t <registry>/agentscope-k8s-workspace:latest .` 并推送私有仓库，部署服务器执行 `docker compose -f deploy/docker-compose.yml up -d` 即可一键启动平台与依赖，无需改代码。本地 Docker Desktop Kubernetes 联调脚本与 kubeconfig 放在 `deploy/k8s/local/` 和 `deploy/k8s/kubeconfig/`（已 gitignore，不提交）。原平台共享 PVC 模式（`SharedPvcK8sWorkspaceManager`）尚未移植到本平台适配层。
   - 后续切换 SDK 原生 OpenTrek 方案只需移除适配并改 `WORKSPACE_BACKEND=opentrek_http` 及相关配置。
   - 内置 `_agent-creator` 与 `create_agent_app` 成员默认写入平台 workspace 配置；成员 `workspace=false` 时写入空配置块。
 - **文件与产物**：未配置 OSS 时上传落平台本地存储，并由统一文件端口按会话写入 workspace `inputs/`（本地目录或 K8s 沙箱）；产物清单与下载经 `/api/workspace/files` 门面读取 `outputs/`（`opentrek_http` 走 SDK 原生会话文件接口）。配置 `OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET`、`OSS_BUCKET_NAME` 后同时走 SDK 原生多模态上传与 `fetch_attachment_to_sandbox`。

@@ -426,6 +426,24 @@ async def update_agent(
         raise _as_http_error(exc) from exc
 
 
+@router.get("/{agent_code}/versions")
+async def list_agent_versions(agent_code: str, request: Request) -> dict[str, Any]:
+    """单智能体的版本列表与开发态/正式态指针，供智能体开发列表使用。"""
+    code = _agent_code(agent_code)
+    await _require_owner(code, request)
+    service = _version_service()
+    scene_code = await resolve_agent_scene_code(code)
+    published_no = await service.published_version_no(code)
+    active_no = await service.active_version_no(code, scene_code=scene_code)
+    return {
+        "agent_code": code,
+        "scene_code": scene_code,
+        "active_version_no": active_no,
+        "published_version_no": published_no,
+        "items": await service.list_versions(code),
+    }
+
+
 @router.post("/{agent_code}/version/record")
 async def record_agent_version(agent_code: str, request: Request) -> dict[str, Any]:
     """配置更新后按归属场景码记录版本；未绑定 ELLM 凭证则归公开作用域。"""

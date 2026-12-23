@@ -321,6 +321,22 @@ class MySqlRepository:
         )
         return [dict(row) for row in result.mappings().all()]
 
+    async def mark_version_published(
+        self, agent_code: str, version_no: str
+    ) -> None:
+        """把指定版本设为该智能体唯一正式版本；历史版本记录全部保留。"""
+        session = await self._ensure_session()
+        await session.execute(
+            self._sql()(
+                """
+                UPDATE platform_agent_version
+                SET published = CASE WHEN version_no = :version THEN 1 ELSE 0 END
+                WHERE agent_code = :code
+                """
+            ),
+            {"code": agent_code, "version": version_no},
+        )
+
     async def attach_package(
         self, agent_code: str, version_no: str, package: dict[str, Any]
     ) -> None:

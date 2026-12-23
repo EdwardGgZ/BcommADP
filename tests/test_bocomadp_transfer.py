@@ -6,7 +6,7 @@ import asyncio
 import unittest
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 from fastapi import FastAPI
@@ -15,6 +15,7 @@ from identity_support import install_test_identity
 from bocomadp.adapters.bocomagent.concurrency import concurrency_config
 from bocomadp.products import identity, market, transfer
 from bocomadp.products.store import InMemoryProductRepository
+from bocomadp.storage import InMemoryRepository
 from bocomadp.sdk.manage_client import ManageClientError
 
 
@@ -104,6 +105,20 @@ class TestConfigTransfer(unittest.TestCase):
                 return_value=self.repo,
             ),
             patch.object(transfer, "_manage_client", return_value=self.sdk),
+            patch.object(
+                market,
+                "_version_repository",
+                return_value=InMemoryRepository(),
+            ),
+            patch.object(
+                market,
+                "_version_service",
+                return_value=MagicMock(
+                    publish_approved=AsyncMock(
+                        return_value={"version_no": "v20261202.1"}
+                    )
+                ),
+            ),
             patch(
                 "bocomadp.adapters.bocomagent.concurrency.concurrency_config._redis",
                 new_callable=AsyncMock,

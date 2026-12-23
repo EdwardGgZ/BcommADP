@@ -4,8 +4,14 @@ services:
   oceanbase:
     image: quay.io/oceanbase/oceanbase-ce:4.4.2-lts
     container_name: bocomadp-oceanbase
+    # OceanBase 数据目录会持久化集群节点地址，容器重建后 IP 变化会导致无法选举 leader、
+    # SQL 永远停在 initializing。这里固定 compose 网络内的容器地址（非内网主机 IP，
+    # 默认值可按需在 deploy/.env 覆盖）。
     networks:
-      - bocomadp-net
+      bocomadp-net:
+        # 运行态集群元数据固化节点地址，重建后 IP 漂移会导致无法选主；
+        # 默认值即可，无需额外配置，仅网段冲突时可用 OCEANBASE_IP 覆盖。
+        ipv4_address: ${OCEANBASE_IP:-172.22.0.4}
     environment:
       MODE: mini
       # 不额外限制资源，使用镜像默认规格；本地与生产都先单独部署 OB 再启动平台
@@ -106,14 +112,13 @@ services:
       WORKSPACE_ENABLED: ${WORKSPACE_ENABLED:-true}
       WORKSPACE_BASEDIR: ${WORKSPACE_BASEDIR:-/tmp/finx-workspaces}
       # 沙箱后端二选一：本地 Docker 池 local_docker，远程沙箱服务 k8s/opentrek_http。
-      # 无容器隔离的 local 已不支持；生产部署（.env.prd）使用 k8s。
-      WORKSPACE_BACKEND: ${WORKSPACE_BACKEND:-local_docker}
+      WORKSPACE_BACKEND: ${WORKSPACE_BACKEND:-k8s}
       WORKSPACE_ISOLATION: ${WORKSPACE_ISOLATION:-session}
       # 统一容器配额：并发上限 = 容器数，启动全预热；默认 sit=10 / prd=80。
-      # 调试池默认 sit=8 / prd=2；单用户对话防刷默认不限。
+      # 调试池默认 sit=8 / prd=2；单用户单容器会话上限默认 3（0=不限）。
       ADP_MAX_CONTAINERS: ${ADP_MAX_CONTAINERS:-10}
       ADP_DEBUG_POOL_CONTAINERS: ${ADP_DEBUG_POOL_CONTAINERS:-8}
-      ADP_PER_USER_SESSIONS: ${ADP_PER_USER_SESSIONS:-0}
+      ADP_PER_USER_SESSIONS: ${ADP_PER_USER_SESSIONS:-3}
       # K8s 沙箱配置（WORKSPACE_BACKEND=k8s 时生效，本地 Docker Desktop 与云端 K8s 仅换 .env）
       ADP_K8S_KUBECONFIG: ${ADP_K8S_KUBECONFIG:-/app/kubeconfig/config}
       ADP_K8S_NAMESPACE: ${ADP_K8S_NAMESPACE:-agentscope}
@@ -163,12 +168,13 @@ services:
       KNOWLEDGE_API_BASE_URL: ${KNOWLEDGE_API_BASE_URL:-http://12.244.167.46/ELLM.ELLM-AICODE.V-1.0/searchKnowledgeStandard.do}
       KNOWLEDGE_USER_CODE: ${KNOWLEDGE_USER_CODE:-}
       KNOWLEDGE_PARAMS: '${KNOWLEDGE_PARAMS:-{"caller":"TEST_FAQ","spaceCodeList":["SP0000001"],"searchType":"0","textTopN":1,"vectorTopN":1}}'
+      # 用 `-` 而非 `:-`：本地 .env 显式留空可关闭内网动态换证，回退静态 key
       ELLM_SCENE_CODE: ${ELLM_SCENE_CODE-P2024146}
       ELLM_MICRO_APP_ENABLE: ${ELLM_MICRO_APP_ENABLE:-false}
-      ELLM_BASE_URL: ${ELLM_BASE_URL:-http://eaip-ellm-1.bocomm.com/ELLM.ELLM-ADAPTER.V-1.0/v1}
-      ELLM_API_KEY_URL: ${ELLM_API_KEY_URL:-http://eaip-ellm-1.bocomm.com/ELLM.ELLM-OMSERVICE.V-1.0/createSceneApiKey.do}
+      ELLM_BASE_URL: ${ELLM_BASE_URL-http://eaip-ellm-1.bocomm.com/ELLM.ELLM-ADAPTER.V-1.0/v1}
+      ELLM_API_KEY_URL: ${ELLM_API_KEY_URL-http://eaip-ellm-1.bocomm.com/ELLM.ELLM-OMSERVICE.V-1.0/createSceneApiKey.do}
       ELLM_API_KEY: ${ELLM_API_KEY:-}
-      ELLM_MODEL: ${ELLM_MODEL:-deepseek-flash}
+      ELLM_MODEL: ${ELLM_MODEL:-DeepSeek-V4-Flash}
       GUWP_BASE_URL: ${GUWP_BASE_URL:-}
       GUWP_MICRO_APP_ENABLE: ${GUWP_MICRO_APP_ENABLE:-true}
       JIAOXIN_SKILLHUB_BASE_URL: ${JIAOXIN_SKILLHUB_BASE_URL:-http://eaip-2.bocomm.com/EAGP.EAGP-BOCOMSKILL.V-1.0}
@@ -176,11 +182,11 @@ services:
       SKILLHUB_CHANNEL: ${SKILLHUB_CHANNEL:-aioffice}
     ports:
       - "8012:8012"
-    # 数据库是外部依赖，platform 不假设它由本 compose 同机拉起。
-    # 本地 OB 冷启动可能经历端口已开但 SQL 仍 initializing 的阶段；生产 OB
-    # 更可能部署在别的机器。就绪判断交给应用层 database_ready 探活，
-    # 因此不对 oceanbase 设 service_healthy 硬依赖（避免跨机器部署时卡死）。
+    # OceanBase 与 platform 随 compose 一起部署：等 OceanBase healthcheck 通过
+    # （SQL 可查询）后再启动 platform，避免冷启动端口已开但 SQL 仍 initializing。
     depends_on:
+      oceanbase:
+        condition: service_healthy
       redis:
         condition: service_healthy
       minio:

@@ -207,8 +207,14 @@ def apply_acquire(
     quota: int,
     sticky_ttl: float,
     now: float,
+    session_limit: int = 0,
 ) -> AcquireOutcome:
-    """执行一次原子 acquire 状态转移（调用方负责持久化）。"""
+    """执行一次原子 acquire 状态转移（调用方负责持久化）。
+
+    ``session_limit`` 是同一用户在同一容器内的会话数上限（0=不限）；粘滞
+    槽位达到上限后不再复用，继续走配额闸门占用新的空闲容器，使同用户同
+    智能体的第 N+1 个会话分配到另一个容器而非被拒绝。
+    """
     # 1) 已绑定会话：直接命中，避免跨副本重复占槽
     meta = sessions.get(session)
     if meta:
@@ -245,7 +251,7 @@ def apply_acquire(
             )
         sessions.pop(session, None)
 
-    # 2) 粘滞命中：同 owner + 同 user 仍持有且未超时
+    # 2) 粘滞命中：同 owner + 同 user 仍持有、未超时且容器内会话未达上限
     for slot in slots:
         _expire_lock(slot, now)
         if (
@@ -254,6 +260,7 @@ def apply_acquire(
             and slot.owner == owner
             and slot.owner_user == user
             and now - slot.last_active <= sticky_ttl
+            and (session_limit <= 0 or len(slot.sessions) < session_limit)
         ):
             slot.sessions[session] = agent
             slot.last_active = now
@@ -590,6 +597,7 @@ class SlotLedger:
         workspace_id: str,
         quota: int,
         sticky_ttl: float,
+        session_limit: int = 0,
     ) -> AcquireOutcome:  # pragma: no cover - 接口声明
         raise NotImplementedError
 
@@ -693,6 +701,7 @@ class MemorySlotLedger(SlotLedger):
         workspace_id: str,
         quota: int,
         sticky_ttl: float,
+        session_limit: int = 0,
     ) -> AcquireOutcome:
         async with self._lock:
             outcome = apply_acquire(
@@ -705,6 +714,7 @@ class MemorySlotLedger(SlotLedger):
                 workspace_id=workspace_id,
                 quota=quota,
                 sticky_ttl=sticky_ttl,
+                session_limit=session_limit,
                 now=float(self._clock()),
             )
             return outcome
@@ -1041,6 +1051,7 @@ class RedisSlotLedger(SlotLedger):
         workspace_id: str,
         quota: int,
         sticky_ttl: float,
+        session_limit: int = 0,
     ) -> AcquireOutcome:
         return await self._transact(
             lambda slots, sessions, now: apply_acquire(
@@ -1053,6 +1064,7 @@ class RedisSlotLedger(SlotLedger):
                 workspace_id=workspace_id,
                 quota=quota,
                 sticky_ttl=sticky_ttl,
+                session_limit=session_limit,
                 now=now,
             )
         )

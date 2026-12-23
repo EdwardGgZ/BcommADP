@@ -171,10 +171,66 @@ class AgentVersionService:
             payload["tools"] = item["tools"] or []
         return payload
 
-    async def switch(
-        self, scene_code: str, agent_code: str, version_no: str
+    async def publish_approved(
+        self,
+        agent_code: str,
+        *,
+        scene_code: str = "",
+        now: datetime | None = None,
     ) -> dict[str, Any]:
-        """按场景切换版本：快照写回同一 agent_code + 更新绑定。"""
+        """发布审核通过：记录一个新版本并设为正式对外版本。
+
+        历史版本只增不改，正式版本指针由本版本承担；之后开发列表切到
+        其他版本时，正式版本指针不动，智能体自动进入调试态。
+        """
+        from ..products.credentials import resolve_agent_scene_code
+
+        code = str(agent_code or "").strip()
+        scene = str(scene_code or "").strip() or await resolve_agent_scene_code(code)
+        version = await self.record_sdk_state(code, scene_code=scene, now=now)
+        if version is None:
+            raise AgentVersionServiceError(f"发布审核未能记录版本：{code}")
+        await self.repository.mark_version_published(code, version["version_no"])
+        await self.repository.commit()
+        return version
+
+    async def published_version_no(self, agent_code: str) -> str:
+        """该智能体当前的正式对外版本号；未发布返回空串。"""
+        versions = await self.repository.list_versions(agent_code)
+        published = [
+            str(item.get("version_no") or "")
+            for item in versions
+            if item.get("published")
+        ]
+        return published[-1] if published else ""
+
+    async def active_version_no(
+        self, agent_code: str, scene_code: str = ""
+    ) -> str:
+        """该智能体当前 SDK 生效（开发态）版本号。"""
+        versions = await self.repository.list_versions(agent_code)
+        if scene_code:
+            binding = await self.repository.get_binding(scene_code, agent_code)
+            if binding is not None:
+                return str(binding.get("version_no") or "")
+        for binding in await self.repository.list_bindings():
+            if str(binding.get("agent_code") or "") == agent_code:
+                return str(binding.get("version_no") or "")
+        return ""
+
+    async def switch(
+        self,
+        scene_code: str,
+        agent_code: str,
+        version_no: str,
+        *,
+        publish: bool = False,
+    ) -> dict[str, Any]:
+        """按场景切换版本：快照写回同一 agent_code + 更新绑定。
+
+        ``publish=True`` 仅用于运维管理切换正式对外版本；开发列表切换
+        传 ``False``，只改开发态生效版本，不碰正式版本指针。
+        """
         version = await self.repository.get_version(agent_code, version_no)
         if version is None:
             raise VersionError(f"version not found: {agent_code}@{version_no}")
@@ -203,6 +259,10 @@ class AgentVersionService:
             binding = await self.repository.bind_scene(
                 scene_code, agent_code, version_no
             )
+            if publish:
+                await self.repository.mark_version_published(
+                    agent_code, version_no
+                )
             await self.repository.commit()
         except Exception as exc:
             await self.repository.rollback()

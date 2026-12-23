@@ -314,3 +314,51 @@ class VersionServiceTests(TestCase):
         self.assertEqual(
             {item["agent_code"] for item in items}, {"agent-a", "agent-b"}
         )
+
+    def test_publish_approved_appends_version_and_marks_published(self) -> None:
+        async def scenario() -> tuple[list[dict], str, str]:
+            service = self._state_service()
+            await service.register(
+                "research_qa", self.SDK_ID, "问答", scene_code="s1", now=self.NOW
+            )
+            published = await service.publish_approved(
+                "research_qa", scene_code="s1", now=self.NOW
+            )
+            versions = await service.list_versions("research_qa")
+            return (
+                versions,
+                published["version_no"],
+                await service.published_version_no("research_qa"),
+            )
+
+        versions, published_no, pointer = asyncio.run(scenario())
+        self.assertEqual(published_no, "v20261202.2")
+        self.assertEqual(pointer, "v20261202.2")
+        self.assertEqual(len(versions), 2)
+        self.assertTrue(versions[-1]["published"])
+        self.assertFalse(versions[0]["published"])
+
+    def test_dev_switch_keeps_published_pointer(self) -> None:
+        async def scenario() -> tuple[str, str, str]:
+            service = self._state_service()
+            first = await service.register(
+                "research_qa", self.SDK_ID, "问答", scene_code="s1", now=self.NOW
+            )
+            second = await service.record(
+                "research_qa", {"name": "new"}, scene_code="s1", now=self.NOW
+            )
+            await service.repository.mark_version_published(
+                "research_qa", second["version_no"]
+            )
+            await service.switch("s1", "research_qa", first["version_no"])
+            active = await service.active_version_no("research_qa", "s1")
+            published = await service.published_version_no("research_qa")
+            await service.switch(
+                "s1", "research_qa", second["version_no"], publish=True
+            )
+            return active, published, await service.published_version_no("research_qa")
+
+        active, published, after_ops = asyncio.run(scenario())
+        self.assertEqual(active, "v20261202.1")
+        self.assertEqual(published, "v20261202.2")
+        self.assertEqual(after_ops, "v20261202.2")

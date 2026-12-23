@@ -56,13 +56,24 @@
 - THEN 各占一个调试容器（粘滞复用）
 - AND 第三个用户的调试会话被拒绝，业务场景不受影响
 
-### Requirement: 单用户防刷维度独立保留
-系统 MUST 保留独立于容器配额的 `per_user_sessions` 单用户同时对话数上限（0 表示不限），与容器闸门正交。
+### Requirement: 单用户单容器会话上限
+系统 MUST 保留 `per_user_sessions` 作为同一用户同一智能体在单个容器内的会话数上限（默认 3，0 表示不限）。槽位粘滞复用时 MUST 校验容器内已有会话数，达到上限后 MUST 跳过该容器并分配到另一个容器（受目标场景 `containers` 配额约束）；消息入口 MUST NOT 做用户级并发限流。
 
-#### Scenario: 单用户对话超限
-- GIVEN `per_user_sessions=3`
-- WHEN 某用户同时发起第 4 个对话
-- THEN 该对话被用户维度拒绝，即使目标场景仍有空闲容器
+#### Scenario: 单容器会话满上限后分配到新容器
+- GIVEN `per_user_sessions=3`、场景 `containers=2`
+- WHEN 同一用户对同一智能体依次开启 6 个会话
+- THEN 前 3 个会话落在第一个容器，第 4～6 个会话分配到第二个容器
+- AND 消息请求不被用户级限流拒绝
+
+#### Scenario: 场景容器配额不足时拒绝扩容
+- GIVEN `per_user_sessions=3`、场景 `containers=1`
+- WHEN 同一用户对同一智能体开启第 4 个会话
+- THEN 因场景容器配额已用尽而拒绝，不新建第二个容器
+
+#### Scenario: 上限为 0 表示不限
+- GIVEN `per_user_sessions=0`
+- WHEN 同一用户对同一智能体开启多个会话
+- THEN 均粘滞复用到同一容器
 
 ### Requirement: 并发配置字段收敛
 系统 MUST 把场景并发配置表达为单一 `containers` 字段；全局配置只暴露 `max_containers` / `debug_containers` / `per_user_sessions`，不再对外提供路数型与池总量型冗余变量。

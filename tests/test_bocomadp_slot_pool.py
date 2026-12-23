@@ -78,6 +78,57 @@ class SlotPoolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(s1.index, s2.index)
         self.assertEqual(set(s2.sessions), {"s1", "s2"})
 
+    async def test_session_limit_spills_to_second_container(self) -> None:
+        slots = []
+        for i in range(1, 7):
+            slots.append(
+                await self.pool.acquire(
+                    agent="agent-1",
+                    user="alice",
+                    session=f"s{i}",
+                    quota=2,
+                    session_limit=3,
+                )
+            )
+        # 每容器上限 3 个会话：1-3 落第一个容器，4-6 分配到第二个容器。
+        self.assertEqual({s.index for s in slots[:3]}, {slots[0].index})
+        self.assertEqual({s.index for s in slots[3:]}, {slots[3].index})
+        self.assertNotEqual(slots[0].index, slots[3].index)
+        self.assertEqual(len(slots[2].sessions), 3)
+        self.assertEqual(len(slots[5].sessions), 3)
+
+    async def test_session_limit_zero_is_unlimited(self) -> None:
+        slots = []
+        for i in range(1, 7):
+            slots.append(
+                await self.pool.acquire(
+                    agent="agent-1",
+                    user="alice",
+                    session=f"s{i}",
+                    session_limit=0,
+                )
+            )
+        self.assertEqual({s.index for s in slots}, {0})
+        self.assertEqual(len(slots[-1].sessions), 6)
+
+    async def test_session_limit_spill_requires_scene_quota(self) -> None:
+        for i in range(1, 4):
+            await self.pool.acquire(
+                agent="agent-1",
+                user="alice",
+                session=f"s{i}",
+                quota=1,
+                session_limit=3,
+            )
+        with self.assertRaises(SlotCapacityError):
+            await self.pool.acquire(
+                agent="agent-1",
+                user="alice",
+                session="s4",
+                quota=1,
+                session_limit=3,
+            )
+
     async def test_same_user_different_owner_uses_different_slot(self) -> None:
         s1 = await self.pool.acquire(
             agent="agent-1", user="alice", session="s1"
