@@ -681,6 +681,15 @@ def slot_mode_enabled() -> bool:
     return SessionSlotConfig.from_env().enabled
 
 
+def current_slot_runtime() -> SessionSlotWorkspace | None:
+    """返回已初始化的槽位运行态单例（只读探针，不触发构造）。
+
+    供监控/预警采样读取槽位账本快照；槽位模式关闭或尚未初始化时返回
+    None，调用方按"数据不可用"处理，不得据此创建运行态。
+    """
+    return _runtime
+
+
 async def prewarm_session_slots() -> dict[str, int]:
     """启动期预热槽位池（槽位模式开启时生效）。
 
@@ -774,6 +783,7 @@ __all__ = [
     "SessionSlotConfig",
     "SessionSlotWorkspace",
     "build_archive_store",
+    "current_slot_runtime",
     "slot_mode_enabled",
     "prewarm_session_slots",
     "get_session_slot_workspace",

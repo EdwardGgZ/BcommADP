@@ -25,7 +25,11 @@ setup_logging()
 from bocomagent.app.main import create_app  # noqa: E402
 from bocomagent.providers import EllmChatModel  # noqa: E402
 
-from bocomadp.bootstrap import assert_agent_factories, ensure_patch_ready  # noqa: E402
+from bocomadp.bootstrap import (  # noqa: E402
+    assert_agent_factories,
+    disable_openapi_docs,
+    ensure_patch_ready,
+)
 import bocomadp.adapters.bocomagent.startup  # noqa: E402,F401 —— 注册平台 StartupStep
 from bocomadp.capabilities import router as capabilities_router  # noqa: E402
 from bocomadp.products.credentials import router as credentials_router  # noqa: E402
@@ -41,6 +45,7 @@ from bocomadp.products.tts import router as tts_router  # noqa: E402
 from bocomadp.products.usage import router as usage_router  # noqa: E402
 from bocomadp.products.transfer import router as transfer_router  # noqa: E402
 from bocomadp.routers.agent import router as platform_agent_router  # noqa: E402
+from bocomadp.routers.alerts import router as platform_alerts_router  # noqa: E402
 from bocomadp.routers.monitor import router as platform_monitor_router  # noqa: E402
 from bocomadp.routers.scenarios import router as platform_scenarios_router  # noqa: E402
 from bocomadp.routers.versions import router as platform_versions_router  # noqa: E402
@@ -52,6 +57,7 @@ from bocomadp.adapters.bocomagent.workspace.workspace_k8s import (  # noqa: E402
 
 install_k8s_workspace_support()
 app = create_app()
+disable_openapi_docs(app)
 from bocomadp.adapters.bocomagent.concurrency.chat_concurrency_guard import (  # noqa: E402
     install_chat_concurrency_guard,
 )
@@ -61,6 +67,7 @@ app.include_router(platform_agent_router)
 app.include_router(platform_scenarios_router)
 app.include_router(platform_versions_router)
 app.include_router(platform_monitor_router)
+app.include_router(platform_alerts_router)
 
 # 平台产品能力门面：默认代理 SDK，可运行时切换后端
 app.include_router(capabilities_router)

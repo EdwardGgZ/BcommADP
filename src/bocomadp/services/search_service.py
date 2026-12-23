@@ -29,6 +29,22 @@ _RESULT_GROUPS = ("rerankResultList", "textGroupList", "vectorGroupList")
 _MAX_KEYWORD_LENGTH = 1000
 
 
+def _record_search_failure(channel: str, reason: str) -> None:
+    """知识库/FAQ/联网检索失败信号；采集层 fail-open，不影响检索降级返回。
+
+    未配置服务地址属于部署态缺失，不计入失败信号（否则未接入环境会持续告警）。
+    """
+    try:
+        from ..alerting import signals
+
+        signals.emit_counter(
+            signals.KIND_KNOWLEDGE_SEARCH_FAILED,
+            scope=f"global:{channel}:{reason}",
+        )
+    except Exception:  # noqa: BLE001 - 预警采集永不影响检索
+        logger.debug("search: emit failure signal failed", exc_info=True)
+
+
 def _result(
     *,
     available: bool,
@@ -195,8 +211,16 @@ class SearchService:
                 type(exc).__name__,
                 exc,
             )
+            _record_search_failure(
+                "faq" if faq_only else "knowledge", type(exc).__name__
+            )
             return _unavailable("知识检索服务不可用，请稍后重试或基于已知信息作答", text)
-        return _parse_knowledge_response(data, query=text, faq_only=faq_only)
+        result = _parse_knowledge_response(data, query=text, faq_only=faq_only)
+        if not result.get("available", False):
+            _record_search_failure(
+                "faq" if faq_only else "knowledge", "bad_response"
+            )
+        return result
 
     async def search_faq(
         self, query: str, *, user_code: str = ""
@@ -262,9 +286,11 @@ class SearchService:
                 type(exc).__name__,
                 exc,
             )
+            _record_search_failure("online", type(exc).__name__)
             return _unavailable("联网检索服务不可用，请稍后重试或基于已知信息作答", text)
         raw_items = data.get("results") if isinstance(data, dict) else None
         if not isinstance(raw_items, list):
+            _record_search_failure("online", "bad_response")
             return _unavailable("联网检索服务返回格式不符合约定", text)
         items: list[dict[str, Any]] = []
         for raw in raw_items:

@@ -47,6 +47,8 @@ TABLES: dict[str, str] = {
     "session_targets": "platform_session_targets",
     "usage_records": "platform_usage_records",
     "uploads": "platform_uploads",
+    "alert_rules": "platform_alert_rules",
+    "alert_events": "platform_alert_events",
 }
 
 # 各表实际列（由本模块 _DDL 幂等建表，历史 MySQL init 脚本已移除）。
@@ -110,6 +112,8 @@ _COLUMNS: dict[str, tuple[str, ...]] = {
     ),
     "usage_records": ("id", "user_id", "agent_code", "created_at", "updated_at", "payload"),
     "uploads": ("id", "user_id", "created_at", "updated_at", "payload"),
+    "alert_rules": ("id", "user_id", "created_at", "updated_at", "payload"),
+    "alert_events": ("id", "user_id", "created_at", "updated_at", "payload"),
 }
 
 
@@ -572,6 +576,17 @@ CREATE TABLE IF NOT EXISTS platform_uploads (
     id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
     created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
     payload JSON NOT NULL, PRIMARY KEY (id)
+);
+CREATE TABLE IF NOT EXISTS platform_alert_rules (
+    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
+    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
+    payload JSON NOT NULL, PRIMARY KEY (id)
+);
+CREATE TABLE IF NOT EXISTS platform_alert_events (
+    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
+    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
+    payload JSON NOT NULL, PRIMARY KEY (id),
+    KEY ix_pae_created (created_at), KEY ix_pae_updated (updated_at)
 );
 """
 

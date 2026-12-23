@@ -39,3 +39,40 @@ def assert_agent_factories() -> int:
     return count
 
 
+def disable_openapi_docs(app: object) -> None:
+    """禁用 FastAPI 自动生成的 OpenAPI / Swagger / ReDoc 文档端点。
+
+    SDK 的 ``create_app()`` 未关闭文档，且 ``AuthMiddleware`` 将 ``/docs``、
+    ``/openapi.json``、``/redoc`` 列入免认证白名单，未授权访问会泄露全部接口定义。
+    按迁移红线不改 whl，因此在平台入口装配阶段移除文档路由并关闭 schema 生成。
+    """
+    doc_route_names = {
+        "openapi",
+        "swagger_ui_html",
+        "swagger_ui_redirect",
+        "redoc_html",
+    }
+    doc_path_suffixes = (
+        "/openapi.json",
+        "/docs",
+        "/docs/oauth2-redirect",
+        "/redoc",
+    )
+
+    def _is_doc_route(route: object) -> bool:
+        if getattr(route, "name", None) in doc_route_names:
+            return True
+        path = getattr(route, "path", None)
+        return isinstance(path, str) and path.endswith(doc_path_suffixes)
+
+    app.routes[:] = [  # type: ignore[attr-defined]
+        route
+        for route in app.routes  # type: ignore[attr-defined]
+        if not _is_doc_route(route)
+    ]
+    app.openapi_url = None  # type: ignore[attr-defined]
+    app.docs_url = None  # type: ignore[attr-defined]
+    app.redoc_url = None  # type: ignore[attr-defined]
+    logger.info("已关闭 OpenAPI / Swagger / ReDoc 文档端点")
+
+

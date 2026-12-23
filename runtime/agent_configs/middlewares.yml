@@ -63,6 +63,13 @@ middlewares:
       # true = 额外打印开始日志（排查长耗时调用时开）
       log_start: false
 
+  - use: alert_probe
+    order: 110
+    scope: all
+    params:
+      # 关闭后本件不发射任何预警信号（预警采集总开关在 ADP_ALERT_ENABLED）
+      enabled: true
+
 # 按 Agent 覆盖：不写则所有 Agent 都装上面的件
 agents: {}
 # 例：

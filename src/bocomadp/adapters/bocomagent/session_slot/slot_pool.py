@@ -53,6 +53,19 @@ def _new_token() -> str:
     return uuid.uuid4().hex
 
 
+def _record_slot_throttled(owner: str, reason: str) -> None:
+    """槽位配额/容量拒绝信号（达到并发上限）；采集层 fail-open。"""
+    try:
+        from ....alerting import signals
+
+        signals.emit_counter(
+            signals.KIND_CONCURRENCY_THROTTLED,
+            scope=f"{owner or 'global'}:{reason}",
+        )
+    except Exception:  # noqa: BLE001 - 预警采集永不影响会话激活
+        logger.debug("slot pool: emit throttled signal failed", exc_info=True)
+
+
 class SlotPool:
     """固定数量槽位的粘滞复用管理器。
 
@@ -350,6 +363,7 @@ class SlotPool:
                 return slot
             if outcome.status == "quota":
                 self._inc_metric("acquire_failed")
+                _record_slot_throttled(owner, "quota")
                 raise SlotCapacityError(
                     outcome.message
                     or f"场景 {owner} 的容器配额已用尽（上限 {quota}）"
@@ -373,10 +387,12 @@ class SlotPool:
                 await self.rebuild(outcome.slot.index)
                 continue
             self._inc_metric("acquire_failed")
+            _record_slot_throttled(owner, "capacity")
             raise SlotCapacityError(
                 outcome.message or "无可用槽位（全部占用或损坏）"
             )
         self._inc_metric("acquire_failed")
+        _record_slot_throttled(owner, "capacity")
         raise SlotCapacityError("无可用槽位（全部占用或损坏）")
 
     async def session_slot(self, session: str) -> Slot | None:

@@ -184,3 +184,33 @@ class PlatformRuntimeStartup(StartupStep):
         from ...products.schedules import stop_scheduler
 
         await stop_scheduler()
+
+
+class AlertingStartup(StartupStep):
+    """启动平台预警告警周期评估任务（非关键步骤，失败不影响服务启动）。"""
+
+    name = "bocomadp.alerting"
+    description = "启动预警告警评估任务并播种默认规则"
+
+    def order(self) -> int:
+        # 平台运行态（1160）之后，规则仓储与并发热层均已就绪
+        return 1170
+
+    async def init(self, ctx: StartupContext) -> None:
+        from ...alerting.evaluator import get_evaluator
+        from ...alerting.rules import load_rules_versioned
+
+        try:
+            await load_rules_versioned()
+        except Exception:  # noqa: BLE001 - 播种失败只告警，评估器仍用内置规则
+            import logging
+
+            logging.getLogger("bocomadp.alerting").warning(
+                "alerting: seed default rules failed", exc_info=True
+            )
+        get_evaluator().start()
+
+    async def shutdown(self, ctx: StartupContext) -> None:
+        from ...alerting.evaluator import get_evaluator
+
+        await get_evaluator().stop()

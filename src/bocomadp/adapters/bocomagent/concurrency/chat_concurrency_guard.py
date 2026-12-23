@@ -104,6 +104,28 @@ _MESSAGES = {
 }
 
 
+def _record_throttled(scope: str) -> None:
+    """并发被拒信号（达到并发上限）；采集层 fail-open，不影响主流程。"""
+    try:
+        from ....alerting import signals
+
+        signals.emit_counter(signals.KIND_CONCURRENCY_THROTTLED, scope=scope)
+    except Exception:  # noqa: BLE001 - 预警采集永不影响对话
+        logger.debug("chat guard: emit throttled signal failed", exc_info=True)
+
+
+def _record_fail_open(stage: str) -> None:
+    """闸机异常导致限流失效放行信号（限流实际失效，必须可被发现）。"""
+    try:
+        from ....alerting import signals
+
+        signals.emit_counter(
+            signals.KIND_CONCURRENCY_FAIL_OPEN, scope=f"global:{stage}"
+        )
+    except Exception:  # noqa: BLE001
+        logger.debug("chat guard: emit fail-open signal failed", exc_info=True)
+
+
 @dataclass(frozen=True)
 class ConcurrencySlot:
     """一次聊天请求的用户级防刷名额。
@@ -185,6 +207,7 @@ class ChatConcurrencyGuard:
                 "chat guard: read per-user limit failed, fail-open",
                 exc_info=True,
             )
+            _record_fail_open("read_limit")
             return 0
 
     async def resolve(self, user_id: str, member: str) -> ConcurrencySlot:
@@ -198,6 +221,8 @@ class ChatConcurrencyGuard:
         """原子占位；返回 'user' 表示超限，None 表示放行（异常 fail-open）。"""
         client = await self._redis()
         if client is None:
+            # Redis 不可用 = 限流实际失效，必须留信号（否则静默放行无人知晓）。
+            _record_fail_open("redis_unavailable")
             return None
         try:
             result = await client.eval(
@@ -216,6 +241,7 @@ class ChatConcurrencyGuard:
             logger.warning(
                 "chat guard: acquire failed, fail-open", exc_info=True
             )
+            _record_fail_open("acquire")
             return None
 
     async def refresh(self, slot: ConcurrencySlot) -> None:
@@ -662,6 +688,9 @@ class ChatConcurrencyGuardMiddleware:
                     target_code,
                     session_id,
                     _header(scope, "x-user-id") or "-",
+                )
+                _record_throttled(
+                    f"user:{_header(scope, 'x-user-id') or 'anonymous'}"
                 )
                 await _send_json(send, _throttled_body(reason))
                 return
