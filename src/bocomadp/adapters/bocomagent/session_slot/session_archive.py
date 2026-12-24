@@ -29,8 +29,10 @@ from typing import Protocol, runtime_checkable
 
 logger = logging.getLogger("bocomadp.adapters.session_archive")
 
-#: 路径片段白名单：字母数字与少量安全符号，禁止 / \ 与 .. 穿越。
-_SAFE_SEGMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+#: 路径片段白名单：字母数字/下划线开头与少量安全符号，禁止 / \ 与 .. 穿越。
+#: 下划线开头用于平台内部智能体码（如 ``_agent-creator``；以点开头仍禁止，
+#: 避免与归档内部隐藏目录冲突）。
+_SAFE_SEGMENT = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
 
 
 def safe_segment(value: str) -> str:

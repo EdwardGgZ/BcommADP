@@ -17,7 +17,6 @@ from ..scenarios import UNSCOPED_SCENE, generated_agent_code
 from ..sdk.manage_client import ManageClient, ManageClientError
 from ..services.agent_service import AgentService, AgentServiceError
 from ..services.skill_service import SkillService, SkillServiceError
-from .credentials import record_first_version
 from .orchestration import (
     EXECUTABLE_PATTERNS,
     MAX_ROUNDS_PATTERNS,
@@ -237,7 +236,6 @@ async def _create_member(
             raise
         try:
             await service.update_profile(candidate, profile)
-            await record_first_version(candidate)
             if private_skills and operator:
                 await skill_service.replace_private_bindings(
                     operator, candidate, private_skills

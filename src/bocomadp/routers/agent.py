@@ -361,15 +361,12 @@ async def _record_after_change(
 async def _after_create(
     agent_code: str, scene_code: str, operator: str
 ) -> None:
-    """创建/复制成功后的平台侧收尾：场景凭证绑定与首版本记录。"""
+    """创建/复制成功后的平台侧收尾：场景凭证绑定。
+
+    未发布智能体处于调试阶段，版本号由发布审批通过时首次产生。
+    """
     if scene_code != UNSCOPED_SCENE:
         await bind_scene(agent_code, scene_code, user_id=operator)
-    try:
-        await _version_service().record_sdk_state(
-            agent_code, scene_code=scene_code
-        )
-    except AgentVersionServiceError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @router.post("")
@@ -498,7 +495,7 @@ async def record_agent_version(agent_code: str, request: Request) -> dict[str, A
     except AgentVersionServiceError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return {
-        "recorded": True,
+        "recorded": bool(version),
         "version_no": version["version_no"] if version else None,
     }
 

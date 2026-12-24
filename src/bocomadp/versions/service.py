@@ -125,16 +125,17 @@ class AgentVersionService:
         *,
         scene_code: str,
         now: datetime | None = None,
-        only_if_empty: bool = False,
+        for_publish: bool = False,
     ) -> dict[str, Any] | None:
         """读取 SDK 当前配置并落一个版本。
 
-        场景码由调用方从 ELLM 凭证解析。首次绑定场景码时传 only_if_empty，
-        只为尚无版本的智能体补记首版本；配置更新时按当前状态追加版本。
+        未发布智能体处于调试阶段，不产生版本号；仅发布审批通过
+        （``for_publish=True``）时创建首个正式版本，此后配置变更才追加
+        开发态版本。场景码由调用方从 ELLM 凭证解析。
         """
-        versions = await self.repository.list_versions(agent_code)
-        if only_if_empty and versions:
+        if not for_publish and not await self.published_version_no(agent_code):
             return None
+        versions = await self.repository.list_versions(agent_code)
         profile = await self.client.get_agent(agent_code)
         item = profile.get("item") if isinstance(profile, dict) else None
         item = item if isinstance(item, dict) else profile if isinstance(profile, dict) else {}
@@ -205,7 +206,9 @@ class AgentVersionService:
 
         code = str(agent_code or "").strip()
         scene = str(scene_code or "").strip() or await resolve_agent_scene_code(code)
-        version = await self.record_sdk_state(code, scene_code=scene, now=now)
+        version = await self.record_sdk_state(
+            code, scene_code=scene, now=now, for_publish=True
+        )
         if version is None:
             raise AgentVersionServiceError(f"发布审核未能记录版本：{code}")
         await self.repository.mark_version_published(code, version["version_no"])

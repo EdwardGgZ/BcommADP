@@ -27,6 +27,8 @@ MOCKS="faq guwp" ./start.sh      # 按需追加 FAQ 9400 / GUWP 9300
 
 平台本地进程访问 mock 使用 `127.0.0.1`；平台仍在容器中时用宿主机可达地址（如 `host.docker.internal`），不能直接用 `127.0.0.1`。
 
+`ellm` 转发内部真实模型需要上游 api-key：`start.sh` 未显式传入 `MOCK_ELLM_UPSTREAM_KEY` 时，会自动读取 git 忽略的 `deploy/.env` 中的 `ELLM_API_KEY`（源码不内置真实 key），也可用 `MOCK_ELLM_UPSTREAM_KEY=... ./start.sh` 覆盖。
+
 ## 相对上游的改造
 
 - `start.sh` 默认将 ELLM / Jiaoxin-MCP / FAQ / Memory 绑定到 `127.0.0.1`，可分别用 `MOCK_ELLM_HOST` / `MOCK_JIAOXIN_HOST` / `MOCK_FAQ_HOST` / `MOCK_MEMORY_HOST` 覆盖；GUWP / SkillHub 通过 `MOCK_GUWP_HOST` / `MOCK_SKILLHUB_HOST` 配置。平台在容器中访问本地 mock 时，需把对应 HOST 设为 `0.0.0.0` 或宿主机可达地址，平台侧 URL 用 `host.docker.internal`。

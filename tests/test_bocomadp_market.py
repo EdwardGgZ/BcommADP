@@ -220,11 +220,7 @@ class TestMarketReviewFlow(unittest.TestCase):
         self.repo = InMemoryProductRepository()
         self.sdk = _FakeAgentService()
         self.orchestrations = _FakeOrchestrationService(self.sdk)
-        self.version_codes: list[str] = []
         self.version_repo = InMemoryRepository()
-
-        async def record_version(agent_code: str) -> None:
-            self.version_codes.append(agent_code)
 
         version_client = MagicMock()
         version_client.get_agent = AsyncMock(
@@ -266,11 +262,6 @@ class TestMarketReviewFlow(unittest.TestCase):
                 agent_routes,
                 "_orchestration_service",
                 return_value=self.orchestrations,
-            ),
-            patch.object(
-                product_market,
-                "record_first_version",
-                new=AsyncMock(side_effect=record_version),
             ),
             patch.object(
                 product_market,
@@ -791,7 +782,7 @@ class TestMarketReviewFlow(unittest.TestCase):
         self.assertEqual(copied["name"], "模板助手-副本")
         self.assertEqual(copied["scene_code"], "")
         self.assertEqual(copied["created_by"], "bob")
-        self.assertIn(new_code, self.version_codes)
+        self.assertEqual(asyncio.run(self.version_repo.list_versions(new_code)), [])
         self.assertEqual(self.sdk.agents["tpl_agent"]["name"], "模板助手")
 
         second = self._use_template(created["id"], user="bob")
@@ -900,7 +891,7 @@ class TestMarketReviewFlow(unittest.TestCase):
         self.assertTrue(all(code.startswith("unscoped_") for code in new_codes))
         self.assertTrue(all(self.sdk.agents[code]["created_by"] == "bob" for code in new_codes))
         self.assertTrue(all(self.sdk.agents[code]["scene_code"] == "" for code in new_codes))
-        self.assertTrue(all(code in self.version_codes for code in new_codes))
+        self.assertTrue(all(asyncio.run(self.version_repo.list_versions(code)) == [] for code in new_codes))
         self.assertEqual(
             sorted(self.sdk.agents[code]["name"] for code in new_codes),
             sorted(["规划者-副本", "分析师-副本", "撰写者-副本"]),

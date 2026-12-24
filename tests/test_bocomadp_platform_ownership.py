@@ -829,7 +829,7 @@ class CredentialOwnershipTests(_BaseCase):
             ),
             patch.object(
                 product_credentials,
-                "record_first_version",
+                "_record_version",
                 new=AsyncMock(return_value=None),
             ),
         ):

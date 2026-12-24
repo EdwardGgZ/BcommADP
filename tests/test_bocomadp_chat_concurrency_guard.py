@@ -360,7 +360,7 @@ class PoolAffinityTests(unittest.TestCase):
         self.assertEqual(pool_class, "business")
         self.assertEqual(pool_owner, "prod-agent")
 
-    def test_production_workbench_uses_business_pool(self) -> None:
+    def test_workbench_uses_debug_pool(self) -> None:
         from bocomadp.adapters.bocomagent.concurrency import chat_concurrency_guard as guard_mod
 
         with patch.dict(os.environ, {"ENV": "prd"}):
@@ -369,8 +369,8 @@ class PoolAffinityTests(unittest.TestCase):
                     "agent", "_agent-creator", "alice"
                 )
             )
-        self.assertEqual(pool_class, "business")
-        self.assertEqual(pool_owner, "_agent-creator")
+        self.assertEqual(pool_class, "debug")
+        self.assertEqual(pool_owner, "debug")
 
     def test_orchestration_uses_business_pool(self) -> None:
         from bocomadp.adapters.bocomagent.concurrency import chat_concurrency_guard as guard_mod
@@ -416,6 +416,37 @@ class DebugAccessTests(unittest.TestCase):
     def tearDown(self) -> None:
         for item in self._patches:
             item.stop()
+
+    def test_builtin_agent_requires_authenticated_debug_access(self) -> None:
+        captured: list[dict] = []
+        resp = _request(
+            _make_app(captured=captured),
+            "POST",
+            "/api/sessions",
+            body={"agentCode": "_agent-creator"},
+        )
+        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(captured, [])
+
+    def test_builtin_agent_authenticated_user_uses_debug_pool(self) -> None:
+        captured: list[dict] = []
+        bind_mock = AsyncMock()
+        resp = _request(
+            _make_app(captured=captured),
+            "POST",
+            "/api/sessions?User=alice",
+            body={"agentCode": "_agent-creator"},
+            bind_mock=bind_mock,
+        )
+        self.assertEqual(resp.status_code, 201)
+        bind_mock.assert_awaited_once_with(
+            user_id="",
+            session_id="sess-new",
+            target_type="agent",
+            target_code="_agent-creator",
+            pool_class="debug",
+            pool_owner="debug",
+        )
 
     def test_external_session_create_rejected(self) -> None:
         captured: list[dict] = []

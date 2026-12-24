@@ -18,7 +18,6 @@ from fastapi import HTTPException, Request
 
 from ..config import PlatformSettings, SdkAdapterSettings
 from ..ids import (
-    AGENT_CREATOR_CODE,
     InvalidAgentCodeError,
     is_builtin_agent,
     normalize_agent_code,
@@ -26,7 +25,7 @@ from ..ids import (
 from ..scenarios import UNSCOPED_SCENE, generated_agent_code
 from ..sdk.manage_client import ManageClient, ManageClientError
 from ..services.agent_service import AgentService, AgentServiceError
-from .credentials import record_first_version, resolve_agent_scene_code
+from .credentials import resolve_agent_scene_code
 from .identity import (
     current_user,
     platform_router,
@@ -94,12 +93,12 @@ async def is_agent_published(agent_code: str) -> bool:
     同时满足：市场名单有 published 行，且当前生效版本等于正式对外版本。
     开发列表切到历史版本后生效版本与正式版本不一致，智能体自动进入
     调试态，只能从调试窗口访问，外部接口不可直接调用。
-    生产环境工作台助手不经市场发布，直接按业务目标处理。
+    平台内置助手（工作台智能体工厂 / 流程介绍助手）不进入市场发布体系，
+    始终按未发布的调试目标处理。
     """
     code = normalize_agent_code(agent_code)
-    # 内置工作台助手不走上架审批，测试与生产均视为可直接调用
-    if code == AGENT_CREATOR_CODE:
-        return True
+    if is_builtin_agent(code):
+        return False
     try:
         records = await get_product_repository().list(
             MARKET, filters={"agent_code": code}
@@ -1116,7 +1115,6 @@ async def _copy_template_agent(
             raise HTTPException(status_code=502, detail=exc.detail) from exc
         except AgentServiceError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        await record_first_version(candidate)
         return candidate, result
     raise HTTPException(
         status_code=409, detail=f"agent_code 生成冲突：{initial}"
@@ -1155,7 +1153,6 @@ async def _create_agent_from_snapshot(
             raise HTTPException(status_code=502, detail=exc.detail) from exc
         except AgentServiceError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        await record_first_version(candidate)
         return candidate, result
     raise HTTPException(
         status_code=409, detail=f"agent_code 生成冲突：{initial}"

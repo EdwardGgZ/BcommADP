@@ -182,20 +182,21 @@ class VersionServiceTests(TestCase):
         with self.assertRaises(VersionError):
             asyncio.run(scenario())
 
-    def test_unscoped_scene_records_first_version(self) -> None:
+    def test_publish_creates_first_version_in_unscoped_scene(self) -> None:
         from bocomadp.scenarios import UNSCOPED_SCENE
 
-        async def scenario() -> tuple[dict, dict | None]:
+        async def scenario() -> tuple[dict, dict | None, str]:
             service = self._state_service()
-            version = await service.record_sdk_state(
+            version = await service.publish_approved(
                 "new_agent", scene_code=UNSCOPED_SCENE, now=self.NOW
             )
             binding = await service.binding(UNSCOPED_SCENE, "new_agent")
-            return version, binding
+            return version, binding, await service.published_version_no("new_agent")
 
-        version, binding = asyncio.run(scenario())
+        version, binding, pointer = asyncio.run(scenario())
         self.assertEqual(version["version_no"], "v20261202.1")
         self.assertEqual(version["scene_code"], UNSCOPED_SCENE)
+        self.assertEqual(pointer, "v20261202.1")
         self.assertEqual(binding["version_no"], "v20261202.1")
 
     def test_scene_versions_include_unscoped_agents(self) -> None:
@@ -257,32 +258,23 @@ class VersionServiceTests(TestCase):
         )
         return AgentVersionService(client, InMemoryRepository())
 
-    def test_record_sdk_state_backfills_once(self) -> None:
-        async def scenario() -> tuple[dict, dict | None, list[dict], dict | None]:
+    def test_unpublished_agent_records_no_version(self) -> None:
+        async def scenario() -> tuple[dict | None, list[dict]]:
             service = self._state_service()
-            first = await service.record_sdk_state(
-                "research_qa", scene_code="s1", now=self.NOW, only_if_empty=True
+            result = await service.record_sdk_state(
+                "research_qa", scene_code="s1", now=self.NOW
             )
-            again = await service.record_sdk_state(
-                "research_qa", scene_code="s1", now=self.NOW, only_if_empty=True
-            )
-            versions = await service.list_versions("research_qa")
-            snapshot = await service.repository.get_version(
-                "research_qa", first["version_no"]
-            )
-            return first, again, versions, snapshot
+            return result, await service.list_versions("research_qa")
 
-        first, again, versions, snapshot = asyncio.run(scenario())
-        self.assertEqual(first["version_no"], "v20261202.1")
-        self.assertIsNone(again)
-        self.assertEqual(len(versions), 1)
-        self.assertIn("package", snapshot)
+        result, versions = asyncio.run(scenario())
+        self.assertIsNone(result)
+        self.assertEqual(versions, [])
 
-    def test_record_sdk_state_appends_version_on_update(self) -> None:
+    def test_record_sdk_state_appends_version_after_publish(self) -> None:
         async def scenario() -> tuple[dict, dict | None]:
             service = self._state_service()
-            await service.register(
-                "research_qa", self.SDK_ID, "问答", scene_code="s1", now=self.NOW
+            await service.publish_approved(
+                "research_qa", scene_code="s1", now=self.NOW
             )
             result = await service.record_sdk_state(
                 "research_qa", scene_code="s1", now=self.NOW
@@ -315,12 +307,9 @@ class VersionServiceTests(TestCase):
             {item["agent_code"] for item in items}, {"agent-a", "agent-b"}
         )
 
-    def test_publish_approved_appends_version_and_marks_published(self) -> None:
+    def test_publish_approved_creates_first_published_version(self) -> None:
         async def scenario() -> tuple[list[dict], str, str]:
             service = self._state_service()
-            await service.register(
-                "research_qa", self.SDK_ID, "问答", scene_code="s1", now=self.NOW
-            )
             published = await service.publish_approved(
                 "research_qa", scene_code="s1", now=self.NOW
             )
@@ -332,8 +321,24 @@ class VersionServiceTests(TestCase):
             )
 
         versions, published_no, pointer = asyncio.run(scenario())
+        self.assertEqual(published_no, "v20261202.1")
+        self.assertEqual(pointer, "v20261202.1")
+        self.assertEqual(len(versions), 1)
+        self.assertTrue(versions[0]["published"])
+
+    def test_republish_keeps_history_and_marks_new_published(self) -> None:
+        async def scenario() -> tuple[list[dict], str]:
+            service = self._state_service()
+            await service.publish_approved(
+                "research_qa", scene_code="s1", now=self.NOW
+            )
+            second = await service.publish_approved(
+                "research_qa", scene_code="s1", now=self.NOW
+            )
+            return await service.list_versions("research_qa"), second["version_no"]
+
+        versions, published_no = asyncio.run(scenario())
         self.assertEqual(published_no, "v20261202.2")
-        self.assertEqual(pointer, "v20261202.2")
         self.assertEqual(len(versions), 2)
         self.assertTrue(versions[-1]["published"])
         self.assertFalse(versions[0]["published"])
@@ -380,7 +385,7 @@ class VersionServiceTests(TestCase):
                     result={"format_version": 1, "agents": [snapshot]},
                 )
             )
-            record = await service.record_sdk_state(
+            record = await service.publish_approved(
                 "research_qa", scene_code="s1", now=self.NOW
             )
             stored = await service.repository.get_version(

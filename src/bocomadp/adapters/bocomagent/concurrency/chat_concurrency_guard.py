@@ -149,12 +149,15 @@ async def _scope_operator(scope: Scope) -> str:
 
 
 async def _allow_debug_access(scope: Scope, agent_code: str) -> bool:
-    """调试态智能体仅允许 owner 或审核员/管理员访问。
+    """调试态智能体访问校验（未发布 / 开发态与正式版本不一致）。
 
-    外部接口无可信身份（无 guwpToken / ?User=）或普通用户身份一律拒绝，
-    避免调试窗口中的未发布/回退版本智能体被外部直接调用。
+    无可信身份（无 guwpToken / ?User=）一律拒绝，避免调试窗口中的未发布
+    智能体被外部直接调用。平台内置工作台助手未发布到市场，但属于平台统一
+    能力，任意已登录用户可在调试窗口使用；普通草稿智能体仅 owner 或审核员/
+    管理员可访问。
     """
     from ....config import SdkAdapterSettings
+    from ....ids import is_builtin_agent
     from ....products.identity import is_reviewer
     from ....products.ownership import agent_owner
     from ....sdk.manage_client import ManageClient
@@ -163,6 +166,8 @@ async def _allow_debug_access(scope: Scope, agent_code: str) -> bool:
     operator = await _scope_operator(scope)
     if not operator:
         return False
+    if is_builtin_agent(agent_code):
+        return True
     try:
         if await is_reviewer(operator):
             return True
@@ -191,7 +196,7 @@ def _debug_forbidden_body() -> bytes:
 async def _require_callable_target(
     scope: Scope, target_type: str, target_code: str
 ) -> bool:
-    """非业务可调用目标必须经调试窗口身份校验，否则拒绝外部调用。"""
+    """已发布目标可直接调用；其余智能体（含内置助手）按调试态校验身份。"""
     if target_type != TARGET_AGENT:
         return True
     from ....products.market import is_agent_published
