@@ -56,10 +56,12 @@ def _skill_service() -> SkillService:
 def _frontend_skill_view(item: dict[str, Any]) -> dict[str, Any]:
     """平台内部技能视图转前端技能页面契约。"""
     code = item.get("skill_code") or ""
+    from .tool_names import SKILL_DISPLAY_NAMES
+
     return {
         "id": code,
         "name": code,
-        "displayName": item.get("skill_name") or code,
+        "displayName": SKILL_DISPLAY_NAMES.get(code) or item.get("skill_name") or code,
         "description": item.get("description", ""),
         "status": item.get("status", "ONLINE"),
         "enabled": bool(item.get("enabled", True)),

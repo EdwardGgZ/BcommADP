@@ -31,7 +31,7 @@ from ..sdk.manage_client import ManageClient, ManageClientError
 
 logger = logging.getLogger("bocomadp.skill_service")
 
-SKILL_CODE_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,99}$")
+SKILL_CODE_RE = re.compile(r"^\w[\w-]{0,99}$")
 SKILLS_DOMAIN = "skills"
 AGENT_SKILLS_DOMAIN = "agent_skills"
 

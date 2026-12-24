@@ -168,6 +168,9 @@ services:
       KNOWLEDGE_API_BASE_URL: ${KNOWLEDGE_API_BASE_URL:-http://12.244.167.46/ELLM.ELLM-AICODE.V-1.0/searchKnowledgeStandard.do}
       KNOWLEDGE_USER_CODE: ${KNOWLEDGE_USER_CODE:-}
       KNOWLEDGE_PARAMS: '${KNOWLEDGE_PARAMS:-{"caller":"TEST_FAQ","spaceCodeList":["SP0000001"],"searchType":"0","textTopN":1,"vectorTopN":1}}'
+      KNOWLEDGE_SPACE_API_URL: ${KNOWLEDGE_SPACE_API_URL:-http://12.244.113.82/EUVD.EUVD-OPENAPI.V-1.0/queryPageKnSpace.do}
+      KNOWLEDGE_PERSONAL_CATEGORY_API_URL: ${KNOWLEDGE_PERSONAL_CATEGORY_API_URL:-http://12.244.113.82/EUVD.EUVD-OPENAPI.V-1.0/queryCategorysByPage.do}
+      CROSS_SEARCH_API_URL: ${CROSS_SEARCH_API_URL:-http://12.244.113.82/EUVD.EUVD-ADAPTER.V-1.0/searchKnowledgeStandard.do}
       # 用 `-` 而非 `:-`：本地 .env 显式留空可关闭内网动态换证，回退静态 key
       ELLM_SCENE_CODE: ${ELLM_SCENE_CODE-P2024146}
       ELLM_MICRO_APP_ENABLE: ${ELLM_MICRO_APP_ENABLE:-false}

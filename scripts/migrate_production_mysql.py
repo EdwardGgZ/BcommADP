@@ -219,14 +219,37 @@ def _map_mcp(row: dict[str, Any], user_code: str) -> dict[str, Any]:
 
 
 def _map_skill(row: dict[str, Any], user_code: str) -> dict[str, Any]:
+    """源 skills 行 -> 新平台私有技能记录（payload 对齐 SkillService）。
+
+    原平台 SkillRecord 存的是 ``display_name/description/markdown/hub_id`` 等
+    字段；新平台私有技能查看与运行期注入读取 ``skill_name/description/
+    markdown/files/source``，这里在迁移边界完成字段转换。
+    """
     payload = _json_load(row.get("payload"))
+    name = str(row.get("name") or payload.get("name") or "").strip()
+    markdown = str(payload.get("markdown") or "")
+    files = payload.get("files")
+    source = str(payload.get("source") or "").strip()
+    if not source:
+        source = "skillhub" if payload.get("hub_id") else "upload" if markdown else "legacy"
+    mapped = {
+        "skill_name": str(
+            payload.get("skill_name")
+            or payload.get("display_name")
+            or name
+        ).strip(),
+        "description": str(payload.get("description") or "").strip(),
+        "source": source,
+        "markdown": markdown,
+        "files": dict(files) if isinstance(files, dict) else {},
+    }
     return {
         "id": str(row["id"]),
         "user_id": user_code,
-        "name": str(row.get("name") or ""),
+        "name": name,
         "created_at": _iso(row.get("created_at")),
         "updated_at": _iso(row.get("updated_at")),
-        "payload": payload,
+        "payload": mapped,
     }
 
 

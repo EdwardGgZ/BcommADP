@@ -7,11 +7,15 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import unittest
 from typing import Any
+from unittest.mock import AsyncMock, patch
 
 import httpx
+from fastapi import FastAPI
+from identity_support import install_test_identity
 
 from bocomadp import (
     ManageClient,
@@ -19,6 +23,7 @@ from bocomadp import (
     SkillService,
     ToolService,
 )
+from bocomadp.products import tool_access
 
 SETTINGS = SdkAdapterSettings(base_url="http://sdk.test")
 PROFILE_URL = "http://sdk.test/api/manage/agents/agent-1/profile"
@@ -108,6 +113,177 @@ class TestBindingServices(unittest.TestCase):
                     },
                 ),
             ],
+        )
+
+
+class _ToolAccessManageClient:
+    async def list_local_tools(self) -> dict[str, Any]:
+        return {
+            "items": [
+                {"toolCode": "contact_search", "displayName": "通讯录查询"},
+                {"toolCode": "list_l2_graphs", "displayName": "说明文字"},
+            ]
+        }
+
+    async def list_resources(self, resource: str, **kwargs: Any) -> dict[str, Any]:
+        if resource == "tools":
+            return {
+                "items": [
+                    {
+                        "toolCode": "mcp-demo",
+                        "toolType": "mcp_http",
+                        "toolName": "演示 MCP",
+                    }
+                ]
+            }
+        return {"items": []}
+
+
+class _ToolAccessAgentService:
+    def __init__(self, client: Any) -> None:
+        self.agents: dict[str, dict[str, Any]] = {
+            "alice-agent": {
+                "agent_code": "alice-agent",
+                "name": "Alice 助手",
+                "created_by": "alice",
+            },
+            "bob-agent": {
+                "agent_code": "bob-agent",
+                "name": "Bob 助手",
+                "created_by": "bob",
+            },
+        }
+        self.profiles: dict[str, dict[str, Any]] = {
+            "alice-agent": {"agent": {"local_tools": []}, "tools": []},
+            "bob-agent": {"agent": {"local_tools": []}, "tools": []},
+        }
+        self.agent_updates: list[tuple[str, dict[str, Any]]] = []
+        self.profile_updates: list[tuple[str, dict[str, Any]]] = []
+
+    async def list_agents(self, **kwargs: Any) -> dict[str, Any]:
+        return {"items": list(self.agents.values()), "total": len(self.agents)}
+
+    async def get_profile(self, agent_code: str) -> dict[str, Any]:
+        return copy.deepcopy(self.profiles[agent_code])
+
+    async def update_agent(
+        self, agent_code: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        self.agent_updates.append((agent_code, dict(payload)))
+        self.profiles[agent_code]["agent"].update(payload)
+        return dict(self.agents[agent_code])
+
+    async def update_profile(
+        self, agent_code: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        self.profile_updates.append((agent_code, dict(payload)))
+        self.profiles[agent_code].update(payload)
+        return {"ok": True}
+
+
+class ToolAccessRouteTests(unittest.TestCase):
+    def _call(
+        self,
+        method: str,
+        path: str,
+        *,
+        user: str,
+        reviewer: bool = False,
+        json: dict[str, Any] | None = None,
+    ) -> tuple[httpx.Response, _ToolAccessManageClient, _ToolAccessAgentService]:
+        app = FastAPI()
+        install_test_identity(app)
+        app.include_router(tool_access.router)
+        client = _ToolAccessManageClient()
+        service = _ToolAccessAgentService(client)
+
+        async def run() -> httpx.Response:
+            with patch.object(
+                tool_access, "_client", return_value=client
+            ), patch.object(
+                tool_access, "AgentService", return_value=service
+            ), patch.object(
+                tool_access, "is_reviewer", new=AsyncMock(return_value=reviewer)
+            ), patch(
+                "bocomadp.versions.service.record_agent_version",
+                new=AsyncMock(return_value=None),
+            ):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app),
+                    base_url="http://test",
+                ) as http:
+                    return await http.request(
+                        method,
+                        path,
+                        headers={"X-User-ID": user},
+                        json=json,
+                    )
+
+        return asyncio.run(run()), client, service
+
+    def test_list_returns_chinese_display_names_and_bindings(self) -> None:
+        app = FastAPI()
+        install_test_identity(app)
+        app.include_router(tool_access.router)
+        client = _ToolAccessManageClient()
+        service = _ToolAccessAgentService(client)
+        service.profiles["alice-agent"]["agent"]["local_tools"] = ["contact_search"]
+
+        async def run() -> httpx.Response:
+            with patch.object(
+                tool_access, "_client", return_value=client
+            ), patch.object(
+                tool_access, "AgentService", return_value=service
+            ):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app),
+                    base_url="http://test",
+                ) as http:
+                    return await http.get(
+                        "/api/tool-access",
+                        headers={"X-User-ID": "alice"},
+                    )
+
+        response = asyncio.run(run())
+        self.assertEqual(response.status_code, 200)
+        items = {item["tool_code"]: item for item in response.json()["items"]}
+        self.assertEqual(items["contact_search"]["display_name"], "通讯录查询")
+        self.assertEqual(items["contact_search"]["agents"], ["alice-agent"])
+        self.assertEqual(items["list_l2_graphs"]["display_name"], "查看编排图列表")
+        self.assertEqual(items["mcp-demo"]["display_name"], "演示 MCP")
+
+    def test_owner_can_update_local_tool_and_reviewer_can_update_mcp(self) -> None:
+        response, _, service = self._call(
+            "PUT",
+            "/api/tool-access/local/contact_search",
+            user="alice",
+            json={"agents": ["alice-agent"]},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            service.agent_updates,
+            [("alice-agent", {"local_tools": ["contact_search"]})],
+        )
+        denied, _, _ = self._call(
+            "PUT",
+            "/api/tool-access/local/contact_search",
+            user="bob",
+            json={"agents": ["alice-agent"]},
+        )
+        self.assertEqual(denied.status_code, 403)
+        allowed, _, reviewer_service = self._call(
+            "PUT",
+            "/api/tool-access/mcp/mcp-demo",
+            user="admin",
+            reviewer=True,
+            json={"agents": ["alice-agent", "bob-agent"]},
+        )
+        self.assertEqual(allowed.status_code, 200)
+        self.assertEqual(allowed.json()["added"], ["alice-agent", "bob-agent"])
+        self.assertEqual(len(reviewer_service.profile_updates), 2)
+        self.assertEqual(
+            reviewer_service.profile_updates[0][1],
+            {"tools": ["mcp-demo"]},
         )
 
 

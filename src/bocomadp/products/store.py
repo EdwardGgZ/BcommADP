@@ -27,6 +27,8 @@ TABLES: dict[str, str] = {
     "credentials": "platform_credentials",
     "knowledge_bases": "platform_knowledge_bases",
     "knowledge_documents": "platform_knowledge_documents",
+    "cross_search_configs": "platform_cross_search_configs",
+    "cross_search_refs": "platform_cross_search_refs",
     "mcps": "platform_mcps",
     "skills": "platform_skills",
     "agent_skills": "platform_agent_skills",
@@ -57,6 +59,13 @@ _COLUMNS: dict[str, tuple[str, ...]] = {
     "knowledge_documents": (
         "id", "user_id", "knowledge_base_id", "status",
         "created_at", "updated_at", "payload",
+    ),
+    "cross_search_configs": (
+        "id", "user_id", "agent_code", "created_at", "updated_at", "payload",
+    ),
+    "cross_search_refs": (
+        "id", "user_id", "agent_code", "owner_user_code", "space_code",
+        "space_name", "created_at", "updated_at", "payload",
     ),
     "mcps": ("id", "user_id", "name", "created_at", "updated_at", "payload"),
     "skills": ("id", "user_id", "name", "created_at", "updated_at", "payload"),
@@ -274,6 +283,9 @@ class MySqlProductRepository:
             "action": record.get("action", ""),
             "config_type": record.get("config_type", ""),
             "credential_id": record.get("credential_id", ""),
+            "owner_user_code": record.get("owner_user_code", ""),
+            "space_code": record.get("space_code", ""),
+            "space_name": record.get("space_name", ""),
             "created_at": record.get("created_at", now_iso()),
             "updated_at": record.get("updated_at", now_iso()),
             "payload": _json(_payload(record)),
@@ -394,6 +406,7 @@ def _payload(record: dict[str, Any]) -> dict[str, Any]:
         "scene_code", "session_id", "skill_code", "intent_type",
         "knowledge_base_id", "status", "hub_id", "card_type", "action",
         "created_at", "updated_at", "config_type", "credential_id", "review_type",
+        "owner_user_code", "space_code", "space_name",
     }
     raw = record.get("payload")
     merged = dict(raw) if isinstance(raw, dict) else {}
@@ -452,6 +465,20 @@ CREATE TABLE IF NOT EXISTS platform_knowledge_documents (
     knowledge_base_id VARCHAR(255) NOT NULL, status VARCHAR(16) NOT NULL DEFAULT 'pending',
     created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
     payload JSON NOT NULL, PRIMARY KEY (id), KEY ix_pkd_kb (knowledge_base_id), KEY ix_pkd_status (status)
+);
+CREATE TABLE IF NOT EXISTS platform_cross_search_configs (
+    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL, agent_code VARCHAR(255) NOT NULL,
+    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
+    payload JSON NOT NULL, PRIMARY KEY (id), UNIQUE KEY uq_pcsc_agent (agent_code), KEY ix_pcsc_user (user_id)
+);
+CREATE TABLE IF NOT EXISTS platform_cross_search_refs (
+    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL, agent_code VARCHAR(255) NOT NULL,
+    owner_user_code VARCHAR(64) NOT NULL, space_code VARCHAR(128) NOT NULL,
+    space_name VARCHAR(255) NOT NULL DEFAULT '',
+    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
+    payload JSON NOT NULL, PRIMARY KEY (id),
+    UNIQUE KEY uq_pcsr (agent_code, owner_user_code, space_code),
+    KEY ix_pcsr_user (user_id), KEY ix_pcsr_agent (agent_code)
 );
 CREATE TABLE IF NOT EXISTS platform_mcps (
     id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL, name VARCHAR(255) NOT NULL,

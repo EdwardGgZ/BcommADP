@@ -60,8 +60,15 @@ async def register_platform_tools(agent_codes: list[str] | None = None) -> None:
     from .agent_manage_tools import TOOL_SPECS as AGENT_MANAGE_TOOL_SPECS
     from .skill_tools import TOOL_SPECS as SKILL_TOOL_SPECS
 
+    from .tool_names import set_tool_display_name, tool_display_name
+
     targets = agent_codes or [AGENT_CREATOR_CODE]
     runtime_tools = get_runtime_tools()
+    for name, func in (
+        (TOOL_NAME, knowledge_search),
+        (ONLINE_SEARCH_TOOL_NAME, online_search),
+    ):
+        set_tool_display_name(func, tool_display_name(name))
     await runtime_tools.register(
         TOOL_NAME,
         knowledge_search,
@@ -79,6 +86,7 @@ async def register_platform_tools(agent_codes: list[str] | None = None) -> None:
         json_schema=ONLINE_SEARCH_SCHEMA,
         agent_codes=targets,
     )
+    set_tool_display_name(create_agent_app, tool_display_name(CREATE_APP_TOOL_NAME))
     await runtime_tools.register(
         CREATE_APP_TOOL_NAME,
         create_agent_app,
@@ -91,6 +99,7 @@ async def register_platform_tools(agent_codes: list[str] | None = None) -> None:
         agent_codes=[AGENT_CREATOR_CODE],
     )
     for name, func, description, schema in SKILL_TOOL_SPECS:
+        set_tool_display_name(func, tool_display_name(name))
         await runtime_tools.register(
             name,
             func,
@@ -99,6 +108,7 @@ async def register_platform_tools(agent_codes: list[str] | None = None) -> None:
             agent_codes=[AGENT_CREATOR_CODE],
         )
     for name, func, description, schema in AGENT_MANAGE_TOOL_SPECS:
+        set_tool_display_name(func, tool_display_name(name))
         await runtime_tools.register(
             name,
             func,
@@ -106,13 +116,30 @@ async def register_platform_tools(agent_codes: list[str] | None = None) -> None:
             json_schema=schema,
             agent_codes=[AGENT_CREATOR_CODE],
         )
+    from .cross_search import (
+        CROSS_SEARCH_SCHEMA,
+        TOOL_DISPLAY_NAME as CROSS_SEARCH_DISPLAY_NAME,
+        TOOL_NAME as CROSS_SEARCH_TOOL_NAME,
+        cross_search,
+    )
     from .enterprise_tools.registration import register_enterprise_tools
 
+    set_tool_display_name(cross_search, CROSS_SEARCH_DISPLAY_NAME)
+    await runtime_tools.register(
+        CROSS_SEARCH_TOOL_NAME,
+        cross_search,
+        description=(
+            "跨知识搜索：按智能体配置和引用空间混合检索行内知识，"
+            "返回归一化后的知识片段"
+        ),
+        json_schema=CROSS_SEARCH_SCHEMA,
+    )
     enterprise_tools = await register_enterprise_tools(runtime_tools)
     registered = [
         TOOL_NAME,
         ONLINE_SEARCH_TOOL_NAME,
         CREATE_APP_TOOL_NAME,
+        CROSS_SEARCH_TOOL_NAME,
         *(spec[0] for spec in SKILL_TOOL_SPECS),
         *(spec[0] for spec in AGENT_MANAGE_TOOL_SPECS),
         *enterprise_tools,

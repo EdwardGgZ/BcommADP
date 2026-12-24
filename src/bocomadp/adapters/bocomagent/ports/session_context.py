@@ -28,6 +28,14 @@ class BocomAgentSessionContext:
     def session_id(self) -> str:
         return str(self._params().get("session_id") or "").strip()
 
+    def request_agent_code(self) -> str:
+        try:
+            from bocomagent.common.core.request_agent import get_request_agent
+
+            return str(get_request_agent() or "").strip()
+        except Exception:  # noqa: BLE001 - 上下文不可用时返回空
+            return ""
+
     def params(self) -> dict[str, str]:
         return self._params()
 

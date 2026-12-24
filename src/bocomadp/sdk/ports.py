@@ -137,6 +137,10 @@ class SessionContextPort(Protocol):
         """当前会话标识；缺失返回空串。"""
         ...
 
+    def request_agent_code(self) -> str:
+        """当前请求选中的智能体编码；缺失返回空串。"""
+        ...
+
     def params(self) -> dict[str, str]:
         """当前会话的全部服务端/透传参数（含 guwp_token 等）。"""
         ...

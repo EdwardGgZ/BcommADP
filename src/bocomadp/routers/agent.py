@@ -81,6 +81,21 @@ def _as_http_error(exc: Exception) -> HTTPException:
     raise exc
 
 
+def _with_skill_display_names(profile: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(profile, dict):
+        return profile
+    from ..products.tool_names import skill_display_name
+
+    skills = []
+    for item in profile.get("skills") or []:
+        if isinstance(item, dict):
+            code = str(item.get("skill_code") or item.get("skillCode") or "")
+            skills.append({**item, "display_name": skill_display_name(code)})
+        else:
+            skills.append(item)
+    return {**profile, "skills": skills}
+
+
 def _scene_code(payload: dict[str, Any]) -> str:
     try:
         return normalize_scene_code(payload.get("scene_code"))
@@ -210,9 +225,10 @@ async def get_agent_profile(agent_code: str, request: Request) -> dict[str, Any]
     """读取 SDK profile：基础配置 + 四块配置 + 技能/工具绑定。"""
     await _require_owner(agent_code, request)
     try:
-        return await _service().get_profile(agent_code)
+        profile = await _service().get_profile(agent_code)
     except (ManageClientError, AgentServiceError) as exc:
         raise _as_http_error(exc) from exc
+    return _with_skill_display_names(profile)
 
 
 @router.put("/{agent_code}/profile")
@@ -232,7 +248,9 @@ async def update_agent_profile(
 @router.get("/{agent_code}/skills")
 async def list_agent_skills(agent_code: str, request: Request) -> dict[str, Any]:
     operator, _ = await _require_owner(agent_code, request)
-    profile = await _service().get_profile(agent_code)
+    profile = _with_skill_display_names(
+        await _service().get_profile(agent_code)
+    )
     private_items = await _skill_service().list_bound_private(
         operator, agent_code
     )

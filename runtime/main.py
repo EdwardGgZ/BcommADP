@@ -29,6 +29,7 @@ from bocomadp.bootstrap import assert_agent_factories, ensure_patch_ready  # noq
 import bocomadp.adapters.bocomagent.startup  # noqa: E402,F401 —— 注册平台 StartupStep
 from bocomadp.capabilities import router as capabilities_router  # noqa: E402
 from bocomadp.products.credentials import router as credentials_router  # noqa: E402
+from bocomadp.products.cross_search import router as cross_search_router  # noqa: E402
 from bocomadp.products.knowledge import router as knowledge_router  # noqa: E402
 from bocomadp.products.identity import router as identity_router  # noqa: E402
 from bocomadp.products.market import router as market_router  # noqa: E402
@@ -40,6 +41,7 @@ from bocomadp.products.tools import router as tools_router  # noqa: E402
 from bocomadp.products.tts import router as tts_router  # noqa: E402
 from bocomadp.products.usage import router as usage_router  # noqa: E402
 from bocomadp.products.transfer import router as transfer_router  # noqa: E402
+from bocomadp.products.tool_access import router as tool_access_router  # noqa: E402
 from bocomadp.routers.agent import router as platform_agent_router  # noqa: E402
 from bocomadp.routers.monitor import router as platform_monitor_router  # noqa: E402
 from bocomadp.routers.scenarios import router as platform_scenarios_router  # noqa: E402
@@ -65,6 +67,7 @@ app.include_router(platform_monitor_router)
 # 平台产品能力门面：默认代理 SDK，可运行时切换后端
 app.include_router(capabilities_router)
 app.include_router(credentials_router)
+app.include_router(cross_search_router)
 app.include_router(knowledge_router)
 app.include_router(identity_router)
 app.include_router(market_router)
@@ -76,6 +79,7 @@ app.include_router(orchestration_router)
 app.include_router(usage_router)
 app.include_router(tts_router)
 app.include_router(transfer_router)
+app.include_router(tool_access_router)
 
 
 _models_dir = Path("./models")

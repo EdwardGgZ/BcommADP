@@ -114,41 +114,99 @@ class LegacySettingsMigrationTests(unittest.TestCase):
         self.assertEqual(local, ["contact_search", "exchange_rate", "read_tool_result"])
         self.assertEqual(mcp, ["browser-use"])
 
-    def test_build_knowledge_policy_from_legacy_config_and_refs(self) -> None:
+    def test_parse_legacy_cross_search_config_parses_json_lists(self) -> None:
         from bocomadp.products.legacy_migration import (
-            build_knowledge_policy,
-            merge_knowledge_policy,
+            parse_legacy_cross_search_config,
         )
 
-        policy = build_knowledge_policy(
+        config = parse_legacy_cross_search_config(
+            {
+                "user_code": "9501173",
+                "search_type": "0",
+                "space_code_list": '["SP00000011"]',
+                "team_space_code_list": "[]",
+                "psnl_space_code_id": "",
+                "psnl_category_id_list": "[]",
+                "customized_tag_list": '["标签A"]',
+                "text_top_n": 5,
+                "vector_top_n": None,
+            }
+        )
+        self.assertEqual(
+            config,
             {
                 "user_code": "9501173",
                 "search_type": "0",
                 "space_code_list": ["SP00000011"],
-                "team_space_code_list": ["SP00000012"],
+                "team_space_code_list": [],
+                "psnl_space_code_id": "",
+                "psnl_category_id_list": [],
+                "customized_tag_list": ["标签A"],
                 "text_top_n": 5,
-                "vector_top_n": 5,
-            },
-            [{"space_code": "SP00000013"}, {"space_code": "SP00000011"}],
-        )
-        self.assertEqual(
-            policy,
-            {
-                "enabled": True,
-                "space_codes": ["SP00000011", "SP00000012", "SP00000013"],
-                "user_code": "9501173",
-                "search_type": "0",
-                "text_top_n": 5,
-                "vector_top_n": 5,
+                "vector_top_n": None,
             },
         )
-        merged = merge_knowledge_policy(
-            {"enabled": True, "space_codes": ["SP00000001"], "search_type": "1"},
-            policy,
+
+    def test_skill_catalog_entries_and_codes_cover_custom_skills(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        from bocomadp.products.legacy_migration import (
+            build_skill_catalog,
+            load_agent_skill_entries,
+            resolve_skill_catalog_entry,
+            skill_code_from_name,
+            split_skill_reference,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "我的报表技能"
+            (folder / "scripts").mkdir(parents=True)
+            (folder / "SKILL.md").write_text(
+                "---\nname: 我的报表技能\ndescription: 生成报表\n---\n# 报表\n",
+                encoding="utf-8",
+            )
+            (folder / "scripts" / "run.py").write_text("print('ok')\n", encoding="utf-8")
+            catalog = build_skill_catalog(
+                tmp,
+                [
+                    {
+                        "name": "snapshot-skill",
+                        "payload": '{"display_name":"快照技能","description":"旧库","markdown":"# 旧库"}',
+                    }
+                ],
+            )
+            local = resolve_skill_catalog_entry(catalog, "bocom:我的报表技能")
+            self.assertIsNotNone(local)
+            self.assertEqual(local["name"], "我的报表技能")
+            self.assertEqual(local["description"], "生成报表")
+            self.assertEqual(sorted(local["files"]), ["scripts/run.py"])
+            snapshot = resolve_skill_catalog_entry(catalog, "snapshot-skill")
+            self.assertEqual(snapshot["name"], "快照技能")
+            self.assertEqual(snapshot["markdown"], "# 旧库")
+
+        entries = load_agent_skill_entries(
+            [
+                {
+                    "agent_id": "legacy-agent",
+                    "payload": {
+                        "skills": [
+                            {"type": "skillhub", "name": "bocom:我的报表技能"},
+                            {"type": "skillhub", "name": "bocom:我的报表技能"},
+                            {"type": "uploaded", "name": "本地技能"},
+                        ]
+                    },
+                }
+            ]
         )
         self.assertEqual(
-            merged["space_codes"],
-            ["SP00000001", "SP00000011", "SP00000012", "SP00000013"],
+            entries["legacy-agent"],
+            [
+                {"type": "skillhub", "name": "bocom:我的报表技能"},
+                {"type": "uploaded", "name": "本地技能"},
+            ],
         )
-        self.assertEqual(merged["search_type"], "0")
-        self.assertIsNone(build_knowledge_policy({"space_code_list": []}))
+        self.assertEqual(split_skill_reference("bocom:excel智能分析"), "excel智能分析")
+        self.assertEqual(skill_code_from_name("bocom:excel智能分析"), "excel智能分析")
+        self.assertEqual(skill_code_from_name("a/b c"), "a-b-c")
+        self.assertTrue(skill_code_from_name("!!!").startswith("legacy-"))
