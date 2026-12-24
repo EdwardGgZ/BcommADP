@@ -11,9 +11,12 @@ os.environ.setdefault("BOCOMADP_STORAGE_BACKEND", "memory")
 
 import httpx  # noqa: E402
 
+from bocomadp.alerting import agents as agents_mod  # noqa: E402
+from bocomadp.alerting import evaluator as evaluator_mod  # noqa: E402
 from bocomadp.alerting import metrics as metrics_mod  # noqa: E402
 from bocomadp.alerting import notifier as notifier_mod  # noqa: E402
 from bocomadp.alerting import rules as rules_mod  # noqa: E402
+from bocomadp.alerting import settings as settings_mod  # noqa: E402
 from bocomadp.alerting import signals as signals_mod  # noqa: E402
 from bocomadp.alerting import store as store_mod  # noqa: E402
 from bocomadp.alerting.config import AlertingSettings  # noqa: E402
@@ -56,6 +59,20 @@ class RuleModelTests(unittest.TestCase):
             "knowledge_search_failed",
         ):
             self.assertEqual(by_id[rule_id]["severity"], "critical")
+        self.assertNotIn("for_occurrences", rules[0])
+        self.assertNotIn("cooldown_minutes", rules[0])
+
+    def test_debounce_and_cooldown_fields_rejected(self) -> None:
+        base = {
+            "rule_id": "x",
+            "metric": "tool_call_failed",
+            "op": ">=",
+            "threshold": 1,
+        }
+        with self.assertRaises(rules_mod.RuleError):
+            rules_mod.validate_rule({**base, "for_occurrences": 2})
+        with self.assertRaises(rules_mod.RuleError):
+            rules_mod.validate_rule({**base, "cooldown_minutes": 10})
 
     def test_unknown_metric_and_field_rejected(self) -> None:
         with self.assertRaises(rules_mod.RuleError):
@@ -294,15 +311,35 @@ class SignalTests(_Base):
         self.assertEqual(counters["user:u1"], 1)
         self.assertAlmostEqual(gauges[""], 3500.0)
 
-    def test_notify_claim_cooldown(self) -> None:
-        async def run():
-            first = await signals_mod.claim_notify("fp", cooldown_seconds=60)
-            second = await signals_mod.claim_notify("fp", cooldown_seconds=60)
-            return first, second
+    def test_agent_code_of_tool_and_owner_scopes(self) -> None:
+        self.assertEqual(agent_code_of("agent:a1:tool:query"), "a1")
+        self.assertEqual(agent_code_of("a1:quota"), "a1")
+        self.assertEqual(agent_code_of("a1:capacity"), "a1")
+        self.assertEqual(agent_code_of("global:slot_quota"), "")
+        self.assertEqual(agent_code_of("orchestration:INTENT:quota"), "")
 
-        first, second = asyncio.run(run())
-        self.assertTrue(first)
-        self.assertFalse(second)
+
+# ── 运行期统计窗口配置 ────────────────────────────────────────────
+
+class AlertSettingsTests(_Base):
+    def test_window_minutes_persisted_and_used_by_collect(self) -> None:
+        async def run():
+            default = await settings_mod.load_window_minutes()
+            saved = await settings_mod.save_window_minutes(12)
+            loaded = await settings_mod.load_window_minutes()
+            snapshot = await metrics_mod.collect()
+            return default, saved, loaded, snapshot["window_minutes"]
+
+        default, saved, loaded, collected = asyncio.run(run())
+        self.assertEqual(default, 5)
+        self.assertEqual(saved, 12)
+        self.assertEqual(loaded, 12)
+        self.assertEqual(collected, 12)
+
+    def test_invalid_window_minutes_rejected(self) -> None:
+        for bad in (0, 1441, "abc", True, 1.5):
+            with self.assertRaises(settings_mod.SettingsError):
+                asyncio.run(settings_mod.save_window_minutes(bad))
 
 
 # ── 指标采样 ──────────────────────────────────────────────────────
@@ -344,7 +381,7 @@ class MetricsTests(_Base):
 # ── 告警状态 ──────────────────────────────────────────────────────
 
 class AlertStoreTests(_Base):
-    def test_lifecycle_open_resolve_ack_mute(self) -> None:
+    def test_lifecycle_open_resolve(self) -> None:
         rule = {
             "rule_id": "tool_call_failed",
             "name": "工具调用失败",
@@ -361,21 +398,16 @@ class AlertStoreTests(_Base):
                 scope="agent:a1",
                 value=1,
                 message="工具失败",
-                occurrences=1,
             )
             active = await store_mod.list_active()
-            acked = await store_mod.ack(alert["id"], operator="reviewer")
-            muted = await store_mod.mute(
-                alert["id"], operator="reviewer", minutes=30
-            )
             resolved = await store_mod.resolve("tool_call_failed:agent:a1")
             history = await store_mod.list_history(limit=10)
-            return alert, active, acked, muted, resolved, history
+            return alert, active, resolved, history
 
-        alert, active, acked, muted, resolved, history = asyncio.run(run())
+        alert, active, resolved, history = asyncio.run(run())
+        self.assertEqual(alert["status"], store_mod.STATUS_ACTIVE)
+        self.assertEqual(alert["agent_code"], "a1")
         self.assertEqual(len(active), 1)
-        self.assertEqual(acked["status"], store_mod.STATUS_ACKED)
-        self.assertEqual(muted["status"], store_mod.STATUS_MUTED)
         self.assertEqual(resolved["status"], store_mod.STATUS_RESOLVED)
         self.assertEqual(history["total"], 1)
         self.assertEqual(asyncio.run(store_mod.list_active()), [])
@@ -384,13 +416,13 @@ class AlertStoreTests(_Base):
         async def run():
             specs = (
                 ("tool_call_failed:agent:a1", "tool_call_failed", "tool_call_failed",
-                 "agent:a1", "critical"),
+                 "agent:a1", "critical", "客服助手"),
                 ("first_token_slow:agent:a1", "first_token_slow",
-                 "first_token_latency_ms", "agent:a1", "warning"),
+                 "first_token_latency_ms", "agent:a1", "warning", "客服助手"),
                 ("tool_call_failed:agent:b2", "tool_call_failed",
-                 "tool_call_failed", "agent:b2", "critical"),
+                 "tool_call_failed", "agent:b2", "critical", "财务助手"),
             )
-            for fp, rid, metric, scope, severity in specs:
+            for fp, rid, metric, scope, severity, agent_name in specs:
                 await store_mod.open_or_update(
                     fp,
                     rule={"rule_id": rid, "name": rid, "metric": metric,
@@ -398,7 +430,7 @@ class AlertStoreTests(_Base):
                     scope=scope,
                     value=1,
                     message="hit",
-                    occurrences=1,
+                    agent_name=agent_name,
                 )
             return {
                 "by_metric": await store_mod.list_history(metric="tool_call_failed"),
@@ -409,6 +441,9 @@ class AlertStoreTests(_Base):
                 "by_fp": await store_mod.list_history(
                     fingerprint="tool_call_failed:agent:b2"
                 ),
+                "by_agent_code": await store_mod.list_history(agent_code="a1"),
+                "by_agent_name": await store_mod.list_history(agent_name="客服"),
+                "by_agent_empty": await store_mod.list_history(agent_code="a1", agent_name="财务"),
                 "combined": await store_mod.list_history(
                     metric="tool_call_failed", scope="agent:a1", severity="critical"
                 ),
@@ -424,8 +459,13 @@ class AlertStoreTests(_Base):
         self.assertEqual(res["by_severity"]["total"], 1)
         self.assertEqual(res["by_rule"]["total"], 2)
         self.assertEqual(res["by_fp"]["total"], 1)
+        self.assertEqual(res["by_agent_code"]["total"], 2)
+        self.assertEqual(res["by_agent_name"]["total"], 2)
+        self.assertEqual(res["by_agent_empty"]["total"], 0)
         self.assertEqual(res["combined"]["total"], 1)
         self.assertEqual(res["combined"]["items"][0]["scope"], "agent:a1")
+        self.assertEqual(res["combined"]["items"][0]["agent_code"], "a1")
+        self.assertEqual(res["combined"]["items"][0]["agent_name"], "客服助手")
         self.assertEqual(res["paged"]["total"], 2)
         self.assertEqual(len(res["paged"]["items"]), 1)
 
@@ -446,7 +486,6 @@ class AlertStoreTests(_Base):
                 scope="agent:a1",
                 value=1,
                 message="m1",
-                occurrences=1,
             )
             second = await store_mod.open_or_update(
                 "loop_max_reached:agent:a1",
@@ -454,13 +493,13 @@ class AlertStoreTests(_Base):
                 scope="agent:a1",
                 value=2,
                 message="m2",
-                occurrences=2,
             )
             return first, second, await store_mod.list_active()
 
         first, second, active = asyncio.run(run())
         self.assertEqual(first["id"], second["id"])
-        self.assertEqual(second["occurrences"], 2)
+        self.assertEqual(second["value"], 2)
+        self.assertNotIn("occurrences", second)
         self.assertEqual(len(active), 1)
 
 
@@ -505,7 +544,7 @@ class NotifierTests(_Base):
         result = asyncio.run(
             notifier_mod.notify(
                 "alert.fired",
-                {"fingerprint": "fp2", "rule_id": "r", "cooldown_minutes": 1},
+                {"fingerprint": "fp2", "rule_id": "r"},
                 settings=AlertingSettings(webhook_url="http://hook.local/alert"),
                 transport=httpx.MockTransport(handler),
             )
@@ -525,7 +564,7 @@ class NotifierTests(_Base):
         async def run():
             settings = AlertingSettings(webhook_url="http://hook.local/alert")
             transport = httpx.MockTransport(handler)
-            alert = {"fingerprint": "fp3", "rule_id": "r", "cooldown_minutes": 0}
+            alert = {"fingerprint": "fp3", "rule_id": "r"}
             first = await notifier_mod.notify(
                 "alert.fired", alert, settings=settings, transport=transport
             )
@@ -551,9 +590,7 @@ def _rule(**overrides) -> dict:
         "metric": "concurrency_utilization",
         "op": ">=",
         "threshold": 0.8,
-        "for_occurrences": 2,
         "severity": "warning",
-        "cooldown_minutes": 10,
         "enabled": True,
         "description": "",
     }
@@ -590,6 +627,9 @@ class EvaluatorTests(_Base):
             notified.append({"event": event, "alert": alert})
             return True
 
+        async def fake_agent_name(code):
+            return {"agent-1": "智能体A", "a1": "智能体A"}.get(code, "")
+
         with patch.object(
             metrics_mod, "collect", new=AsyncMock(return_value=snapshot)
         ), patch.object(
@@ -598,20 +638,34 @@ class EvaluatorTests(_Base):
             new=AsyncMock(return_value=versioned),
         ), patch.object(
             notifier_mod, "notify", new=AsyncMock(side_effect=fake_notify)
+        ), patch.object(
+            evaluator_mod,
+            "resolve_agent_name",
+            new=AsyncMock(side_effect=fake_agent_name),
         ):
             result = asyncio.run(
                 self.evaluator.evaluate_once(dry_run=dry_run)
             )
         return result, notified
 
-    def test_consecutive_occurrences_required(self) -> None:
+    def test_first_hit_fires_immediately(self) -> None:
+        result, notified = self._run([_sample(0.9)])
+        self.assertEqual(len(result["fired"]), 1)
+        alert = result["fired"][0]
+        self.assertEqual(alert["rule_id"], "concurrency_near_limit")
+        self.assertEqual(alert["agent_code"], "agent-1")
+        self.assertEqual(alert["agent_name"], "智能体A")
+        self.assertNotIn("occurrences", alert)
+        self.assertEqual(notified[0]["event"], "alert.fired")
+
+    def test_repeat_hits_notify_without_cooldown(self) -> None:
         first, notified_first = self._run([_sample(0.9)])
-        self.assertEqual(first["fired"], [])
-        self.assertEqual(notified_first, [])
         second, notified_second = self._run([_sample(0.9)])
+        self.assertEqual(len(first["fired"]), 1)
         self.assertEqual(len(second["fired"]), 1)
-        self.assertEqual(second["fired"][0]["rule_id"], "concurrency_near_limit")
+        self.assertEqual(notified_first[0]["event"], "alert.fired")
         self.assertEqual(notified_second[0]["event"], "alert.fired")
+        self.assertEqual(len(asyncio.run(store_mod.list_active())), 1)
 
     def test_below_threshold_does_not_fire(self) -> None:
         result, notified = self._run([_sample(0.5)])
@@ -624,7 +678,6 @@ class EvaluatorTests(_Base):
         self.assertEqual(asyncio.run(store_mod.list_active()), [])
 
     def test_recovery_resolves_and_notifies(self) -> None:
-        self._run([_sample(0.9)])
         self._run([_sample(0.9)])
         result, notified = self._run([_sample(0.1)])
         self.assertEqual(len(result["resolved"]), 1)
@@ -640,22 +693,18 @@ class EvaluatorTests(_Base):
                 enabled=False,
             ),
         ]
-        first, _ = self._run([_sample(0.95)], rules=rules)
-        second, _ = self._run([_sample(0.95)], rules=rules)
-        self.assertEqual(first["fired"], [])
-        self.assertEqual(second["fired"], [])
+        result, _ = self._run([_sample(0.95)], rules=rules)
+        self.assertEqual(result["fired"], [])
 
     def test_agent_exception_threshold_applies(self) -> None:
         rules = [
             _rule(),
             _rule(scope="agent", agent_code="agent-1", threshold=0.95),
         ]
-        self._run([_sample(0.9)], rules=rules)
         result, _ = self._run([_sample(0.9)], rules=rules)
         self.assertEqual(result["fired"], [])
 
     def test_dry_run_writes_no_state(self) -> None:
-        self._run([_sample(0.9)])
         result, notified = self._run([_sample(0.9)], dry_run=True)
         self.assertTrue(result["dry_run"])
         self.assertEqual(len(result["fired"]), 1)
@@ -664,13 +713,11 @@ class EvaluatorTests(_Base):
 
     def test_data_unavailable_keeps_open_alerts(self) -> None:
         self._run([_sample(0.9)])
-        self._run([_sample(0.9)])
         result, _ = self._run([], available=False)
         self.assertEqual(result["resolved"], [])
         self.assertEqual(len(asyncio.run(store_mod.list_active())), 1)
 
     def test_stale_open_alert_auto_resolves(self) -> None:
-        self._run([_sample(0.9)])
         self._run([_sample(0.9)])
         result, _ = self._run([])
         self.assertEqual(len(result["resolved"]), 1)

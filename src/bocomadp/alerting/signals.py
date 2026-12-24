@@ -20,7 +20,7 @@ import logging
 import time
 from typing import Any
 
-from .config import AlertingSettings
+from . import settings as settings_mod
 
 logger = logging.getLogger("bocomadp.alerting.signals")
 
@@ -42,7 +42,6 @@ KIND_FIRST_TOKEN_LATENCY_MS = "first_token_latency_ms"
 #: 进程内降级桶：``(kind, scope, bucket) -> value``
 _LOCAL_COUNTERS: dict[tuple[str, str, int], float] = {}
 _LOCAL_GAUGES: dict[tuple[str, str, int], float] = {}
-_LOCAL_NOTIFIED: dict[str, float] = {}
 
 _MAX_LOCAL_BUCKETS = 4096
 
@@ -202,7 +201,7 @@ def _window_bounds(minutes: int) -> tuple[int, int]:
 
 async def window_counters(kind: str, *, minutes: int | None = None) -> dict[str, float]:
     """窗口内按 scope 汇总计数信号。"""
-    window = minutes or AlertingSettings.from_env().window_minutes
+    window = minutes or (await settings_mod.load_window_minutes())
     low, high = _window_bounds(window)
     totals: dict[str, float] = {}
     for (local_kind, scope, bucket), value in list(_LOCAL_COUNTERS.items()):
@@ -235,7 +234,7 @@ async def window_counters(kind: str, *, minutes: int | None = None) -> dict[str,
 
 async def window_gauges(kind: str, *, minutes: int | None = None) -> dict[str, float]:
     """窗口内按 scope 取水位/耗时最大值。"""
-    window = minutes or AlertingSettings.from_env().window_minutes
+    window = minutes or (await settings_mod.load_window_minutes())
     low, high = _window_bounds(window)
     peaks: dict[str, float] = {}
     for (local_kind, scope, bucket), value in list(_LOCAL_GAUGES.items()):
@@ -280,34 +279,10 @@ async def redis_available() -> bool:
         return False
 
 
-async def claim_notify(fingerprint: str, *, cooldown_seconds: float) -> bool:
-    """通知去重：抢到锁才允许发送。Redis 不可用退化为本副本冷却（宁可重复不漏报）。"""
-    now = time.time()
-    key = f"{PREFIX}:notified:{fingerprint}"
-    local_until = _LOCAL_NOTIFIED.get(fingerprint, 0.0)
-    if local_until > now:
-        return False
-    client = await _redis()
-    if client is None:
-        _LOCAL_NOTIFIED[fingerprint] = now + cooldown_seconds
-        return True
-    try:
-        claimed = await client.set(key, "1", nx=True, ex=int(max(1, cooldown_seconds)))
-        if claimed:
-            _LOCAL_NOTIFIED[fingerprint] = now + cooldown_seconds
-            return True
-        return False
-    except Exception:  # noqa: BLE001 - 去重层故障按本副本冷却处理
-        logger.debug("alerting: claim notify failed", exc_info=True)
-        _LOCAL_NOTIFIED[fingerprint] = now + cooldown_seconds
-        return True
-
-
 def reset_local() -> None:
-    """测试用：清空进程内降级桶与通知冷却。"""
+    """测试用：清空进程内降级桶。"""
     _LOCAL_COUNTERS.clear()
     _LOCAL_GAUGES.clear()
-    _LOCAL_NOTIFIED.clear()
 
 
 __all__ = [
@@ -319,7 +294,6 @@ __all__ = [
     "KIND_LOOP_UTILIZATION",
     "KIND_TOOL_CALL_FAILED",
     "PREFIX",
-    "claim_notify",
     "emit_counter",
     "emit_gauge",
     "incr",

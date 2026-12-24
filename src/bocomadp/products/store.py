@@ -49,6 +49,7 @@ TABLES: dict[str, str] = {
     "uploads": "platform_uploads",
     "alert_rules": "platform_alert_rules",
     "alert_events": "platform_alert_events",
+    "alert_settings": "platform_alert_settings",
 }
 
 # 各表实际列（由本模块 _DDL 幂等建表，历史 MySQL init 脚本已移除）。
@@ -114,6 +115,7 @@ _COLUMNS: dict[str, tuple[str, ...]] = {
     "uploads": ("id", "user_id", "created_at", "updated_at", "payload"),
     "alert_rules": ("id", "user_id", "created_at", "updated_at", "payload"),
     "alert_events": ("id", "user_id", "created_at", "updated_at", "payload"),
+    "alert_settings": ("id", "user_id", "created_at", "updated_at", "payload"),
 }
 
 
@@ -587,6 +589,11 @@ CREATE TABLE IF NOT EXISTS platform_alert_events (
     created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
     payload JSON NOT NULL, PRIMARY KEY (id),
     KEY ix_pae_created (created_at), KEY ix_pae_updated (updated_at)
+);
+CREATE TABLE IF NOT EXISTS platform_alert_settings (
+    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
+    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
+    payload JSON NOT NULL, PRIMARY KEY (id)
 );
 """
 

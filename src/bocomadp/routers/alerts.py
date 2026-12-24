@@ -1,4 +1,4 @@
-"""平台预警告警管理路由。
+"""平台预警告警管理路由（第一版：规则管理 + 历史告警）。
 
 读接口与写接口均要求运维权限（``require_operator`` = 审核员/管理员），
 与并发配置接口同一口径；普通用户不暴露预警数据。
@@ -7,9 +7,9 @@
 
 - 401 未认证（平台路由统一依赖）；
 - 403 无运维权限；
-- 404 规则/告警不存在；
+- 404 规则不存在；
 - 409 规则已存在 / 规则版本冲突；
-- 422 字段级校验失败（未知指标、越界阈值、改身份字段等）。
+- 422 字段级校验失败（未知指标、越界阈值、改身份字段、非法统计窗口等）。
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from fastapi import HTTPException, Query, Request
 
 from ..alerting import metrics as metrics_mod
 from ..alerting import rules as rules_mod
+from ..alerting import settings as settings_mod
 from ..alerting import store as store_mod
 from ..alerting.evaluator import get_evaluator
 from ..api import envelope
@@ -53,14 +54,16 @@ def _expected_version(
     return None
 
 
-# ── 告警查询 ──────────────────────────────────────────────────────
+def _rule_payload(payload: Any) -> Any:
+    """剥掉控制字段 ``expected_version``，只把规则字段交给规则模型校验。"""
+    if isinstance(payload, dict):
+        body = dict(payload)
+        body.pop("expected_version", None)
+        return body
+    return payload
 
-@router.get("/active")
-async def list_active_alerts(request: Request) -> dict[str, Any]:
-    await require_operator(request)
-    items = await store_mod.list_active()
-    return envelope({"items": items, "total": len(items)})
 
+# ── 历史告警 ─────────────────────────────────────────────────────
 
 @router.get("/history")
 async def list_alert_history(
@@ -73,6 +76,8 @@ async def list_alert_history(
     rule_id: str = Query(default=""),
     severity: str = Query(default=""),
     fingerprint: str = Query(default=""),
+    agent_code: str = Query(default=""),
+    agent_name: str = Query(default=""),
 ) -> dict[str, Any]:
     await require_operator(request)
     data = await store_mod.list_history(
@@ -84,59 +89,39 @@ async def list_alert_history(
         rule_id=rule_id,
         severity=severity,
         fingerprint=fingerprint,
+        agent_code=agent_code,
+        agent_name=agent_name,
     )
     return envelope(data)
 
 
-@router.get("/metrics")
-async def alert_metrics(request: Request) -> dict[str, Any]:
-    """当前指标快照（含 ``data_available``：共享信号层不可用时为 false）。"""
+# ── 运行期统计窗口配置 ────────────────────────────────────────────
+
+@router.get("/config")
+async def get_alert_config(request: Request) -> dict[str, Any]:
     await require_operator(request)
-    return envelope(await metrics_mod.collect())
+    return envelope(
+        {"window_minutes": await settings_mod.load_window_minutes()}
+    )
 
 
-@router.get("/metrics/catalog")
-async def alert_metric_catalog(request: Request) -> dict[str, Any]:
-    await require_operator(request)
-    return envelope({"metrics": metrics_mod.METRIC_CATALOG})
-
-
-# ── 告警处置 ──────────────────────────────────────────────────────
-
-@router.post("/{alert_id}/ack")
-async def ack_alert(alert_id: str, request: Request) -> dict[str, Any]:
-    operator = await require_operator(request)
-    alert = await store_mod.ack(alert_id, operator=operator)
-    if alert is None:
-        raise HTTPException(status_code=404, detail="活跃告警不存在")
-    return envelope(alert)
-
-
-@router.post("/{alert_id}/mute")
-async def mute_alert(
-    alert_id: str, payload: dict[str, Any], request: Request
+@router.post("/config")
+async def update_alert_config(
+    payload: dict[str, Any], request: Request
 ) -> dict[str, Any]:
-    operator = await require_operator(request)
-    try:
-        minutes = int(payload.get("minutes", 60))
-    except (TypeError, ValueError) as exc:
-        raise HTTPException(status_code=422, detail="minutes 必须是整数") from exc
-    if not 1 <= minutes <= 1440:
-        raise HTTPException(status_code=422, detail="minutes 需在 1~1440 之间")
-    alert = await store_mod.mute(alert_id, operator=operator, minutes=minutes)
-    if alert is None:
-        raise HTTPException(status_code=404, detail="活跃告警不存在")
-    return envelope(alert)
-
-
-@router.post("/evaluate")
-async def evaluate_now(request: Request) -> dict[str, Any]:
-    """手动触发一轮评估（写状态、发通知），用于变更窗口验证与排障。"""
     await require_operator(request)
-    return envelope(await get_evaluator().evaluate_once())
+    if not isinstance(payload, dict) or "window_minutes" not in payload:
+        raise HTTPException(status_code=422, detail="必须提供 window_minutes")
+    try:
+        saved = await settings_mod.save_window_minutes(
+            payload.get("window_minutes")
+        )
+    except settings_mod.SettingsError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return envelope({"window_minutes": saved})
 
 
-# ── 规则管理 ──────────────────────────────────────────────────────
+# ── 规则管理 ─────────────────────────────────────────────────────
 
 @router.get("/rules")
 async def list_rules(request: Request) -> dict[str, Any]:
@@ -157,7 +142,8 @@ async def create_rule(payload: dict[str, Any], request: Request) -> dict[str, An
     await require_operator(request)
     try:
         saved = await rules_mod.create_rule(
-            payload, expected_version=_expected_version(payload, None)
+            _rule_payload(payload),
+            expected_version=_expected_version(payload, None),
         )
     except Exception as exc:  # noqa: BLE001 - 统一映射为 HTTP 语义
         raise _rule_error(exc) from exc
@@ -211,7 +197,7 @@ async def patch_rule(
     try:
         saved = await rules_mod.patch_rule(
             rule_id,
-            payload,
+            _rule_payload(payload),
             agent_code=agent_code,
             expected_version=_expected_version(payload, expected_version),
         )

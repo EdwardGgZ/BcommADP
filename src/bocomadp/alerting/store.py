@@ -2,8 +2,8 @@
 
 一条记录 = 一个指纹（``rule_id:scope``）的一次生命周期：
 
-- ``status``：``active`` → ``acked`` / ``muted`` → ``resolved``；
-- 重复命中只更新"最近命中时间 / 当前值 / 连续命中次数"，不新建记录；
+- ``status``：``active`` → ``resolved``（历史数据可能保留 ``acked`` / ``muted``）；
+- 重复命中只更新"最近命中时间 / 当前值"，不新建记录；
 - 历史与活跃同表，接口按 ``status`` 过滤，避免两套存储口径漂移。
 
 DB 不可用时退化为进程内字典（接口仍可读，只是重启即失忆）。
@@ -15,6 +15,7 @@ import logging
 from typing import Any
 
 from ..products.store import get_product_repository, new_id, now_iso
+from .agents import agent_code_of
 from .config import AlertingSettings
 
 logger = logging.getLogger("bocomadp.alerting.store")
@@ -72,11 +73,14 @@ async def list_history(
     rule_id: str = "",
     severity: str = "",
     fingerprint: str = "",
+    agent_code: str = "",
+    agent_name: str = "",
 ) -> dict[str, Any]:
     """按任意维度组合过滤历史与活跃告警，过滤后排序再分页。
 
-    ``metric`` / ``status`` / ``rule_id`` / ``severity`` / ``fingerprint``
-    为精确匹配，``scope`` 为子串匹配（大小写不敏感）；空字符串忽略该条件。
+    ``metric`` / ``status`` / ``rule_id`` / ``severity`` / ``fingerprint`` /
+    ``agent_code`` 为精确匹配，``scope`` / ``agent_name`` 为子串匹配
+    （大小写不敏感）；空字符串忽略该条件。
     ``total`` 为过滤后的总数（非全表总数）。
     """
     items = await _list_all()
@@ -96,6 +100,18 @@ async def list_history(
         items = [item for item in items if item.get("severity") == severity]
     if fingerprint:
         items = [item for item in items if item.get("fingerprint") == fingerprint]
+    if agent_code:
+        code = agent_code.strip()
+        items = [
+            item for item in items
+            if str(item.get("agent_code") or "") == code
+        ]
+    if agent_name:
+        needle = agent_name.strip().lower()
+        items = [
+            item for item in items
+            if needle in str(item.get("agent_name") or "").lower()
+        ]
     items.sort(key=lambda item: str(item.get("last_seen_at") or ""), reverse=True)
     total = len(items)
     return {"items": items[offset:offset + limit], "total": total}
@@ -150,13 +166,22 @@ async def open_or_update(
     scope: str,
     value: float | None,
     message: str,
-    occurrences: int,
+    agent_code: str | None = None,
+    agent_name: str = "",
     detail: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """命中时创建或更新活跃告警（重复命中只刷新最近值与次数）。"""
+    """命中时创建或更新活跃告警（重复命中只刷新最近值）。
+
+    ``agent_code`` 缺省从 ``scope`` 推导；``agent_name`` 由评估器 best-effort
+    解析后传入，空值不覆盖已有名称（保留历史快照）。
+    """
     now = now_iso()
     existing = await find_open(fp)
     view: dict[str, Any] = dict(existing) if existing else {}
+    resolved_code = (
+        agent_code if agent_code is not None else agent_code_of(scope)
+    )
+    view.pop("occurrences", None)
     view.update(
         {
             "fingerprint": fp,
@@ -164,13 +189,14 @@ async def open_or_update(
             "rule_name": rule.get("name"),
             "metric": rule.get("metric"),
             "scope": scope,
+            "agent_code": resolved_code or view.get("agent_code") or "",
+            "agent_name": str(agent_name or "") or view.get("agent_name") or "",
             "severity": rule.get("severity"),
             "status": view.get("status") or STATUS_ACTIVE,
             "value": value,
             "threshold": rule.get("threshold"),
             "op": rule.get("op"),
             "message": message,
-            "occurrences": occurrences,
             "detail": detail or {},
             "last_seen_at": now,
         }
@@ -193,36 +219,6 @@ async def resolve(fp: str, *, message: str = "") -> dict[str, Any] | None:
     if message:
         view["message"] = message
     return await _persist(view)
-
-
-async def ack(alert_id: str, *, operator: str) -> dict[str, Any] | None:
-    for item in await _list_all():
-        if str(item.get("id")) == str(alert_id) and item.get("status") in OPEN_STATUSES:
-            view = dict(item)
-            view["status"] = STATUS_ACKED
-            view["acked_by"] = operator
-            view["acked_at"] = now_iso()
-            view["operator"] = operator
-            return await _persist(view)
-    return None
-
-
-async def mute(
-    alert_id: str, *, operator: str, minutes: int
-) -> dict[str, Any] | None:
-    from datetime import datetime, timedelta, timezone
-
-    for item in await _list_all():
-        if str(item.get("id")) == str(alert_id) and item.get("status") in OPEN_STATUSES:
-            view = dict(item)
-            until = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(
-                minutes=max(1, int(minutes))
-            )
-            view["status"] = STATUS_MUTED
-            view["muted_until"] = until.isoformat(timespec="seconds")
-            view["operator"] = operator
-            return await _persist(view)
-    return None
 
 
 async def mark_notified(alert_id: str) -> None:
@@ -271,13 +267,11 @@ __all__ = [
     "STATUS_ACTIVE",
     "STATUS_MUTED",
     "STATUS_RESOLVED",
-    "ack",
     "find_open",
     "fingerprint",
     "list_active",
     "list_history",
     "mark_notified",
-    "mute",
     "open_or_update",
     "prune",
     "reset_fallback",

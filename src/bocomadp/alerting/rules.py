@@ -45,9 +45,7 @@ RULE_FIELDS = (
     "metric",
     "op",
     "threshold",
-    "for_occurrences",
     "severity",
-    "cooldown_minutes",
     "enabled",
     "description",
 )
@@ -85,9 +83,7 @@ def builtin_rules(settings: AlertingSettings | None = None) -> list[dict[str, An
             "metric": "concurrency_utilization",
             "op": ">=",
             "threshold": cfg.concurrency_warn_ratio,
-            "for_occurrences": 2,
             "severity": "warning",
-            "cooldown_minutes": cfg.cooldown_minutes,
             "enabled": True,
             "description": "并发水位达到上限的预警比例（默认 80%）",
         },
@@ -99,9 +95,7 @@ def builtin_rules(settings: AlertingSettings | None = None) -> list[dict[str, An
             "metric": "concurrency_utilization",
             "op": ">=",
             "threshold": 1.0,
-            "for_occurrences": 1,
             "severity": "critical",
-            "cooldown_minutes": cfg.cooldown_minutes,
             "enabled": True,
             "description": "并发水位达到 100%，新会话将被拒绝",
         },
@@ -113,9 +107,7 @@ def builtin_rules(settings: AlertingSettings | None = None) -> list[dict[str, An
             "metric": "concurrency_throttled",
             "op": ">=",
             "threshold": 1,
-            "for_occurrences": 1,
             "severity": "critical",
-            "cooldown_minutes": cfg.cooldown_minutes,
             "enabled": True,
             "description": "窗口内出现并发超限拒绝（用户已受影响）",
         },
@@ -127,9 +119,7 @@ def builtin_rules(settings: AlertingSettings | None = None) -> list[dict[str, An
             "metric": "concurrency_fail_open",
             "op": ">=",
             "threshold": 1,
-            "for_occurrences": 1,
             "severity": "critical",
-            "cooldown_minutes": cfg.cooldown_minutes,
             "enabled": True,
             "description": "闸机异常导致 fail-open 放行，限流实际失效",
         },
@@ -141,9 +131,7 @@ def builtin_rules(settings: AlertingSettings | None = None) -> list[dict[str, An
             "metric": "loop_utilization",
             "op": ">=",
             "threshold": cfg.loop_warn_ratio,
-            "for_occurrences": 1,
             "severity": "warning",
-            "cooldown_minutes": cfg.cooldown_minutes,
             "enabled": True,
             "description": "ReAct 循环进度达到最大次数的预警比例（默认 80%）",
         },
@@ -155,9 +143,7 @@ def builtin_rules(settings: AlertingSettings | None = None) -> list[dict[str, An
             "metric": "loop_exceeded",
             "op": ">=",
             "threshold": 1,
-            "for_occurrences": 1,
             "severity": "critical",
-            "cooldown_minutes": cfg.cooldown_minutes,
             "enabled": True,
             "description": "推理-行动循环被最大次数截断，回答可能不完整",
         },
@@ -169,9 +155,7 @@ def builtin_rules(settings: AlertingSettings | None = None) -> list[dict[str, An
             "metric": "first_token_latency_ms",
             "op": ">=",
             "threshold": cfg.first_token_warn_ms,
-            "for_occurrences": 1,
             "severity": "warning",
-            "cooldown_minutes": cfg.cooldown_minutes,
             "enabled": True,
             "description": "首 token 延迟超过阈值（默认 3000ms）",
         },
@@ -183,9 +167,7 @@ def builtin_rules(settings: AlertingSettings | None = None) -> list[dict[str, An
             "metric": "tool_call_failed",
             "op": ">=",
             "threshold": 1,
-            "for_occurrences": 1,
             "severity": "critical",
-            "cooldown_minutes": cfg.cooldown_minutes,
             "enabled": True,
             "description": "窗口内出现工具调用失败",
         },
@@ -197,9 +179,7 @@ def builtin_rules(settings: AlertingSettings | None = None) -> list[dict[str, An
             "metric": "knowledge_search_failed",
             "op": ">=",
             "threshold": 1,
-            "for_occurrences": 1,
             "severity": "critical",
-            "cooldown_minutes": cfg.cooldown_minutes,
             "enabled": True,
             "description": "窗口内出现知识库/FAQ/联网检索失败",
         },
@@ -248,23 +228,9 @@ def validate_rule(raw: Any) -> dict[str, Any]:
     if threshold < 0:
         raise RuleError("threshold 不能为负数")
 
-    try:
-        for_occurrences = int(raw.get("for_occurrences", 1))
-    except (TypeError, ValueError) as exc:
-        raise RuleError("for_occurrences 必须是整数") from exc
-    if not 1 <= for_occurrences <= 20:
-        raise RuleError("for_occurrences 需在 1~20 之间")
-
     severity = str(raw.get("severity") or "warning").strip().lower()
     if severity not in VALID_SEVERITIES:
         raise RuleError(f"severity 只支持 {sorted(VALID_SEVERITIES)}")
-
-    try:
-        cooldown = int(raw.get("cooldown_minutes", 10))
-    except (TypeError, ValueError) as exc:
-        raise RuleError("cooldown_minutes 必须是整数") from exc
-    if not 1 <= cooldown <= 1440:
-        raise RuleError("cooldown_minutes 需在 1~1440 之间")
 
     enabled = raw.get("enabled", True)
     if not isinstance(enabled, bool):
@@ -278,9 +244,7 @@ def validate_rule(raw: Any) -> dict[str, Any]:
         "metric": metric,
         "op": op,
         "threshold": threshold,
-        "for_occurrences": for_occurrences,
         "severity": severity,
-        "cooldown_minutes": cooldown,
         "enabled": enabled,
         "description": str(raw.get("description") or ""),
     }

@@ -27,6 +27,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from . import settings as settings_mod
 from . import signals
 from .config import AlertingSettings
 
@@ -228,7 +229,7 @@ async def _slot_concurrency_samples() -> list[MetricSample]:
     return samples
 
 
-async def _signal_samples() -> list[MetricSample]:
+async def _signal_samples(*, window_minutes: int) -> list[MetricSample]:
     """把窗口内的计数/水位信号折算为指标样本。"""
     samples: list[MetricSample] = []
     counters = (
@@ -239,7 +240,9 @@ async def _signal_samples() -> list[MetricSample]:
         (METRIC_KNOWLEDGE_SEARCH_FAILED, signals.KIND_KNOWLEDGE_SEARCH_FAILED),
     )
     for metric, kind in counters:
-        for scope, value in (await signals.window_counters(kind)).items():
+        for scope, value in (
+            await signals.window_counters(kind, minutes=window_minutes)
+        ).items():
             samples.append(
                 MetricSample(metric=metric, scope=scope or "global", value=value)
             )
@@ -248,7 +251,9 @@ async def _signal_samples() -> list[MetricSample]:
         (METRIC_FIRST_TOKEN_LATENCY_MS, signals.KIND_FIRST_TOKEN_LATENCY_MS),
     )
     for metric, kind in gauges:
-        for scope, value in (await signals.window_gauges(kind)).items():
+        for scope, value in (
+            await signals.window_gauges(kind, minutes=window_minutes)
+        ).items():
             samples.append(
                 MetricSample(metric=metric, scope=scope or "global", value=value)
             )
@@ -258,16 +263,18 @@ async def _signal_samples() -> list[MetricSample]:
 async def collect() -> dict[str, Any]:
     """采集一轮指标快照。
 
-    返回 ``{"data_available", "generated_at", "samples", "thresholds"}``；
+    返回 ``{"data_available", "generated_at", "window_minutes", "samples", "thresholds"}``；
     ``data_available=False`` 表示共享信号层不可用，水位数据不可信（只含本地降级部分）。
+    统计窗口取运行期可调参数（见 :mod:`.settings`），环境变量仅作默认回退。
     """
     settings = AlertingSettings.from_env()
+    window_minutes = await settings_mod.load_window_minutes()
     available = await signals.redis_available()
     samples: list[MetricSample] = []
     for producer in (
         _user_concurrency_samples,
         _slot_concurrency_samples,
-        _signal_samples,
+        lambda: _signal_samples(window_minutes=window_minutes),
     ):
         try:
             samples.extend(await producer())
@@ -280,7 +287,7 @@ async def collect() -> dict[str, Any]:
     return {
         "data_available": available,
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-        "window_minutes": settings.window_minutes,
+        "window_minutes": window_minutes,
         "thresholds": {
             "concurrency_warn_ratio": settings.concurrency_warn_ratio,
             "loop_warn_ratio": settings.loop_warn_ratio,

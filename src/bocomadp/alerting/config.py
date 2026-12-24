@@ -55,8 +55,6 @@ class AlertingSettings:
     #: webhook 通知地址；为空只记日志
     webhook_url: str = ""
     webhook_timeout_seconds: float = 5.0
-    #: 同一指纹两次通知的最小间隔（分钟）
-    cooldown_minutes: int = 10
     #: 历史告警保留条数（评估器按此裁剪）
     history_limit: int = 500
     #: 并发水位预警阈值（比例）
@@ -76,7 +74,6 @@ class AlertingSettings:
             webhook_timeout_seconds=max(
                 0.5, _env_float("ADP_ALERT_WEBHOOK_TIMEOUT", 5.0)
             ),
-            cooldown_minutes=max(1, _env_int("ADP_ALERT_COOLDOWN_MINUTES", 10)),
             history_limit=max(50, _env_int("ADP_ALERT_HISTORY_LIMIT", 500)),
             concurrency_warn_ratio=min(
                 1.0, max(0.1, _env_float("ADP_ALERT_CONCURRENCY_WARN_RATIO", 0.8))

@@ -23,6 +23,15 @@ if [[ -n "${CURRENT_IP}" && -f "${OBD_DIR}/config.yaml" ]]; then
     fi
 fi
 
+# obd 通过 ssh 登录做环境检查，ssh 会话经 PAM 套用 /etc/security/limits.d，
+# 会覆盖容器的 ulimit；这里在启动 sshd 前显式放宽 nofile / stack，避免 OBD-1007。
+cat > /etc/security/limits.d/99-oceanbase.conf <<'EOF'
+* soft nofile 655360
+* hard nofile 655360
+* soft stack unlimited
+* hard stack unlimited
+EOF
+
 # 交给镜像原入口：sshd + 官方启动脚本（与镜像 ENTRYPOINT 等价）。
 /usr/sbin/sshd
 exec bash /root/boot/start.sh

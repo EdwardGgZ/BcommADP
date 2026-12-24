@@ -1,15 +1,14 @@
-"""预警评估器：周期任务 + 状态机（防抖 / 冷却 / 静默 / 恢复）。
+"""预警评估器：周期任务 + 告警状态（触发 / 恢复）。
 
-每轮：读规则 → 采样指标 → 逐「规则 × 目标」推进状态机。
+每轮：读规则 → 采样指标 → 逐「规则 × 目标」判断是否命中。
 
-生命周期约束：
+生命周期约束（第一版简化：不包含连续命中防抖与冷却）：
 
-- **防抖**：连续命中 ``for_occurrences`` 次才触发；
-- **冷却**：同指纹通知间隔 ≥ ``cooldown_minutes``（webhook 侧再抢一次分布式锁）；
-- **静默**：``muted`` 状态在 ``muted_until`` 前不发通知，但仍刷新最近值；
+- **触发**：条件命中即创建/刷新活跃告警并发送通知；
 - **恢复**：条件不再命中且**指标可用**时标记 ``resolved`` 并发一次恢复通知；
 - **数据不可用**（``data_available=false``）时既不触发也不恢复——"没数据"
   不能被当成"已恢复"；
+- **陈旧告警**：本轮未评估到的活跃告警（目标占用归零/窗口滑出）视为恢复；
 - 评估任务自身异常不崩，连续失败 3 次发一次自监控通知（每小时最多一次）。
 """
 
@@ -23,6 +22,7 @@ from typing import Any
 
 from . import metrics as metrics_mod
 from . import notifier, rules as rules_mod, store
+from .agents import agent_code_of, resolve_agent_name
 from .config import AlertingSettings
 
 logger = logging.getLogger("bocomadp.alerting.evaluator")
@@ -30,18 +30,6 @@ logger = logging.getLogger("bocomadp.alerting.evaluator")
 _SELF_MONITOR_RULE = "alert_evaluator_unhealthy"
 _FAILURE_THRESHOLD = 3
 _SELF_MONITOR_INTERVAL = 3600.0
-
-
-def agent_code_of(scope: str) -> str:
-    """从目标 scope 推导智能体代码（用于匹配 ``scope=agent`` 例外规则）。"""
-    text = str(scope or "").strip()
-    if text.startswith("agent:"):
-        return text[len("agent:"):]
-    if text in ("", "global") or text.startswith("user:"):
-        return ""
-    if text.startswith("orchestration:"):
-        return ""
-    return text
 
 
 def _message(rule: dict[str, Any], sample: dict[str, Any]) -> str:
@@ -71,7 +59,6 @@ class AlertEvaluator:
 
     def __init__(self, *, settings: AlertingSettings | None = None) -> None:
         self._settings = settings
-        self._occurrences: dict[str, int] = {}
         self._task: asyncio.Task | None = None
         self._failures = 0
         self._last_self_monitor = 0.0
@@ -92,12 +79,14 @@ class AlertEvaluator:
         fired: list[dict[str, Any]] = []
         resolved: list[dict[str, Any]] = []
         evaluated: set[str] = set()
+        agent_names: dict[str, str] = {}
+        rule_ids = {rule.get("rule_id") for rule in rule_list}
 
         for sample in samples:
             metric = sample.get("metric")
             scope = str(sample.get("scope") or "global")
             agent_code = agent_code_of(scope)
-            for rule_id in {rule.get("rule_id") for rule in rule_list}:
+            for rule_id in rule_ids:
                 rule = rules_mod.select_rule(rule_list, str(rule_id), agent_code)
                 if rule is None or rule.get("metric") != metric:
                     continue
@@ -110,10 +99,12 @@ class AlertEvaluator:
                     # 指标不可用：既不触发也不恢复
                     continue
                 if hit:
-                    count = self._occurrences.get(fp, 0) + 1
-                    self._occurrences[fp] = count
-                    if count < int(rule.get("for_occurrences", 1)):
-                        continue
+                    if agent_code not in agent_names:
+                        agent_names[agent_code] = (
+                            await resolve_agent_name(agent_code)
+                            if agent_code
+                            else ""
+                        )
                     message = _message(rule, sample)
                     item = {
                         "fingerprint": fp,
@@ -121,13 +112,13 @@ class AlertEvaluator:
                         "rule_name": rule.get("name"),
                         "metric": metric,
                         "scope": scope,
+                        "agent_code": agent_code,
+                        "agent_name": agent_names[agent_code],
                         "severity": rule.get("severity"),
                         "value": sample.get("value"),
                         "threshold": rule.get("threshold"),
                         "op": rule.get("op"),
                         "message": message,
-                        "occurrences": count,
-                        "cooldown_minutes": rule.get("cooldown_minutes"),
                         "status": store.STATUS_ACTIVE,
                     }
                     if dry_run:
@@ -139,20 +130,18 @@ class AlertEvaluator:
                         scope=scope,
                         value=sample.get("value"),
                         message=message,
-                        occurrences=count,
+                        agent_code=agent_code,
+                        agent_name=agent_names[agent_code],
                         detail={
                             "running": sample.get("running"),
                             "limit": sample.get("limit"),
                             "dimension": (sample.get("detail") or {}).get("dimension"),
                         },
                     )
-                    alert["cooldown_minutes"] = rule.get("cooldown_minutes")
                     fired.append(alert)
-                    if alert.get("status") != store.STATUS_MUTED:
-                        await notifier.notify("alert.fired", alert, settings=settings)
+                    await notifier.notify("alert.fired", alert, settings=settings)
                     await store.mark_notified(str(alert.get("id")))
                 else:
-                    self._occurrences.pop(fp, None)
                     if dry_run:
                         continue
                     existing = await store.find_open(fp)
@@ -162,7 +151,6 @@ class AlertEvaluator:
                         )
                         if closed is not None:
                             resolved.append(closed)
-                            closed["cooldown_minutes"] = 0
                             await notifier.notify(
                                 "alert.resolved", closed, settings=settings
                             )
@@ -174,11 +162,9 @@ class AlertEvaluator:
                 fp = str(alert.get("fingerprint") or "")
                 if fp in evaluated:
                     continue
-                self._occurrences.pop(fp, None)
                 closed = await store.resolve(fp, message="指标已回落：自动恢复")
                 if closed is not None:
                     stale.append(closed)
-                    closed["cooldown_minutes"] = 0
                     await notifier.notify("alert.resolved", closed, settings=settings)
 
         if not dry_run:
@@ -221,8 +207,6 @@ class AlertEvaluator:
                 "threshold": _FAILURE_THRESHOLD,
                 "op": ">=",
                 "message": f"预警评估连续失败 {self._failures} 次：{error}",
-                "occurrences": self._failures,
-                "cooldown_minutes": 60,
             },
             settings=self.settings,
         )

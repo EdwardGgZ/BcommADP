@@ -81,6 +81,7 @@ class AlertsApiTests(unittest.TestCase):
             "op": ">=",
             "threshold": 3,
             "severity": "critical",
+            "expected_version": 1,
         }
         created = _call("POST", "/api/alerts/rules", json_body=payload)
         self.assertEqual(created.status_code, 201)
@@ -123,8 +124,7 @@ class AlertsApiTests(unittest.TestCase):
         resp = _call(
             "PATCH",
             "/api/alerts/rules/first_token_slow",
-            json_body={"threshold": 5000},
-            params={"expected_version": version},
+            json_body={"threshold": 5000, "expected_version": version},
         )
         self.assertEqual(resp.status_code, 200)
         data = resp.json()["data"]
@@ -179,43 +179,55 @@ class AlertsApiTests(unittest.TestCase):
         self.assertTrue(data["dry_run"])
         self.assertEqual(data["fired"], [])
 
-    def test_metrics_and_active_shape(self) -> None:
-        metrics = _call("GET", "/api/alerts/metrics")
-        self.assertEqual(metrics.status_code, 200)
-        payload = metrics.json()["data"]
-        self.assertIn("data_available", payload)
-        self.assertIn("samples", payload)
-        active = _call("GET", "/api/alerts/active")
-        self.assertEqual(active.status_code, 200)
-        self.assertEqual(active.json()["data"]["total"], 0)
+    def test_removed_endpoints_not_registered(self) -> None:
+        for method, path, body in (
+            ("GET", "/api/alerts/active", None),
+            ("GET", "/api/alerts/metrics", None),
+            ("GET", "/api/alerts/metrics/catalog", None),
+            ("POST", "/api/alerts/evaluate", None),
+            ("POST", "/api/alerts/not-exists/ack", None),
+            ("POST", "/api/alerts/not-exists/mute", {"minutes": 30}),
+        ):
+            resp = _call(method, path, json_body=body)
+            self.assertEqual(resp.status_code, 404, (method, path))
 
-    def test_ack_and_mute_missing_alert_404(self) -> None:
-        ack = _call("POST", "/api/alerts/not-exists/ack")
-        self.assertEqual(ack.status_code, 404)
-        mute = _call(
-            "POST", "/api/alerts/not-exists/mute", json_body={"minutes": 30}
+    def test_config_window_minutes_update_and_validation(self) -> None:
+        initial = _call("GET", "/api/alerts/config")
+        self.assertEqual(initial.status_code, 200)
+        self.assertEqual(initial.json()["data"]["window_minutes"], 5)
+        updated = _call(
+            "POST", "/api/alerts/config", json_body={"window_minutes": 15}
         )
-        self.assertEqual(mute.status_code, 404)
+        self.assertEqual(updated.status_code, 200)
+        self.assertEqual(updated.json()["data"]["window_minutes"], 15)
+        reread = _call("GET", "/api/alerts/config")
+        self.assertEqual(reread.json()["data"]["window_minutes"], 15)
+        for bad in (
+            {},
+            {"window_minutes": 0},
+            {"window_minutes": 1441},
+            {"window_minutes": "x"},
+            {"window_minutes": True},
+            {"window_minutes": 1.5},
+        ):
+            resp = _call("POST", "/api/alerts/config", json_body=bad)
+            self.assertEqual(resp.status_code, 422, bad)
 
-    def test_history_supports_multi_dimension_filters(self) -> None:
-        import asyncio
-
-        from bocomadp.alerting import store as store_mod
-
+    def test_history_supports_agent_and_multi_dimension_filters(self) -> None:
         async def seed():
-            for fp, rid, metric, scope, severity in (
+            for fp, rid, metric, scope, severity, agent_name in (
                 ("tool_call_failed:agent:a1", "tool_call_failed",
-                 "tool_call_failed", "agent:a1", "critical"),
+                 "tool_call_failed", "agent:a1", "critical", "客服助手"),
                 ("first_token_slow:agent:a1", "first_token_slow",
-                 "first_token_latency_ms", "agent:a1", "warning"),
+                 "first_token_latency_ms", "agent:a1", "warning", "客服助手"),
                 ("tool_call_failed:agent:b2", "tool_call_failed",
-                 "tool_call_failed", "agent:b2", "critical"),
+                 "tool_call_failed", "agent:b2", "critical", "财务助手"),
             ):
                 await store_mod.open_or_update(
                     fp,
                     rule={"rule_id": rid, "name": rid, "metric": metric,
                           "severity": severity, "threshold": 1, "op": ">="},
-                    scope=scope, value=1, message="hit", occurrences=1,
+                    scope=scope, value=1, message="hit", agent_name=agent_name,
                 )
 
         asyncio.run(seed())
@@ -229,6 +241,24 @@ class AlertsApiTests(unittest.TestCase):
         self.assertEqual(data["total"], 1)
         self.assertEqual(data["items"][0]["fingerprint"],
                          "tool_call_failed:agent:a1")
+        self.assertEqual(data["items"][0]["agent_code"], "a1")
+        self.assertEqual(data["items"][0]["agent_name"], "客服助手")
+
+        by_agent = _call(
+            "GET", "/api/alerts/history",
+            params={"agent_code": "a1", "agent_name": "客服"},
+        )
+        self.assertEqual(by_agent.status_code, 200)
+        self.assertEqual(by_agent.json()["data"]["total"], 2)
+
+        by_name = _call(
+            "GET", "/api/alerts/history",
+            params={"agent_name": "财务"},
+        )
+        self.assertEqual(by_name.json()["data"]["total"], 1)
+        self.assertEqual(
+            by_name.json()["data"]["items"][0]["agent_code"], "b2"
+        )
 
         fp_only = _call(
             "GET", "/api/alerts/history",
@@ -237,7 +267,9 @@ class AlertsApiTests(unittest.TestCase):
         self.assertEqual(fp_only.json()["data"]["total"], 1)
 
     def test_requires_operator_permission(self) -> None:
-        resp = _call("GET", "/api/alerts/active", user="normal-user", operator=False)
+        resp = _call(
+            "GET", "/api/alerts/history", user="normal-user", operator=False
+        )
         self.assertEqual(resp.status_code, 403)
 
     def test_requires_authentication(self) -> None:
@@ -248,7 +280,7 @@ class AlertsApiTests(unittest.TestCase):
             async with httpx.AsyncClient(
                 transport=transport, base_url="http://test"
             ) as client:
-                return await client.get("/api/alerts/active")
+                return await client.get("/api/alerts/history")
 
         resp = asyncio.run(run())
         self.assertEqual(resp.status_code, 401)

@@ -1,4 +1,4 @@
-"""告警通知：webhook（通用 JSON），字段白名单 + 冷却去重。
+"""告警通知：webhook（通用 JSON），字段白名单。
 
 - 未配置 ``ADP_ALERT_WEBHOOK_URL`` 时只记日志，不视为失败；
 - 只发白名单字段（内部维度如 ``detail`` 里的用户标识不进载荷）；
@@ -13,7 +13,6 @@ from typing import Any
 
 import httpx
 
-from . import signals
 from .config import AlertingSettings
 
 logger = logging.getLogger("bocomadp.alerting.notifier")
@@ -31,7 +30,6 @@ _PAYLOAD_FIELDS = (
     "threshold",
     "op",
     "message",
-    "occurrences",
     "first_seen_at",
     "last_seen_at",
 )
@@ -57,17 +55,8 @@ async def notify(
     settings: AlertingSettings | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> bool:
-    """发送一条通知；返回是否真正发出（未配 webhook / 冷却期内返回 False）。"""
+    """发送一条通知；返回是否真正发出（未配 webhook 返回 False）。"""
     cfg = settings or AlertingSettings.from_env()
-    if "cooldown_minutes" in alert:
-        cooldown = float(alert.get("cooldown_minutes") or 0) * 60.0
-    else:
-        cooldown = float(cfg.cooldown_minutes) * 60.0
-    fp = str(alert.get("fingerprint") or "")
-    # cooldown<=0（如恢复通知）不去重，避免恢复被同指纹的触发冷却吞掉。
-    if fp and cooldown > 0:
-        if not await signals.claim_notify(fp, cooldown_seconds=cooldown):
-            return False
     if not cfg.webhook_url:
         logger.warning(
             "[Alert] %s rule=%s scope=%s value=%s（未配置 webhook，仅记录）",
