@@ -1,31 +1,24 @@
-"""会话入口并发闸机与目标绑定（平台适配层 ASGI 中间件，不改 SDK whl）。
+"""会话入口守卫与目标绑定（平台适配层 ASGI 中间件，不改 SDK whl）。
 
 三类入口由同一中间件处理：
 
 - ``POST /api/sessions``：按请求头 ``X-Adp-Orchestration-Id``（编排会话优先）
   或请求体 ``agentCode`` 把「会话 → 运行目标」绑定写入平台真源
-  ``session_targets``；不占并发名额。
+  ``session_targets``；同时在创建前校验调试态智能体不可被外部直接调用。
 - ``DELETE /api/sessions/{id}``：会话删除成功后清理目标绑定。
-- ``POST /api/sessions/{id}/messages``：只做单用户对话防刷占位
-  （``per_user_sessions``，0=不限）；容器并发上限由 SlotPool 按 owner 配额
-  与实际占用闸门承担，全局总上限由保存期预算校验与启动全预热保证。
-  Redis ZSET 租约原子判用户上限/过期清理，请求期间续租，响应/后台 run
-  结束释放；Redis 异常 fail-open。
+- ``POST /api/sessions/{id}/messages``：校验调试态智能体调用权限，并将编排
+  目标写入 ContextVar，供 workspace 适配层把该会话归属到编排目标键，使同一
+  编排内所有子智能体共享一个 workspace 与容器。
 
-编排目标通过服务端会话绑定解析，不依赖客户端重复携带请求头；同时写入
-ContextVar，供 workspace 适配层把该会话归属到编排目标键，使同一编排内
-所有子智能体共享一个 workspace 与容器。
+容器数由 SlotPool 按 owner 配额与单容器会话数上限（``per_user_sessions``，
+默认 3，0=不限）分配：同一用户同智能体会话满上限后分配到新的容器，不再在
+消息入口做用户级并发限流。全局总上限由保存期预算校验与启动全预热保证。
 """
 from __future__ import annotations
 
-import asyncio
-import contextlib
 import json
 import logging
 import re
-import time
-import uuid
-from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
 from . import session_targets
@@ -37,7 +30,11 @@ from .concurrency_target import (
     normalize_target,
     owner_key,
     reset_current_orchestration,
-    user_running_key,
+)
+from ..scene_code import (
+    bind_current_scene_code,
+    reset_current_scene_code,
+    resolve_target_scene_code,
 )
 
 logger = logging.getLogger("bocomadp.chat_concurrency_guard")
@@ -354,14 +351,100 @@ def extract_target(
         return None
 
 
-def _throttled_body(reason: str) -> bytes:
-    payload = {
-        "status": "throttled",
-        "session_id": "",
-        "reason": reason,
-        "message": _MESSAGES[reason],
-    }
-    return json.dumps(payload, ensure_ascii=False).encode("utf-8")
+async def _scope_operator(scope: Scope) -> str:
+    """从可信主体解析操作人：guwpToken 主体优先，?User= 为管理直连入口。
+
+    入口守卫位于 SDK AuthMiddleware 外层，此时 request.state.user 尚未写入；
+    因此这里直接用 SDK 同一套 GUWP 校验解析 token 头，再回退 ?User=。
+    """
+    from fastapi import HTTPException
+    from starlette.requests import Request
+
+    from ....products.identity import require_authenticated
+
+    for header_name in ("guwp-token", "guwptoken"):
+        token = _header(scope, header_name)
+        if not token:
+            continue
+        try:
+            from bocomagent.gateway.auth_middleware import _authenticate_guwp
+
+            principal = await _authenticate_guwp(token)
+        except Exception:  # noqa: BLE001 - token 无效/异常时回退直连入口
+            principal = None
+        user_id = str(getattr(principal, "user_id", "") or "").strip()
+        if user_id:
+            return user_id
+        break
+    try:
+        return require_authenticated(Request(scope))
+    except HTTPException:
+        return ""
+
+
+async def _allow_debug_access(scope: Scope, agent_code: str) -> bool:
+    """调试态智能体访问校验（未发布 / 开发态与正式版本不一致）。
+
+    无可信身份（无 guwpToken / ?User=）一律拒绝，避免调试窗口中的未发布
+    智能体被外部直接调用。平台内置工作台助手未发布到市场，但属于平台统一
+    能力，任意已登录用户可在调试窗口使用；普通草稿智能体仅 owner 或审核员/
+    管理员可访问。
+    """
+    from ....config import SdkAdapterSettings
+    from ....ids import is_builtin_agent
+    from ....products.identity import is_reviewer
+    from ....products.ownership import agent_owner
+    from ....sdk.manage_client import ManageClient
+    from ....services.agent_service import AgentService
+
+    operator = await _scope_operator(scope)
+    if not operator:
+        return False
+    if is_builtin_agent(agent_code):
+        return True
+    try:
+        if await is_reviewer(operator):
+            return True
+        agent = await AgentService(
+            ManageClient(SdkAdapterSettings.from_env())
+        ).get_agent(agent_code)
+        return agent_owner(agent) == operator
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "chat guard: debug access check failed (agent=%s)",
+            agent_code,
+            exc_info=True,
+        )
+        return False
+
+
+def _debug_forbidden_body() -> bytes:
+    return json.dumps(
+        {
+            "detail": "该智能体处于调试态或尚未发布，仅智能体所有者与审核员可在调试窗口调用",
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+
+
+async def _require_callable_target(
+    scope: Scope, target_type: str, target_code: str
+) -> bool:
+    """已发布目标可直接调用；其余智能体（含内置助手）按调试态校验身份。"""
+    if target_type != TARGET_AGENT:
+        return True
+    from ....products.market import is_agent_published
+
+    try:
+        if await is_agent_published(target_code):
+            return True
+    except Exception:  # noqa: BLE001 - 查询异常按不可调用处理
+        logger.warning(
+            "chat guard: publish state lookup failed (agent=%s)",
+            target_code,
+            exc_info=True,
+        )
+    return await _allow_debug_access(scope, target_code)
 
 
 async def _send_json(send: Send, body: bytes, status: int = 200) -> None:
@@ -442,21 +525,10 @@ async def _forward_capture_json(
 
 
 class ChatConcurrencyGuardMiddleware:
-    """ASGI 入口并发闸机与会话目标绑定中间件。"""
+    """ASGI 入口守卫：会话目标绑定、编排上下文与调试态外部调用隔离。"""
 
-    def __init__(
-        self,
-        app: ASGIApp,
-        *,
-        guard: ChatConcurrencyGuard | None = None,
-        release_poll_interval: float = DEFAULT_RELEASE_POLL_INTERVAL,
-        max_hold_seconds: float = DEFAULT_MAX_HOLD_SECONDS,
-    ) -> None:
+    def __init__(self, app: ASGIApp) -> None:
         self.app = app
-        self.guard = guard or ChatConcurrencyGuard()
-        self._release_poll_interval = release_poll_interval
-        self._max_hold_seconds = max_hold_seconds
-        self._watchers: set[asyncio.Task] = set()
 
     async def __call__(
         self, scope: Scope, receive: Receive, send: Send
@@ -514,6 +586,9 @@ class ChatConcurrencyGuardMiddleware:
 
         if target is None:
             await self.app(scope, replay, send)
+            return
+        if not await _require_callable_target(scope, target[0], target[1]):
+            await _send_json(send, _debug_forbidden_body(), status=403)
             return
         status, response_body = await _forward_capture_json(
             self.app, scope, replay, send
@@ -659,25 +734,20 @@ class ChatConcurrencyGuardMiddleware:
             if isinstance(body.get("orchestration"), dict):
                 logger.warning(
                     "chat guard: orchestration request has no bound "
-                    "orchestration target; skip concurrency limit "
-                    "(session=%s)",
+                    "orchestration target (session=%s)",
                     session_id,
                 )
             await self.app(scope, replay, send)
             return
 
         target_type, target_code = target
+        if not await _require_callable_target(scope, target_type, target_code):
+            await _send_json(send, _debug_forbidden_body(), status=403)
+            return
         token = None
         if target_type == TARGET_ORCHESTRATION:
             token = bind_current_orchestration(target_code)
-
-        member = f"{session_id}:{uuid.uuid4().hex}"
-        slot = await self.guard.resolve(
-            _header(scope, "x-user-id") or "anonymous",
-            member,
-        )
-        held = False
-        refresh_task: asyncio.Task | None = None
+        scene_token = None
         try:
             reason = await self.guard.acquire(slot)
             if reason is not None:
@@ -699,47 +769,17 @@ class ChatConcurrencyGuardMiddleware:
             refresh_task = asyncio.create_task(
                 self.guard.hold_lease_loop(slot)
             )
-            status = {"code": 200}
-
-            async def send_wrapper(message: Message) -> None:
-                if message["type"] == "http.response.start":
-                    status["code"] = int(message.get("status", 200))
-                await send(message)
-
-            await self.app(scope, replay, send_wrapper)
-            await self._cancel_task(refresh_task)
-            refresh_task = None
-
-            if status["code"] == 202:
-                watcher = asyncio.create_task(
-                    self.guard.watch_run_and_release(
-                        session_id=session_id,
-                        slot=slot,
-                        poll_interval=self._release_poll_interval,
-                        max_hold_seconds=self._max_hold_seconds,
-                    )
-                )
-                self._watchers.add(watcher)
-                watcher.add_done_callback(self._watchers.discard)
-                held = False
-            else:
-                await self.guard.release(slot)
-                held = False
+            scene_code = await resolve_target_scene_code(
+                target_type, target_code
+            )
+            if scene_code:
+                scene_token = bind_current_scene_code(scene_code)
+            await self.app(scope, replay, send)
         finally:
-            if refresh_task is not None:
-                await self._cancel_task(refresh_task)
-            if held:
-                await self.guard.release(slot)
+            if scene_token is not None:
+                reset_current_scene_code(scene_token)
             if token is not None:
                 reset_current_orchestration(token)
-
-    @staticmethod
-    async def _cancel_task(task: asyncio.Task | None) -> None:
-        if task is None:
-            return
-        task.cancel()
-        with contextlib.suppress(asyncio.CancelledError, Exception):
-            await task
 
 
 def install_chat_concurrency_guard(app: Any) -> None:
@@ -751,8 +791,6 @@ def install_chat_concurrency_guard(app: Any) -> None:
 
 
 __all__ = [
-    "ConcurrencySlot",
-    "ChatConcurrencyGuard",
     "ChatConcurrencyGuardMiddleware",
     "extract_target",
     "install_chat_concurrency_guard",

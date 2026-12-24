@@ -13,12 +13,10 @@ from typing import Any
 
 from fastapi import HTTPException, Request
 
-from ..config import PlatformSettings, SdkAdapterSettings
+from ..config import SdkAdapterSettings
 from ..scenarios import UNSCOPED_SCENE
 from ..sdk.manage_client import ManageClient, ManageClientError
 from ..services.agent_service import AgentService, AgentServiceError
-from ..storage import new_repository
-from ..versions import AgentVersionService, AgentVersionServiceError
 from .identity import current_user, platform_router
 from .ownership import (
     OwnershipError,
@@ -34,14 +32,6 @@ router = platform_router(prefix="/api", tags=["platform-credentials"])
 DOMAIN = "credentials"
 BINDING = "agent_credentials"
 ELLM_CREDENTIAL_TYPE = "bocom_ellm_credential"
-
-
-def _version_service() -> AgentVersionService:
-    settings = PlatformSettings.from_env()
-    return AgentVersionService(
-        ManageClient(SdkAdapterSettings.from_env()),
-        new_repository(settings.storage_backend),
-    )
 
 
 def _env(name: str) -> str:
@@ -120,16 +110,6 @@ async def unbind_scene(agent_code: str) -> None:
     for binding in await repository.list(BINDING, filters={"agent_code": agent_code}):
         await repository.delete(BINDING, binding["id"])
 
-
-async def record_first_version(agent_code: str) -> None:
-    """为尚无版本的 agent 补记首版本（存量兜底；新建路径在创建时已记）。"""
-    scene_code = await resolve_agent_scene_code(agent_code)
-    try:
-        await _version_service().record_sdk_state(
-            agent_code, scene_code=scene_code, only_if_empty=True
-        )
-    except (AgentVersionServiceError, ManageClientError) as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 # 凭证类型 schema：前端据此动态渲染表单
 CREDENTIAL_SCHEMAS: list[dict[str, Any]] = [
@@ -318,7 +298,6 @@ async def bind_agent_credential(
     operator, _ = await _require_agent_access(agent_code, request)
     await _require_credential(credential_id, request)
     await _bind(agent_code, credential_id, operator)
-    await record_first_version(agent_code)
     return {"success": True, "credential_id": credential_id, "agent_code": agent_code}
 
 
@@ -338,8 +317,7 @@ async def replace_agent_credential(
             await get_product_repository().delete(BINDING, binding["id"])
     if credential_id:
         await _bind(agent_code, credential_id, operator)
-        await record_first_version(agent_code)
-    return {"success": True, "agent_code": agent_code, "credential_id": credential_id}
+        return {"success": True, "agent_code": agent_code, "credential_id": credential_id}
 
 
 @router.get("/model/credential")
@@ -363,8 +341,4 @@ async def patch_model_credential(
     credential_id: str, payload: dict[str, Any], request: Request
 ) -> dict[str, Any]:
     result = await update_credential(credential_id, payload, request)
-    for binding in await get_product_repository().list(
-        BINDING, filters={"credential_id": credential_id}
-    ):
-        await record_first_version(binding["agent_code"])
     return result

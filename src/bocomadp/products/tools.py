@@ -25,7 +25,7 @@ from ..services.skill_service import (
     SkillService,
     SkillServiceError,
 )
-from .identity import current_user, platform_router
+from .identity import current_login_name, current_user, platform_router
 from .ownership import (
     OwnershipError,
     owner_filters,
@@ -56,10 +56,12 @@ def _skill_service() -> SkillService:
 def _frontend_skill_view(item: dict[str, Any]) -> dict[str, Any]:
     """平台内部技能视图转前端技能页面契约。"""
     code = item.get("skill_code") or ""
+    from .tool_names import SKILL_DISPLAY_NAMES
+
     return {
         "id": code,
         "name": code,
-        "displayName": item.get("skill_name") or code,
+        "displayName": SKILL_DISPLAY_NAMES.get(code) or item.get("skill_name") or code,
         "description": item.get("description", ""),
         "status": item.get("status", "ONLINE"),
         "enabled": bool(item.get("enabled", True)),
@@ -276,6 +278,7 @@ async def list_mcp_hubs() -> list[dict[str, Any]]:
 @router.get("/hub/skill/{hub_id}/cards")
 async def list_skill_cards(
     hub_id: str,
+    request: Request,
     q: str = "",
     page: int = 1,
     size: int = 20,
@@ -286,7 +289,12 @@ async def list_skill_cards(
     page = max(page, 1)
     if get_backend("skill_hub") == "sdk":
         result = await _skill_service().list_hub_cards(
-            keyword=q, page=page, size=size, label=label, sort=sort
+            keyword=q,
+            page=page,
+            size=size,
+            label=label,
+            sort=sort,
+            login_name=await current_login_name(request),
         )
         if result["degraded"]:
             return {
@@ -323,10 +331,14 @@ async def list_skill_cards(
 
 
 @router.get("/hub/skill/{hub_id}/cards/{card_id}")
-async def get_skill_card(hub_id: str, card_id: str) -> dict[str, Any]:
+async def get_skill_card(
+    hub_id: str, card_id: str, request: Request
+) -> dict[str, Any]:
     if get_backend("skill_hub") == "sdk":
         try:
-            markdown = await _skill_service().get_hub_content(card_id)
+            markdown = await _skill_service().get_hub_content(
+                card_id, login_name=await current_login_name(request)
+            )
             return {"skillCode": card_id, "markdown": markdown}
         except SkillServiceError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
@@ -355,6 +367,7 @@ async def install_skill_card(
                 card_id,
                 name=str(body.get("name") or ""),
                 description=str(body.get("description") or ""),
+                login_name=await current_login_name(request),
             )
             return {
                 "success": True,

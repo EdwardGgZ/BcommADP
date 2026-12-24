@@ -371,10 +371,12 @@ async def get_k8s_workspace(
 
     slot_runtime = get_session_slot_workspace(manager)
     if slot_runtime is not None:
-        # 容器配额闸门：owner 即配置归属键，quota 读该场景容器配额。
-        from ..concurrency.concurrency_config import scene_containers
+        # 容器配额闸门：owner 即配置归属键，quota 读该场景容器配额；
+        # session_limit 为同一用户在同一容器内的会话数上限，满后分配新容器。
+        from ..concurrency import concurrency_config
 
-        quota = await scene_containers(owner_agent)
+        quota = await concurrency_config.scene_containers(owner_agent)
+        session_limit = await concurrency_config.session_limit_per_container()
         return await slot_runtime.get_workspace(
             user_id=user_id or "anonymous",
             agent=owner_agent,
@@ -382,6 +384,7 @@ async def get_k8s_workspace(
             workspace_id=workspace_id,
             owner=owner_agent,
             quota=quota,
+            session_limit=session_limit,
         )
     return await manager.get_workspace(
         user_id or "anonymous",

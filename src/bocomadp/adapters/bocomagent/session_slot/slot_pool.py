@@ -320,14 +320,17 @@ class SlotPool:
         quota: int = 0,
         stage_in: bool = True,
         workspace_id: str = "",
+        session_limit: int = 0,
     ) -> Slot:
         """为会话申请槽位：粘滞命中复用，否则在配额内占用空闲/超时槽位。
 
         ``owner`` 是配额分组键（业务场景 owner 或全局 ``debug``），缺省为
         ``agent``（配置归属键）；``quota`` 是该分组的容器配额（0=不限）。
         粘滞按 ``(owner, user)`` 分组——同用户在同一场景的多个对话粘滞到
-        同一容器，不同场景各自独立。分配、配额统计与超时回收均经共享账本
-        原子完成；``stage_in=False`` 时跳过归档恢复，仅绑定与刷新活跃时间。
+        同一容器，不同场景各自独立；``session_limit`` 是同一容器内的会话
+        数上限（0=不限），达到上限后不再粘滞复用，转占新的空闲容器。
+        分配、配额统计与超时回收均经共享账本原子完成；``stage_in=False`` 时
+        跳过归档恢复，仅绑定与刷新活跃时间。
         """
         owner = (owner or agent).strip() or agent
         self._inc_metric("acquire_total")
@@ -340,6 +343,7 @@ class SlotPool:
                 workspace_id=workspace_id or "",
                 quota=quota,
                 sticky_ttl=self._ttl,
+                session_limit=session_limit,
             )
             if outcome.status == "ok" and outcome.slot is not None:
                 slot = outcome.slot

@@ -535,14 +535,16 @@ class SessionSlotWorkspace:
         workspace_id: str | None = None,
         owner: str | None = None,
         quota: int = 0,
+        session_limit: int = 0,
     ) -> Any:
         """激活会话：按 owner 配额占槽位 → 取沙箱 workspace → stage-in。
 
         ``owner`` 是配额分组键（业务场景 owner 或全局 ``debug``），``quota``
-        是该分组的容器配额（0=不限）；未传 owner 时回退用 agent，兼容原型
-        调用。stage-in 放在拿到 workspace 之后、返回之前，保证 SDK 工具第一
-        次读写前数据就位；同一会话后续再次获取 workspace 跳过恢复，避免覆盖
-        运行期尚未归档的新产物。
+        是该分组的容器配额（0=不限）；``session_limit`` 是同一用户在同一
+        容器内的会话数上限（0=不限），达到上限后分配到新容器。未传 owner
+        时回退用 agent，兼容原型调用。stage-in 放在拿到 workspace 之后、
+        返回之前，保证 SDK 工具第一次读写前数据就位；同一会话后续再次获取
+        workspace 跳过恢复，避免覆盖运行期尚未归档的新产物。
         """
         quota_owner = (owner or agent).strip() or agent
         already_bound = await self._pool.session_slot(session_id) is not None
@@ -554,6 +556,7 @@ class SessionSlotWorkspace:
             quota=quota,
             stage_in=False,
             workspace_id=workspace_id or "",
+            session_limit=session_limit,
         )
         index = slot.index
         generation = int(slot.generation)

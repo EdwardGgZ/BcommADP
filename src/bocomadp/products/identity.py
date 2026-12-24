@@ -8,7 +8,11 @@
 - admin：分配/回收角色，隐含全部权限。
 
 platform_reviewers 保留为 reviewer 的兼容视图（旧接口与旧数据继续可用），
-冷启动时同步种子。末位保护保证至少保留一个 admin 与一个 reviewer。
+冷启动时同步种子。默认账号 admin 始终为管理员且不可降级/删除，
+末位保护只需要保留 admin。
+
+身份来源：SDK AuthMiddleware 从 guwpToken 解析的可信主体；无令牌时
+允许 ``?User=<userCode>`` 直连登录（管理入口，测试与生产均保留）。
 """
 
 from __future__ import annotations
@@ -37,13 +41,15 @@ DEFAULT_USER = "admin"
 
 
 def require_authenticated(request: Request) -> str:
-    """平台路由统一认证依赖：身份只取 SDK 网关按 GUWP token 解析的可信主体。
+    """平台路由统一认证依赖：优先取 SDK 网关令牌解析的主体。
 
-    无凭证、凭证过期或解析失败时 SDK 不会写入 ``request.state.user``，
-    平台一律返回 401，由前端提示用户刷新页面重新获取网关令牌。
+    SDK 对 ``?User=`` 请求仍按匿名处理；无令牌时允许 ``?User=<userCode>``
+    作为直连管理入口（测试与生产均保留），有效 guwpToken 主体始终优先。
     """
     principal = getattr(getattr(request, "state", None), "user", None)
     user_id = str(getattr(principal, "user_id", "") or "").strip()
+    if not user_id:
+        user_id = str(request.query_params.get("User") or "").strip()
     if not user_id:
         raise HTTPException(
             status_code=401,
@@ -53,8 +59,40 @@ def require_authenticated(request: Request) -> str:
 
 
 def current_user(request: Request) -> str:
-    """当前操作人：唯一可信来源是 SDK AuthMiddleware 写入的 GUWP 身份。"""
+    """当前操作人：网关令牌可信主体，或 ?User= 直连登录。"""
     return require_authenticated(request)
+
+
+async def resolve_login_name(
+    user_code: str, *, login_name: str = ""
+) -> str:
+    """解析当前用户的 OA 登录名（SkillHub 等按 OA 鉴权场景使用）。
+
+    可信主体携带的 ``login_name`` 优先；缺失时从平台用户档案补全，最后回落
+    userCode。不使用全局服务账号，避免不同用户共享同一市场权限。
+    """
+    trusted = str(login_name or "").strip()
+    if trusted and trusted.lower() != "anonymous":
+        return trusted
+    code = str(user_code or "").strip()
+    if not code:
+        return ""
+    records = await get_product_repository().list(
+        USERS, filters={"user_id": code}
+    )
+    payload = (records[0].get("payload") or {}) if records else {}
+    profile_login = str(payload.get("loginName") or "").strip()
+    if profile_login and profile_login.lower() != "anonymous":
+        return profile_login
+    return code
+
+
+async def current_login_name(request: Request) -> str:
+    """当前请求用户的 OA 登录名（来自可信主体，不信任客户端伪造头）。"""
+    code = current_user(request)
+    principal = getattr(getattr(request, "state", None), "user", None)
+    login_name = str(getattr(principal, "login_name", "") or "").strip()
+    return await resolve_login_name(code, login_name=login_name)
 
 
 def platform_router(*args: Any, **kwargs: Any) -> APIRouter:
@@ -93,37 +131,53 @@ async def _legacy_reviewer(user_code: str) -> bool:
     return bool(records)
 
 
-async def ensure_default_roles() -> None:
-    """冷启动种子：按部署配置的 BOCOMADP_BOOTSTRAP_ADMIN 确保引导管理员。"""
+async def _seed_admin_identity(
+    user_code: str, *, force_admin: bool = False
+) -> None:
+    """幂等种入管理员角色与 reviewer 兼容视图。
+
+    ``force_admin=True`` 用于默认账号 admin：即使旧数据里被改成其他角色，
+    也恢复为管理员，保证始终存在可保留的兜底管理员。
+    """
     repository = get_product_repository()
-    bootstrap_admin = PlatformSettings.from_env().bootstrap_admin.strip()
-    if not bootstrap_admin:
-        return
-    if not await repository.list(ROLES, filters={"user_id": bootstrap_admin}):
+    records = await repository.list(ROLES, filters={"user_id": user_code})
+    if not records:
         await repository.insert(
             ROLES,
             {
                 "id": new_id(),
-                "user_id": bootstrap_admin,
+                "user_id": user_code,
                 "payload": {"roles": [ROLE_ADMIN]},
                 "created_at": now_iso(),
                 "updated_at": now_iso(),
             },
         )
-    if not await repository.list(
-        REVIEWERS, filters={"user_id": bootstrap_admin}
-    ):
+    elif force_admin and ROLE_ADMIN not in _role_record_payload(records[0]):
+        payload = dict(records[0].get("payload") or {})
+        payload["roles"] = [ROLE_ADMIN]
+        await repository.update(
+            ROLES, records[0]["id"], {"payload": payload}
+        )
+    if not await repository.list(REVIEWERS, filters={"user_id": user_code}):
         await repository.insert(
             REVIEWERS,
             {
                 "id": new_id(),
-                "user_id": bootstrap_admin,
+                "user_id": user_code,
                 "payload": {},
                 "created_at": now_iso(),
                 "updated_at": now_iso(),
             },
         )
-    await ensure_user_profile(bootstrap_admin)
+    await ensure_user_profile(user_code)
+
+
+async def ensure_default_roles() -> None:
+    """冷启动种子：默认 admin 始终为管理员，并按部署配置确保引导管理员。"""
+    await _seed_admin_identity(DEFAULT_USER, force_admin=True)
+    bootstrap_admin = PlatformSettings.from_env().bootstrap_admin.strip()
+    if bootstrap_admin and bootstrap_admin != DEFAULT_USER:
+        await _seed_admin_identity(bootstrap_admin)
 
 
 # 兼容旧名称：冷启动同时初始化 roles 真源与 reviewer 兼容视图
@@ -536,6 +590,9 @@ async def assign_roles(
         )
     if len(roles) > 1:
         raise HTTPException(status_code=422, detail="角色只能选择一个身份")
+    # 默认管理员 admin 不可降级；其余管理员可调整，最终只需保留 admin
+    if target == DEFAULT_USER and ROLE_ADMIN not in roles:
+        raise HTTPException(status_code=409, detail="默认管理员 admin 必须保留管理员身份")
     # 末位 admin 保护
     if ROLE_ADMIN not in roles:
         current = await _stored_roles(target)
@@ -589,6 +646,8 @@ async def remove_roles(user_code: str, request: Request) -> dict[str, Any]:
     records = await repository.list(ROLES, filters={"user_id": target})
     if not records:
         raise HTTPException(status_code=404, detail="用户角色不存在")
+    if target == DEFAULT_USER:
+        raise HTTPException(status_code=409, detail="默认管理员 admin 不能删除")
     if ROLE_ADMIN in _role_record_payload(records[0]):
         admins = [
             row for row in await repository.list(ROLES)

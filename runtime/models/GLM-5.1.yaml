@@ -1,0 +1,21 @@
+# GLM-5.1 模型卡（生产内网 ELLM）
+#
+# 模型名与请求 model / 智能体 model_name 保持一致；可通过智能体配置
+# model_name: GLM-5.1 选用本模型。
+name: GLM-5.1
+label: GLM-5.1
+status: active
+
+input_types:
+  - text/plain
+
+output_types:
+  - text/plain
+  - application/x-thinking
+
+# 生产内网网关上下文窗口与单次输出上限（按实际网关规格调整）
+context_size: 131072
+output_size: 8192
+
+# 行内网关流式响应不包 think 标签时，由本键注入思考区标记
+inject_think_tag: true

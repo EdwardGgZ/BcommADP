@@ -130,6 +130,12 @@ class AgentService:
             if sdk_key is None or sdk_key not in _SDK_WRITABLE:
                 raise AgentServiceError(f"SDK 不支持的 Agent 字段: {key}")
             body[sdk_key] = value
+        if isinstance(body.get("local_tools"), list):
+            from ..products.tool_names import normalize_tool_name
+
+            body["local_tools"] = [
+                normalize_tool_name(str(name)) for name in body["local_tools"]
+            ]
         if "config_json" in body:
             raw = body["config_json"]
             if raw is None:

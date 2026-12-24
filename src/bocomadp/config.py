@@ -33,8 +33,8 @@ class PlatformSettings:
     max_containers: int = 10
     # 调试池容器配额（所有未发布智能体调试共享），默认 sit=8 / prd=2。
     debug_containers: int = 8
-    # 单用户同时对话数上限（防刷，0=不限），与容器配额正交。
-    per_user_sessions: int = 0
+    # 单用户单容器会话数上限（0=不限）：满上限后新会话分配到新容器。
+    per_user_sessions: int = 3
     online_search_api_base_url: str = ""
     online_search_timeout_seconds: float = 15.0
     # 部署环境身份：由部署参数 ENV 决定，代码内不做其他 dev/prod 分支。
@@ -69,7 +69,7 @@ class PlatformSettings:
                     "ADP_DEBUG_POOL_CONTAINERS", "2" if is_production else "8"
                 )
             ),
-            per_user_sessions=int(os.getenv("ADP_PER_USER_SESSIONS", "0")),
+            per_user_sessions=int(os.getenv("ADP_PER_USER_SESSIONS", "3")),
             online_search_api_base_url=os.getenv(
                 "ONLINE_SEARCH_API_BASE_URL", ""
             ).strip(),

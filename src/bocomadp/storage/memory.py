@@ -117,6 +117,14 @@ class InMemoryRepository:
         async with self._lock:
             return [dict(record) for record in self._bindings.values()]
 
+    async def mark_version_published(
+        self, agent_code: str, version_no: str
+    ) -> None:
+        async with self._lock:
+            for (code, _), record in self._versions.items():
+                if code == agent_code:
+                    record["published"] = record["version_no"] == version_no
+
     async def attach_package(
         self, agent_code: str, version_no: str, package: dict[str, Any]
     ) -> None:

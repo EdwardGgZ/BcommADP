@@ -18,6 +18,7 @@ class BocomAgentSkillHub:
         namespace_slug: str = "Global",
         channel: str = "",
         version: str | None = None,
+        login_name: str = "",
     ) -> tuple[str, bytes]:
         from bocomagent.skill.hub_auth import (
             get_skill_token_provider,
@@ -32,9 +33,9 @@ class BocomAgentSkillHub:
 
         resolved_channel = channel or resolve_skillhub_channel()
         base_url = resolve_skillhub_base_url()
-        token = await get_skill_token_provider(None, resolved_channel).get(
-            resolved_channel
-        )
+        token = await get_skill_token_provider(
+            login_name, resolved_channel
+        ).get(resolved_channel)
         try:
             async with JiaoXinSkillHub(
                 token=token,

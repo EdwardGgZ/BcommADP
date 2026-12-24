@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import unittest
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from identity_support import install_test_identity
 
@@ -17,6 +17,7 @@ from bocomadp.adapters.bocomagent.workspace import workspace_k8s as wk
 from bocomadp.products import market as product_market
 from bocomadp.products import identity as product_identity
 from bocomadp.products.store import InMemoryProductRepository
+from bocomadp.storage import InMemoryRepository
 from bocomadp.routers import agent as agent_routes
 from bocomadp.services.agent_service import AgentService
 
@@ -79,6 +80,20 @@ class _DeleteCleanupBase(unittest.TestCase):
                 "bocomadp.adapters.bocomagent.concurrency.concurrency_config._redis",
                 new_callable=AsyncMock,
                 return_value=None,
+            ),
+            patch.object(
+                product_market,
+                "_version_repository",
+                return_value=InMemoryRepository(),
+            ),
+            patch.object(
+                product_market,
+                "_version_service",
+                return_value=MagicMock(
+                    publish_approved=AsyncMock(
+                        return_value={"version_no": "v20261202.1"}
+                    )
+                ),
             ),
             patch.object(product_market, "_service", return_value=self.sdk),
             patch.object(

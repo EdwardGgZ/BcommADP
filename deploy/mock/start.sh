@@ -53,6 +53,37 @@ port_of() {
     esac
 }
 
+# 读取 deploy/.env 中某个变量最后一次非空赋值（不 source 整份 compose 配置）
+env_file_value() {
+    local key="$1" file="$2"
+    [[ -r "$file" ]] || return 0
+    awk -v key="$key" '
+        /^[[:space:]]*#/ { next }
+        {
+            line = $0
+            sub(/\r$/, "", line)
+            sub(/^[[:space:]]+/, "", line)
+            if (index(line, key "=") == 1) {
+                val = substr(line, length(key) + 2)
+            }
+        }
+        END {
+            sub(/^[[:space:]]+/, "", val)
+            sub(/[[:space:]]+$/, "", val)
+            if (val ~ /^".*"$/ || val ~ /^\047.*\047$/) {
+                val = substr(val, 2, length(val) - 2)
+            }
+            if (val != "") print val
+        }
+    ' "$file"
+}
+
+# 本地 mock 转发真实模型：未显式指定时复用 deploy/.env 的 ELLM_API_KEY
+if [[ -z "${MOCK_ELLM_UPSTREAM_KEY:-}" ]]; then
+    MOCK_ELLM_UPSTREAM_KEY="$(env_file_value ELLM_API_KEY "$PWD/../.env")"
+fi
+export MOCK_ELLM_UPSTREAM_KEY
+
 # 只对支持 --port 的 mock 追加参数（guwp/skillhub 端口写死）
 args_of() {
     local name="$1" port
@@ -147,14 +178,32 @@ if [[ ${#PIDS[@]} -eq 0 ]]; then
     exit 1
 fi
 
-# 简单就绪检查
-sleep 2
+# 等待服务就绪（最多 15 秒），避免固定 sleep 把慢启动服务误报为失败
+for i in "${!PIDS[@]}"; do READY[i]=0; done
+deadline=$((SECONDS + 15))
+while [[ $SECONDS -lt $deadline ]]; do
+    pending=0
+    for i in "${!PIDS[@]}"; do
+        if [[ "${READY[$i]}" -ne 0 ]]; then
+            continue
+        fi
+        if ! kill -0 "${PIDS[$i]}" 2>/dev/null; then
+            READY[$i]=-1
+        elif port_busy "$(port_of "${STARTED[$i]}")"; then
+            READY[$i]=1
+        else
+            pending=1
+        fi
+    done
+    [[ $pending -eq 0 ]] && break
+    sleep 1
+done
 echo "--------------------------------------------------------------"
 for i in "${!PIDS[@]}"; do
     name="${STARTED[$i]}"
     pid="${PIDS[$i]}"
     port="$(port_of "$name")"
-    if kill -0 "$pid" 2>/dev/null && port_busy "$port"; then
+    if [[ "${READY[$i]}" -eq 1 ]]; then
         echo "[ ok ] $name  ->  http://127.0.0.1:$port"
     else
         echo "[fail] $name  启动失败或端口未就绪，见 logs/$name.log"

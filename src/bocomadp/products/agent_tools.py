@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from ..adapters.bocomagent import get_runtime_tools
+from ..adapters.bocomagent import get_runtime_tools, get_session_context
 from ..ids import AGENT_CREATOR_CODE
 from ..services.search_service import SearchService
 
@@ -42,7 +42,9 @@ def _search_service() -> SearchService:
 
 async def knowledge_search(query: str) -> dict[str, Any]:
     """检索平台知识库，返回命中片段与来源信息。"""
-    return await _search_service().search_knowledge(query)
+    return await _search_service().search_knowledge(
+        query, user_code=get_session_context().user_id()
+    )
 
 
 async def online_search(query: str, top_k: int = 5) -> dict[str, Any]:
@@ -60,8 +62,15 @@ async def register_platform_tools(agent_codes: list[str] | None = None) -> None:
     from .agent_manage_tools import TOOL_SPECS as AGENT_MANAGE_TOOL_SPECS
     from .skill_tools import TOOL_SPECS as SKILL_TOOL_SPECS
 
+    from .tool_names import set_tool_display_name, tool_display_name
+
     targets = agent_codes or [AGENT_CREATOR_CODE]
     runtime_tools = get_runtime_tools()
+    for name, func in (
+        (TOOL_NAME, knowledge_search),
+        (ONLINE_SEARCH_TOOL_NAME, online_search),
+    ):
+        set_tool_display_name(func, tool_display_name(name))
     await runtime_tools.register(
         TOOL_NAME,
         knowledge_search,
@@ -79,6 +88,7 @@ async def register_platform_tools(agent_codes: list[str] | None = None) -> None:
         json_schema=ONLINE_SEARCH_SCHEMA,
         agent_codes=targets,
     )
+    set_tool_display_name(create_agent_app, tool_display_name(CREATE_APP_TOOL_NAME))
     await runtime_tools.register(
         CREATE_APP_TOOL_NAME,
         create_agent_app,
@@ -91,6 +101,7 @@ async def register_platform_tools(agent_codes: list[str] | None = None) -> None:
         agent_codes=[AGENT_CREATOR_CODE],
     )
     for name, func, description, schema in SKILL_TOOL_SPECS:
+        set_tool_display_name(func, tool_display_name(name))
         await runtime_tools.register(
             name,
             func,
@@ -99,6 +110,7 @@ async def register_platform_tools(agent_codes: list[str] | None = None) -> None:
             agent_codes=[AGENT_CREATOR_CODE],
         )
     for name, func, description, schema in AGENT_MANAGE_TOOL_SPECS:
+        set_tool_display_name(func, tool_display_name(name))
         await runtime_tools.register(
             name,
             func,
@@ -106,11 +118,26 @@ async def register_platform_tools(agent_codes: list[str] | None = None) -> None:
             json_schema=schema,
             agent_codes=[AGENT_CREATOR_CODE],
         )
+    from .enterprise_tools.registration import register_enterprise_tools
+
+    enterprise_tools = await register_enterprise_tools(runtime_tools)
     registered = [
         TOOL_NAME,
         ONLINE_SEARCH_TOOL_NAME,
         CREATE_APP_TOOL_NAME,
         *(spec[0] for spec in SKILL_TOOL_SPECS),
         *(spec[0] for spec in AGENT_MANAGE_TOOL_SPECS),
+        *enterprise_tools,
     ]
+    _register_session_auth_provider()
     logger.info("已注册 SDK 平台工具 %s", " / ".join(registered))
+
+
+def _register_session_auth_provider() -> None:
+    """把请求级 guwpToken 透传到 SDK 会话参数，供企业工具认证头读取。"""
+    from ..adapters.bocomagent import register_session_auth_provider
+
+    try:
+        register_session_auth_provider()
+    except Exception:  # noqa: BLE001 - 认证参数扩展失败不影响平台工具注册
+        logger.warning("注册企业工具认证会话参数提供者失败", exc_info=True)

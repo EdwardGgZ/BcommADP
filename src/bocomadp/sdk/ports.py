@@ -118,7 +118,7 @@ class RuntimeToolsPort(Protocol):
         func: Any,
         *,
         description: str,
-        json_schema: dict[str, Any],
+        json_schema: dict[str, Any] | None,
         agent_codes: list[str] | None = None,
     ) -> None:
         """注册工具并可按 Agent 绑定。"""
@@ -137,6 +137,18 @@ class SessionContextPort(Protocol):
         """当前会话标识；缺失返回空串。"""
         ...
 
+    def request_agent_code(self) -> str:
+        """当前请求选中的智能体编码；缺失返回空串。"""
+        ...
+
+    def login_name(self) -> str:
+        """当前会话用户的 OA 登录名；匿名或缺失返回空串。"""
+        ...
+
+    def params(self) -> dict[str, str]:
+        """当前会话的全部服务端/透传参数（含 guwp_token 等）。"""
+        ...
+
 
 @runtime_checkable
 class SkillHubPort(Protocol):
@@ -149,6 +161,7 @@ class SkillHubPort(Protocol):
         namespace_slug: str = "Global",
         channel: str = "",
         version: str | None = None,
+        login_name: str = "",
     ) -> tuple[str, bytes]:
         """下载技能归档，返回 ``(format, raw_bytes)``。"""
         ...

@@ -18,7 +18,6 @@ from fastapi import HTTPException, Request
 
 from ..config import PlatformSettings, SdkAdapterSettings
 from ..ids import (
-    AGENT_CREATOR_CODE,
     InvalidAgentCodeError,
     is_builtin_agent,
     normalize_agent_code,
@@ -26,7 +25,7 @@ from ..ids import (
 from ..scenarios import UNSCOPED_SCENE, generated_agent_code
 from ..sdk.manage_client import ManageClient, ManageClientError
 from ..services.agent_service import AgentService, AgentServiceError
-from .credentials import record_first_version, resolve_agent_scene_code
+from .credentials import resolve_agent_scene_code
 from .identity import (
     current_user,
     platform_router,
@@ -64,28 +63,60 @@ def _service() -> AgentService:
     return AgentService(ManageClient(SdkAdapterSettings.from_env()))
 
 
-async def is_agent_published(agent_code: str) -> bool:
-    """智能体是否已通过发布审批并上架（市场名单有 published 行）。
+_VERSION_REPOSITORY: Any = None
 
-    生产环境工作台助手不经市场发布，直接按业务目标处理，避免所有用户
-    会话被判为调试池。其余目标只认市场名单；查询失败按未过审处理。
+
+def _version_repository():
+    """进程内复用的版本仓储（生产 MySQL 连接池，测试可按用例覆盖）。"""
+    global _VERSION_REPOSITORY
+    if _VERSION_REPOSITORY is None:
+        from ..storage import new_repository
+
+        _VERSION_REPOSITORY = new_repository(
+            PlatformSettings.from_env().storage_backend
+        )
+    return _VERSION_REPOSITORY
+
+
+def _version_service():
+    from ..versions import AgentVersionService
+
+    return AgentVersionService(
+        ManageClient(SdkAdapterSettings.from_env()),
+        _version_repository(),
+    )
+
+
+async def is_agent_published(agent_code: str) -> bool:
+    """智能体是否处于对外正式可用态。
+
+    同时满足：市场名单有 published 行、存在正式对外版本，且当前 SDK 配置
+    与该正式版本快照一致。配置变更后未重新发布审批时进入调试态，只能从
+    调试窗口访问，外部接口不可直接调用。
+    平台内置助手（工作台智能体工厂 / 流程介绍助手）不进入市场发布体系，
+    始终按未发布的调试目标处理。
     """
     code = normalize_agent_code(agent_code)
-    if code == AGENT_CREATOR_CODE and PlatformSettings.from_env().is_production:
-        return True
+    if is_builtin_agent(code):
+        return False
     try:
         records = await get_product_repository().list(
             MARKET, filters={"agent_code": code}
         )
-    except Exception:  # noqa: BLE001 - 审批状态查询失败时保守限流
+        if not any(
+            str(record.get("status") or "") == MARKET_PUBLISHED
+            for record in records
+        ):
+            return False
+        service = _version_service()
+        if not await service.published_version_no(code):
+            return False
+        return not await service.is_debug_state(code)
+    except Exception:  # noqa: BLE001 - 审批/版本状态查询失败时保守限流
         logger.warning(
             "market: approval lookup failed for %s", code, exc_info=True
         )
         return False
-    return any(
-        str(record.get("status") or "") == MARKET_PUBLISHED
-        for record in records
-    )
 
 
 async def ensure_default_concurrency(
@@ -669,6 +700,7 @@ async def _decide(
         raise HTTPException(status_code=409, detail="该申请已办结，不能重复审批")
     review_payload = dict(review.get("payload") or {})
     publish_concurrency: dict[str, int] | None = None
+    published_version_no = ""
     if review_type == REVIEW_TYPE_PUBLISH and decision == STATUS_APPROVED:
         from ..adapters.bocomagent.concurrency import concurrency_config
 
@@ -684,6 +716,18 @@ async def _decide(
             )
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        try:
+            version = await _version_service().publish_approved(
+                agent_code,
+                scene_code=await resolve_agent_scene_code(
+                    agent_code, repository=repo
+                ),
+            )
+            published_version_no = str(version["version_no"])
+        except Exception as exc:  # noqa: BLE001 - 版本落库失败则整次审批不通过
+            raise HTTPException(
+                status_code=502, detail=f"发布审核记录版本失败：{exc}"
+            ) from exc
     review_payload.update({
         "reviewer": reviewer,
         "reason": reason,
@@ -731,7 +775,10 @@ async def _decide(
         except AgentServiceError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         await purge_agent_records(agent_code)
-    return {"success": True, "status": decision}
+    result: dict[str, Any] = {"success": True, "status": decision}
+    if published_version_no:
+        result["version_no"] = published_version_no
+    return result
 
 
 @router.post("/agent/market/reviews/{agent_code}/approve")
@@ -1047,7 +1094,6 @@ async def _copy_template_agent(
             raise HTTPException(status_code=502, detail=exc.detail) from exc
         except AgentServiceError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        await record_first_version(candidate)
         return candidate, result
     raise HTTPException(
         status_code=409, detail=f"agent_code 生成冲突：{initial}"
@@ -1086,7 +1132,6 @@ async def _create_agent_from_snapshot(
             raise HTTPException(status_code=502, detail=exc.detail) from exc
         except AgentServiceError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        await record_first_version(candidate)
         return candidate, result
     raise HTTPException(
         status_code=409, detail=f"agent_code 生成冲突：{initial}"
@@ -1392,6 +1437,7 @@ async def use_template(
                 "name": f"{original_name}-副本",
                 "category": intent.get("category", ""),
                 "description": intent.get("description", ""),
+                "scene_code": "",
                 "typical_questions": intent.get("typical_questions", []),
                 "pattern_type": intent.get("pattern_type"),
                 "sub_agent_names": new_sub_agents,

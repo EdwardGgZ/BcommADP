@@ -31,7 +31,7 @@ debug_containers + Σ(每个场景 containers) ≤ max_containers
 | `business_pool_max_active_pods`(15) | 由 `max_containers - debug_containers` 推导 | 不再是独立变量 |
 | `debug_pool_max_active_pods`(2) | `debug_containers` | 调试池容器配额 |
 | `debug_pool_max_running`(2) | 删除 | 并发上限即容器数，不再单独限"路数" |
-| `max_running_per_user`(3) | `per_user_sessions` | 仅保留为单用户防刷维度，与容器配额正交 |
+| `max_running_per_user`(3) | `per_user_sessions` | 同一用户同一智能体单容器会话数上限，满上限分配到新容器 |
 | 目标 `max_running` + `max_active_pods` | 目标 `containers`（单字段） | 场景并发上限 = 容器数，两字段合一 |
 | `ADP_SESSION_SLOT_SLOTS`(8) | 由 `max_containers` 推导 | 槽位数 = 容器总数 |
 
@@ -39,8 +39,8 @@ debug_containers + Σ(每个场景 containers) ≤ max_containers
 
 默认值按 ENV 由部署参数给出，代码内无 dev/prod 业务分支：
 
-- sit：`max_containers=10`、`debug_containers=8`、`per_user_sessions=0`（不限）
-- prd：`max_containers=80`、`debug_containers=2`、`per_user_sessions=0`（不限）
+- sit：`max_containers=10`、`debug_containers=8`、`per_user_sessions=3`
+- prd：`max_containers=80`、`debug_containers=2`、`per_user_sessions=3`
 
 ## 3. 并发控制逻辑（从头到尾）
 
@@ -52,12 +52,10 @@ debug_containers + Σ(每个场景 containers) ≤ max_containers
 - 未发布智能体 → `pool_class=debug`、`owner=debug`（调试池全局共享一个配额，不再按 user 拆 owner）。
 
 ### 3.2 消息请求：三级闸门
-`POST /api/sessions/{id}/messages` 按序过闸，任一不过返回 `{status:"throttled", reason, message}`：
+消息入口不做用户级并发限流；会话激活（获取 workspace）时由槽位账本原子分配容器：
 
-1. **用户级防刷**（`per_user_sessions`）：单用户同时进行的对话数上限，0 = 不限。沿用 Redis ZSET 租约原子占位/续租/释放，**只保留 user 这一个维度**。
-2. **场景/调试容器配额闸门**：这是真正的并发上限。
-   - 业务会话：目标场景当前已占用容器数 < 该场景 `containers` → 放行；否则 `reason=agent/orchestration`。
-   - 调试会话：调试池当前已占用容器数 < `debug_containers` → 放行；否则 `reason=debug`。
+1. **单容器会话上限**（`per_user_sessions`，默认 3，0 = 不限）：同 owner 同用户的粘滞槽位仅在容器内会话数未达上限时复用；达到上限后跳过粘滞，转走配额闸门与新槽位分配，使第 N+1 个会话落到另一个容器。
+2. **场景/调试容器配额闸门**：业务目标已占用容器数 < 该场景 `containers` 才允许占新容器，否则拒绝（`SlotCapacityError`）；调试会话按 `debug_containers` 同理。
 3. **容器分配**：闸门通过后，从物理池取一个容器——粘滞命中（同 owner 同 user）优先复用，否则取一个空闲容器并按配额记账。
 
 闸门（逻辑配额）与容器分配（物理槽位）在同一把锁/同一原子操作内完成，杜绝"过了闸机抢不到容器"的错配。
@@ -130,7 +128,7 @@ debug_containers + Σ(每个场景 containers) ≤ max_containers
 - 写入路径：真源落库 → 尽力同步热层 → 缓存失效；启动 `sync_runtime` 全量回填。Redis 异常不回滚真源。
 
 ### 6.3 读取侧
-- 用户级闸机读全局热层 `per_user_sessions`。
+- 槽位分配读全局热层 `per_user_sessions`（单容器会话上限）。
 - 容器配额闸门读场景热层 `containers` 与调试全局字段 `debug_containers`。
 - 容器占用计数由进程内 `SlotPool` 按 owner 维护（单实例口径；多副本场景由 Redis 集中账本兜底，见风险）。
 

@@ -25,6 +25,14 @@
 模块（不带 qaType）按 ``space_codes``（默认 SP0000211）命中知识切片，两侧
 靠 qaType + spaceCode 天然隔离，互不串数据。
 
+另提供知识空间目录的两个诊断端点（供本地外网环境下知识库页面联调，数据来自
+``data/knowledge_spaces.json``，均为本地诊断样本、不进入平台库）：
+
+- ``POST /queryPageKnSpace.do`` —— 企业/团队知识空间目录，按 ``spaceCategory`` 过滤分页；
+- ``POST /queryCategorysByPage.do`` —— 个人知识分类目录，按页返回。
+
+两者均遵循与检索相同的 ``REQ_MESSAGE`` 表单 + ``RSP_HEAD``/``RSP_BODY.result`` 契约。
+
 错误注入（keyword magic 值，演练 fail-open 语义）：
 - ``mock-500``     -> HTTP 500；
 - ``mock-badjson`` -> HTTP 200 + 非 JSON 文本；
@@ -83,6 +91,9 @@ DATA_FILE = os.path.join(_DATA_DIR, "faq.json")
 KNOWLEDGE_FILE = os.path.join(_DATA_DIR, "knowledge.json")
 
 SEARCH_PATH = "/searchKnowledgeStandard.do"
+SPACE_PATH = "/queryPageKnSpace.do"
+PERSONAL_CATEGORY_PATH = "/queryCategorysByPage.do"
+SPACES_FILE = os.path.join(_DATA_DIR, "knowledge_spaces.json")
 
 app = FastAPI(title="FAQ Knowledge Platform Mock", docs_url="/mock/docs")
 
@@ -322,6 +333,102 @@ async def search_knowledge(request: Request) -> Response:
             }
         }
     })
+
+def _load_spaces() -> dict:
+    """加载知识空间目录样本；缺失/损坏时返回空目录。"""
+    if not os.path.isfile(SPACES_FILE):
+        return {"spaces": [], "personal_categories": []}
+    try:
+        with open(SPACES_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"[warn] 跳过知识空间目录文件 {SPACES_FILE}: {exc}")
+        return {"spaces": [], "personal_categories": []}
+    if not isinstance(data, dict):
+        return {"spaces": [], "personal_categories": []}
+    return data
+
+
+async def _gateway_param(request: Request) -> tuple[dict | None, Response | None]:
+    """解析知识空间目录网关通用报文（REQ_MESSAGE 表单承载 JSON）。"""
+    form = await request.form()
+    message = form.get("REQ_MESSAGE")
+    payload: Any = None
+    if isinstance(message, str) and message.strip():
+        try:
+            payload = json.loads(message)
+        except json.JSONDecodeError:
+            payload = None
+    if not isinstance(payload, dict):
+        return None, JSONResponse(
+            {
+                "RSP_HEAD": {
+                    "TRAN_SUCCESS": "0",
+                    "TRAN_MSG": "REQ_MESSAGE missing or not a JSON object",
+                }
+            },
+            status_code=400,
+        )
+    param = (payload.get("REQ_BODY") or {}).get("param") or {}
+    if not isinstance(param, dict):
+        return None, JSONResponse(
+            {"RSP_HEAD": {"TRAN_SUCCESS": "0", "TRAN_MSG": "REQ_BODY.param missing"}},
+            status_code=400,
+        )
+    return param, None
+
+
+def _page_slice(items: list, param: dict) -> tuple[list, int]:
+    """按分页参数切片（pageNum 1-based，offSet 为兼容字段不参与偏移）。"""
+    try:
+        page_num = max(int(param.get("pageNum") or 1), 1)
+    except (TypeError, ValueError):
+        page_num = 1
+    try:
+        page_size = max(int(param.get("pageSize") or 20), 1)
+    except (TypeError, ValueError):
+        page_size = 20
+    start = (page_num - 1) * page_size
+    return items[start:start + page_size], len(items)
+
+
+@app.post(SPACE_PATH)
+async def query_page_kn_space(request: Request) -> Response:
+    """模拟原平台 queryPageKnSpace.do（企业/团队知识空间目录）。"""
+    param, err = await _gateway_param(request)
+    if err is not None:
+        return err
+    spaces = _load_spaces().get("spaces") or []
+    category = param.get("spaceCategory")
+    if category is not None and category != "":
+        try:
+            category = int(category)
+            spaces = [s for s in spaces if int(s.get("spaceCategory") or 0) == category]
+        except (TypeError, ValueError):
+            pass
+    page, total = _page_slice(spaces, param)
+    return JSONResponse({
+        "RSP_HEAD": {"TRAN_SUCCESS": "1", "TRAN_MSG": "success"},
+        "RSP_BODY": {"result": {
+            "data": [{"spaceInfo": s} for s in page],
+            "total": total,
+        }},
+    })
+
+
+@app.post(PERSONAL_CATEGORY_PATH)
+async def query_categorys_by_page(request: Request) -> Response:
+    """模拟原平台 queryCategorysByPage.do（个人知识分类目录）。"""
+    param, err = await _gateway_param(request)
+    if err is not None:
+        return err
+    categories = _load_spaces().get("personal_categories") or []
+    page, total = _page_slice(categories, param)
+    return JSONResponse({
+        "RSP_HEAD": {"TRAN_SUCCESS": "1", "TRAN_MSG": "success"},
+        "RSP_BODY": {"result": {"infos": page, "total": total}},
+    })
+
 
 @app.get("/healthz")
 async def healthz() -> dict:

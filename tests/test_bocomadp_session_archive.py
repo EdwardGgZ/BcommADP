@@ -127,8 +127,20 @@ class SessionArchiveTests(unittest.IsolatedAsyncioTestCase):
             "t/agent-1/alice/s1",
         )
 
+    def test_internal_agent_code_with_leading_underscore(self) -> None:
+        self.assertEqual(safe_segment("_agent-creator"), "_agent-creator")
+        self.assertEqual(
+            archive_key(
+                tenant="t",
+                agent="_agent-creator",
+                user="alice",
+                session="s1",
+            ),
+            "t/_agent-creator/alice/s1",
+        )
+
     def test_path_traversal_rejected(self) -> None:
-        for bad in ("../etc", "a/b", "", "..", "a\\b"):
+        for bad in ("../etc", "a/b", "", "..", "a\\b", ".versions"):
             with self.assertRaises(ValueError):
                 safe_segment(bad)
 

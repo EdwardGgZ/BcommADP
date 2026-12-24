@@ -236,7 +236,7 @@ class TestAgentSceneRoutes(unittest.TestCase):
         app.include_router(agent_routes.router)
         return app
 
-    def test_create_with_scene_binds_and_records_first_version(self) -> None:
+    def test_create_with_scene_binds_credential_without_version(self) -> None:
         agent_service = _FakePlatformAgentService()
         version_service = _FakeVersionService()
 
@@ -261,9 +261,9 @@ class TestAgentSceneRoutes(unittest.TestCase):
         response = asyncio.run(run())
         self.assertEqual(response.status_code, 200)
         self.assertEqual(agent_service.calls[0][2]["scene_code"], "P2024146")
-        self.assertEqual(version_service.records, [("scened-agent", "P2024146")])
+        self.assertEqual(version_service.records, [])
 
-    def test_copy_to_scene_creates_fresh_version_without_touching_source(self) -> None:
+    def test_copy_to_scene_binds_credential_without_version(self) -> None:
         agent_service = _FakePlatformAgentService(existing={"source-agent"})
         version_service = _FakeVersionService()
 
@@ -291,7 +291,7 @@ class TestAgentSceneRoutes(unittest.TestCase):
         self.assertEqual(copy_call[1], "source-agent")
         self.assertEqual(copy_call[2], "copied-agent")
         self.assertEqual(copy_call[3]["scene_code"], "P2024147")
-        self.assertEqual(version_service.records, [("copied-agent", "P2024147")])
+        self.assertEqual(version_service.records, [])
 
     def test_unscoped_create_has_no_scene_credential(self) -> None:
         agent_service = _FakePlatformAgentService()
@@ -317,7 +317,7 @@ class TestAgentSceneRoutes(unittest.TestCase):
         response = asyncio.run(run())
         self.assertEqual(response.status_code, 200)
         self.assertEqual(agent_service.calls[0][2]["scene_code"], "")
-        self.assertEqual(version_service.records, [("plain-agent", UNSCOPED_SCENE)])
+        self.assertEqual(version_service.records, [])
 
     def test_update_scene_syncs_sdk_and_credential_binding(self) -> None:
         updated: list[dict[str, Any]] = []
@@ -414,7 +414,7 @@ class TestAgentSceneRoutes(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(agent_service.calls[0][1], "P2024146_writer_agent")
         self.assertEqual(agent_service.calls[0][2]["status"], 1)
-        self.assertEqual(version_service.records, [("P2024146_writer_agent", "P2024146")])
+        self.assertEqual(version_service.records, [])
 
     def test_create_without_name_is_rejected_when_generating(self) -> None:
         async def run() -> httpx.Response:
@@ -479,7 +479,7 @@ class TestAgentSceneRoutes(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         copy_call = next(c for c in agent_service.calls if c[0] == "copy")
         self.assertEqual(copy_call[2], "P2024147_copy_agent")
-        self.assertEqual(version_service.records, [("P2024147_copy_agent", "P2024147")])
+        self.assertEqual(version_service.records, [])
 
     def test_illegal_explicit_code_returns_400_before_sdk_call(self) -> None:
         agent_service = _FakePlatformAgentService()

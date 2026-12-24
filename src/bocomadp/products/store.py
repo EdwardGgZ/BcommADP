@@ -280,16 +280,17 @@ class MySqlProductRepository:
             "action": record.get("action", ""),
             "config_type": record.get("config_type", ""),
             "credential_id": record.get("credential_id", ""),
+            "owner_user_code": record.get("owner_user_code", ""),
+            "space_code": record.get("space_code", ""),
+            "space_name": record.get("space_name", ""),
             "created_at": record.get("created_at", now_iso()),
             "updated_at": record.get("updated_at", now_iso()),
             "payload": _json(_payload(record)),
         }
         allowed = set(_COLUMNS.get(domain, tuple(values)))
-        required = {"id", "created_at", "updated_at", "payload"}
-        columns = [
-            k for k, v in values.items()
-            if k in allowed and (k in required or (v is not None and v != ""))
-        ]
+        # 所有登记列都显式写入：MySQL 模式下 user_id/session_id 等为 NOT NULL
+        # 且无默认值，过滤空串会导致 INSERT 缺列报 1364。
+        columns = [k for k in values if k in allowed]
         placeholders = ", ".join(f":{c}" for c in columns)
         col_list = ", ".join(columns)
         async with self._session() as session:
@@ -400,6 +401,7 @@ def _payload(record: dict[str, Any]) -> dict[str, Any]:
         "scene_code", "session_id", "skill_code", "intent_type",
         "knowledge_base_id", "status", "hub_id", "card_type", "action",
         "created_at", "updated_at", "config_type", "credential_id", "review_type",
+        "owner_user_code", "space_code", "space_name",
     }
     raw = record.get("payload")
     merged = dict(raw) if isinstance(raw, dict) else {}
