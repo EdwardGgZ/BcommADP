@@ -4,7 +4,9 @@
 
 - ``POST /api/sessions``：按请求头 ``X-Adp-Orchestration-Id``（编排会话优先）
   或请求体 ``agentCode`` 把「会话 → 运行目标」绑定写入平台真源
-  ``session_targets``；同时在创建前校验调试态智能体不可被外部直接调用。
+  ``session_targets``；请求头 ``X-Adp-Session-Mode: debug`` 标识调试会话
+  （运行智能体列表的配置版本，走调试池并校验所有者/审核员身份），缺省为
+  正式会话（仅市场发布版本可调用并走业务池）。
 - ``DELETE /api/sessions/{id}``：会话删除成功后清理目标绑定。
 - ``POST /api/sessions/{id}/messages``：校验调试态智能体调用权限，并将编排
   目标写入 ContextVar，供 workspace 适配层把该会话归属到编排目标键，使同一
@@ -49,34 +51,48 @@ SESSION_CREATE_RE = re.compile(r"/api/sessions/?$")
 SESSION_ACTION_RE = re.compile(r"/api/sessions/([^/]+)/action/?$")
 CHAT_PATH_RE = re.compile(r"/api/sessions/([^/]+)/messages/?$")
 ORCHESTRATION_HEADER = "x-adp-orchestration-id"
+SESSION_MODE_HEADER = "x-adp-session-mode"
+SESSION_MODE_DEBUG = "debug"
+SESSION_MODE_SERVICE = "service"
+
+
+def _session_mode(scope: Scope) -> str:
+    """读取会话模式：``debug`` 为调试窗口配置版本，其余为正式对外版本。"""
+    return (
+        SESSION_MODE_DEBUG
+        if _header(scope, SESSION_MODE_HEADER).lower() == SESSION_MODE_DEBUG
+        else SESSION_MODE_SERVICE
+    )
 
 
 async def resolve_pool_affinity(
-    target_type: str, target_code: str, user_id: str
+    target_type: str,
+    target_code: str,
+    user_id: str,
+    session_mode: str = SESSION_MODE_SERVICE,
 ) -> tuple[str, str]:
     """判定会话目标的池归属，返回 ``(pool_class, pool_owner)``。
 
-    编排与已发布智能体走业务池；未发布智能体走用户级固定调试池。
-    发布状态在此判定一次并落会话绑定，workspace 侧直接读取，避免热路径
-    重复查询市场状态。查询异常按业务池兜底，不改变既有行为。
+    智能体与编排规则一致：调试会话运行配置版本，固定走用户级调试池；正式会话
+    仅市场发布版本走业务池（owner 为 ``agent_code`` / ``orchestration:{intent}``），
+    未发布兜底走调试池（正式入口已由调用权限校验拦截）。判定在会话创建时落绑定。
     """
-    if target_type == TARGET_ORCHESTRATION:
-        return (
-            session_targets.POOL_CLASS_BUSINESS,
-            owner_key(TARGET_ORCHESTRATION, target_code),
-        )
+    if session_mode == SESSION_MODE_DEBUG:
+        return session_targets.POOL_CLASS_DEBUG, debug_pool_owner(user_id)
     try:
-        from . import concurrency_config
+        from ....products.market import is_target_published
 
-        approved = await concurrency_config.is_agent_approved(target_code)
+        approved = await is_target_published(target_type, target_code)
     except Exception:  # noqa: BLE001 - 判定失败按业务池兜底
         logger.warning(
-            "chat guard: pool affinity check failed (agent=%s)",
-            target_code, exc_info=True,
+            "chat guard: pool affinity check failed (type=%s, code=%s)",
+            target_type, target_code, exc_info=True,
         )
         approved = True
     if approved:
-        return session_targets.POOL_CLASS_BUSINESS, target_code
+        return session_targets.POOL_CLASS_BUSINESS, owner_key(
+            target_type, target_code
+        )
     return session_targets.POOL_CLASS_DEBUG, debug_pool_owner(user_id)
 
 
@@ -148,13 +164,15 @@ async def _scope_operator(scope: Scope) -> str:
         return ""
 
 
-async def _allow_debug_access(scope: Scope, agent_code: str) -> bool:
-    """调试态智能体访问校验（未发布 / 开发态与正式版本不一致）。
+async def _allow_debug_access(
+    scope: Scope, target_type: str, target_code: str
+) -> bool:
+    """调试态目标访问校验（未发布 / 开发态与正式版本不一致）。
 
     无可信身份（无 guwpToken / ?User=）一律拒绝，避免调试窗口中的未发布
-    智能体被外部直接调用。平台内置工作台助手未发布到市场，但属于平台统一
-    能力，任意已登录用户可在调试窗口使用；普通草稿智能体仅 owner 或审核员/
-    管理员可访问。
+    目标被外部直接调用。平台内置工作台助手未发布到市场，但属于平台统一
+    能力，任意已登录用户可在调试窗口使用；普通草稿智能体/编排仅 owner 或
+    审核员/管理员可访问。
     """
     from ....config import SdkAdapterSettings
     from ....ids import is_builtin_agent
@@ -166,20 +184,24 @@ async def _allow_debug_access(scope: Scope, agent_code: str) -> bool:
     operator = await _scope_operator(scope)
     if not operator:
         return False
-    if is_builtin_agent(agent_code):
+    if target_type == TARGET_AGENT and is_builtin_agent(target_code):
         return True
     try:
         if await is_reviewer(operator):
             return True
-        agent = await AgentService(
-            ManageClient(SdkAdapterSettings.from_env())
-        ).get_agent(agent_code)
+        client = ManageClient(SdkAdapterSettings.from_env())
+        if target_type == TARGET_ORCHESTRATION:
+            from ....products.orchestration import OrchestrationService
+
+            return await OrchestrationService(
+                client, AgentService(client)
+            ).owner_of(target_code) == operator
+        agent = await AgentService(client).get_agent(target_code)
         return agent_owner(agent) == operator
     except Exception:  # noqa: BLE001
         logger.warning(
-            "chat guard: debug access check failed (agent=%s)",
-            agent_code,
-            exc_info=True,
+            "chat guard: debug access check failed (type=%s, code=%s)",
+            target_type, target_code, exc_info=True,
         )
         return False
 
@@ -194,23 +216,25 @@ def _debug_forbidden_body() -> bytes:
 
 
 async def _require_callable_target(
-    scope: Scope, target_type: str, target_code: str
+    scope: Scope,
+    target_type: str,
+    target_code: str,
+    session_mode: str = SESSION_MODE_SERVICE,
 ) -> bool:
-    """已发布目标可直接调用；其余智能体（含内置助手）按调试态校验身份。"""
-    if target_type != TARGET_AGENT:
-        return True
-    from ....products.market import is_agent_published
+    """调试会话按所有者/审核员校验；正式会话仅允许市场发布版本直接调用。"""
+    if session_mode == SESSION_MODE_DEBUG:
+        return await _allow_debug_access(scope, target_type, target_code)
+    from ....products.market import is_target_published
 
     try:
-        if await is_agent_published(target_code):
+        if await is_target_published(target_type, target_code):
             return True
     except Exception:  # noqa: BLE001 - 查询异常按不可调用处理
         logger.warning(
-            "chat guard: publish state lookup failed (agent=%s)",
-            target_code,
-            exc_info=True,
+            "chat guard: publish state lookup failed (type=%s, code=%s)",
+            target_type, target_code, exc_info=True,
         )
-    return await _allow_debug_access(scope, target_code)
+    return await _allow_debug_access(scope, target_type, target_code)
 
 
 async def _send_json(send: Send, body: bytes, status: int = 200) -> None:
@@ -353,7 +377,10 @@ class ChatConcurrencyGuardMiddleware:
         if target is None:
             await self.app(scope, replay, send)
             return
-        if not await _require_callable_target(scope, target[0], target[1]):
+        session_mode = _session_mode(scope)
+        if not await _require_callable_target(
+            scope, target[0], target[1], session_mode
+        ):
             await _send_json(send, _debug_forbidden_body(), status=403)
             return
         status, response_body = await _forward_capture_json(
@@ -370,7 +397,7 @@ class ChatConcurrencyGuardMiddleware:
         user_id = _header(scope, "x-user-id")
         try:
             pool_class, pool_owner = await resolve_pool_affinity(
-                target[0], target[1], user_id
+                target[0], target[1], user_id, session_mode=session_mode
             )
             await session_targets.bind_session_target(
                 user_id=user_id,
@@ -507,7 +534,15 @@ class ChatConcurrencyGuardMiddleware:
             return
 
         target_type, target_code = target
-        if not await _require_callable_target(scope, target_type, target_code):
+        bound_class = await session_targets.resolve_pool_class(session_id)
+        chat_mode = (
+            SESSION_MODE_DEBUG
+            if bound_class == session_targets.POOL_CLASS_DEBUG
+            else SESSION_MODE_SERVICE
+        )
+        if not await _require_callable_target(
+            scope, target_type, target_code, chat_mode
+        ):
             await _send_json(send, _debug_forbidden_body(), status=403)
             return
         token = None

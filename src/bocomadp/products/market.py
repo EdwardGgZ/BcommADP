@@ -119,20 +119,60 @@ async def is_agent_published(agent_code: str) -> bool:
         return False
 
 
+async def is_orchestration_published(intent_type: str) -> bool:
+    """编排是否已在市场发布：审批通过即写入 published 市场行。"""
+    code = str(intent_type or "").strip()
+    if not code:
+        return False
+    try:
+        records = await get_product_repository().list(
+            MARKET, filters={"agent_code": code}
+        )
+        return any(
+            str(record.get("status") or "") == MARKET_PUBLISHED
+            and str((record.get("payload") or {}).get("target_type") or "agent")
+            == "orchestration"
+            for record in records
+        )
+    except Exception:  # noqa: BLE001 - 审批状态查询失败时保守限流
+        logger.warning(
+            "market: orchestration approval lookup failed for %s",
+            code,
+            exc_info=True,
+        )
+        return False
+
+
+async def is_target_published(target_type: str, target_code: str) -> bool:
+    """统一发布态判定：智能体与编排都以市场固定版本为准。"""
+    from ..adapters.bocomagent.concurrency.concurrency_target import (
+        TARGET_ORCHESTRATION,
+    )
+
+    if target_type == TARGET_ORCHESTRATION:
+        return await is_orchestration_published(target_code)
+    return await is_agent_published(target_code)
+
+
 async def ensure_default_concurrency(
-    agent_code: str, operator: str, *, repository: Any = None
+    agent_code: str,
+    operator: str,
+    *,
+    target_type: str = "agent",
+    repository: Any = None,
 ) -> None:
     """发布通过时落默认并发配置（已有配置不覆盖）。"""
     from ..adapters.bocomagent.concurrency import concurrency_config
 
-    code = normalize_agent_code(agent_code)
-    current = await concurrency_config.get_concurrency(code)
+    code = normalize_agent_code(agent_code) if target_type == "agent" else str(agent_code or "").strip()
+    current = await concurrency_config.get_concurrency(code, target_type=target_type)
     if current.get("configured"):
         return
     await concurrency_config.save_concurrency(
         code,
         {"containers": concurrency_config.default_scene_containers()},
         operator=operator,
+        target_type=target_type,
         scene_code=await resolve_agent_scene_code(code, repository=repository),
     )
 
@@ -142,19 +182,23 @@ async def apply_publish_concurrency(
     values: dict[str, int] | None,
     operator: str,
     *,
+    target_type: str = "agent",
     repository: Any = None,
 ) -> None:
     """审批通过后应用并发配置：导入包有值则覆盖，否则落默认。"""
     from ..adapters.bocomagent.concurrency import concurrency_config
 
     if not values:
-        await ensure_default_concurrency(agent_code, operator, repository=repository)
+        await ensure_default_concurrency(
+            agent_code, operator, target_type=target_type, repository=repository
+        )
         return
-    code = normalize_agent_code(agent_code)
+    code = normalize_agent_code(agent_code) if target_type == "agent" else str(agent_code or "").strip()
     await concurrency_config.save_concurrency(
         code,
         values,
         operator=operator,
+        target_type=target_type,
         scene_code=await resolve_agent_scene_code(code, repository=repository),
     )
 
@@ -212,15 +256,18 @@ _REVIEW_TO_PUBLISH_STATUS = {
 }
 
 
-async def attach_publish_state(items: list[dict[str, Any]]) -> None:
-    """给智能体视图批量附带发布/删除状态与发布档案（原地填充）。
+async def attach_publish_state(
+    items: list[dict[str, Any]], *, code_key: str = "agent_code"
+) -> None:
+    """给视图批量附带发布/删除状态与发布档案（原地填充）。
 
+    智能体视图以 ``agent_code`` 为键，编排视图以 ``intent_type`` 为键。
     状态取值对齐原平台前端：``not_submitted`` / ``pending`` / ``approved`` /
     ``rejected``；``delete_status`` 仅在有在途删除申请时为 ``pending``。
     """
     if not items:
         return
-    codes = {str(item.get("agent_code") or "") for item in items}
+    codes = {str(item.get(code_key) or "") for item in items}
     repo = get_product_repository()
     market_by_code = {
         str(record.get("agent_code") or ""): record
@@ -244,7 +291,7 @@ async def attach_publish_state(items: list[dict[str, Any]]) -> None:
         and record.get("status") == STATUS_PENDING
     }
     for item in items:
-        code = str(item.get("agent_code") or "")
+        code = str(item.get(code_key) or "")
         market = market_by_code.get(code)
         review = publish_by_code.get(code)
         if market is not None:
@@ -318,6 +365,47 @@ async def purge_agent_records(agent_code: str) -> None:
         await cleanup_agent_pool(agent_code)
     except Exception:  # noqa: BLE001 - K8s 池回收失败不影响删除
         logger.warning("purge k8s pool failed (agent=%s)", agent_code, exc_info=True)
+
+
+async def attach_orchestration_publish_state(
+    items: list[dict[str, Any]],
+) -> None:
+    """给编排视图附带发布状态与发布档案（复用智能体发布状态口径）。"""
+    await attach_publish_state(items, code_key="intent_type")
+
+
+async def purge_orchestration_records(intent_type: str) -> None:
+    """真删编排后清理市场/审批/并发记录与运行时资源。"""
+    from ..adapters.bocomagent.concurrency import concurrency_config
+    from ..adapters.bocomagent.concurrency.concurrency_target import (
+        TARGET_ORCHESTRATION,
+        owner_key,
+    )
+    from ..adapters.bocomagent.workspace.workspace_k8s import cleanup_agent_pool
+
+    repo = get_product_repository()
+    for domain in ("market_agents", "market_reviews"):
+        for record in await repo.list(domain, filters={"agent_code": intent_type}):
+            await repo.delete(domain, record["id"])
+    for record in await repo.list(
+        "concurrency_limits",
+        filters={"target_type": TARGET_ORCHESTRATION, "target_code": intent_type},
+    ):
+        await repo.delete("concurrency_limits", record["id"])
+    owner = owner_key(TARGET_ORCHESTRATION, intent_type)
+    try:
+        await concurrency_config.release_runtime(owner)
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "purge orchestration concurrency runtime failed (%s)",
+            intent_type, exc_info=True,
+        )
+    try:
+        await cleanup_agent_pool(owner)
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "purge orchestration k8s pool failed (%s)", intent_type, exc_info=True
+        )
 
 
 def _manage_client() -> ManageClient:
@@ -512,11 +600,37 @@ def _developer_publish_enabled() -> bool:
     return not PlatformSettings.from_env().is_production
 
 
+async def _load_publish_target(
+    code: str, target_type: str
+) -> tuple[str, str, str]:
+    """读取发布目标（智能体或编排）的创建者、名称与描述。"""
+    if target_type == "orchestration":
+        service = _orchestration_service()
+        try:
+            view = await service.get_orchestration(code, include_all=True)
+        except (OrchestrationError, ManageClientError, AgentServiceError) as exc:
+            raise _orchestration_http_error(exc) from exc
+        return (
+            await service.owner_of(code),
+            str(view.get("name") or code),
+            str(view.get("description") or ""),
+        )
+    agent = await _load_agent(code)
+    return (
+        str(agent.get("created_by") or "").strip(),
+        str(agent.get("name") or code),
+        str(agent.get("description") or ""),
+    )
+
+
 @router.post("/agent/market/{agent_code}/publish")
 async def publish_agent(
     agent_code: str, payload: dict[str, Any], request: Request
 ) -> dict[str, Any]:
-    """发布 = 提交审批；仅创建者（owner）可提交，审批通过后才上架。"""
+    """发布 = 提交审批；仅创建者（owner）可提交，审批通过后才上架。
+
+    智能体与编排走同一发布档案与审批流，由 ``payload.target_type`` 区分目标。
+    """
     operator = current_user(request)
     if is_builtin_agent(agent_code):
         raise HTTPException(status_code=403, detail="内置智能体不能发布到市场")
@@ -525,19 +639,22 @@ async def publish_agent(
             status_code=403,
             detail="生产服务不支持开发者提交发布，智能体须经导入审批上架",
         )
-    agent = await _load_agent(agent_code)
-    owner = str(agent.get("created_by") or "").strip()
+    target_type = (
+        "orchestration"
+        if str(payload.get("target_type") or "") == "orchestration"
+        else "agent"
+    )
+    owner, name, description = await _load_publish_target(agent_code, target_type)
     if owner != operator:
         raise HTTPException(
-            status_code=403, detail="只有智能体创建者可以发布/撤回发布"
+            status_code=403, detail="只有创建者可以发布/撤回发布"
         )
     profile = _publish_profile(payload)
     applicant = str(payload.get("user_name") or operator).strip()
-    name = str(agent.get("name") or agent_code)
-    description = str(agent.get("description") or "")
     repo = get_product_repository()
 
     market_payload = {
+        "target_type": target_type,
         "name": name,
         "description": description,
         "applicant": applicant,
@@ -574,6 +691,7 @@ async def publish_agent(
         await repo.insert(MARKET, record)
 
     review_payload = {
+        "target_type": target_type,
         "applicant": applicant,
         "name": name,
         "description": description,
@@ -699,6 +817,11 @@ async def _decide(
     if review.get("status") != STATUS_PENDING:
         raise HTTPException(status_code=409, detail="该申请已办结，不能重复审批")
     review_payload = dict(review.get("payload") or {})
+    target_type = (
+        "orchestration"
+        if str(review_payload.get("target_type") or "") == "orchestration"
+        else "agent"
+    )
     publish_concurrency: dict[str, int] | None = None
     published_version_no = ""
     if review_type == REVIEW_TYPE_PUBLISH and decision == STATUS_APPROVED:
@@ -709,25 +832,26 @@ async def _decide(
                 review_payload.get("concurrency")
             )
             preview = await concurrency_config.preview_concurrency(
-                agent_code, publish_concurrency
+                agent_code, publish_concurrency, target_type=target_type
             )
             await concurrency_config.check_container_budget(
-                "agent", agent_code, preview["containers"]
+                target_type, agent_code, preview["containers"]
             )
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
-        try:
-            version = await _version_service().publish_approved(
-                agent_code,
-                scene_code=await resolve_agent_scene_code(
-                    agent_code, repository=repo
-                ),
-            )
-            published_version_no = str(version["version_no"])
-        except Exception as exc:  # noqa: BLE001 - 版本落库失败则整次审批不通过
-            raise HTTPException(
-                status_code=502, detail=f"发布审核记录版本失败：{exc}"
-            ) from exc
+        if target_type == "agent":
+            try:
+                version = await _version_service().publish_approved(
+                    agent_code,
+                    scene_code=await resolve_agent_scene_code(
+                        agent_code, repository=repo
+                    ),
+                )
+                published_version_no = str(version["version_no"])
+            except Exception as exc:  # noqa: BLE001 - 版本落库失败则整次审批不通过
+                raise HTTPException(
+                    status_code=502, detail=f"发布审核记录版本失败：{exc}"
+                ) from exc
     review_payload.update({
         "reviewer": reviewer,
         "reason": reason,
@@ -748,6 +872,7 @@ async def _decide(
                 "agent_code": agent_code,
                 "status": target,
                 "payload": {
+                    "target_type": target_type,
                     "name": review_payload.get("name", agent_code),
                     "description": review_payload.get("description", ""),
                     "applicant": review_payload.get("applicant", ""),
@@ -762,7 +887,11 @@ async def _decide(
             })
         if decision == STATUS_APPROVED:
             await apply_publish_concurrency(
-                agent_code, publish_concurrency, reviewer, repository=repo
+                agent_code,
+                publish_concurrency,
+                reviewer,
+                target_type=target_type,
+                repository=repo,
             )
     elif decision == STATUS_APPROVED:
         # 删除审批通过才真删：先删 SDK 智能体，再清市场与审批等平台记录

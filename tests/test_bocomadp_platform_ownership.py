@@ -19,6 +19,7 @@ from bocomadp.products import (
     credentials as product_credentials,
     identity as product_identity,
     knowledge as product_knowledge,
+    market as product_market,
     operations as product_operations,
     orchestration as product_orchestration,
     schedules as product_schedules,
@@ -406,6 +407,11 @@ class OrchestrationOwnershipTests(_BaseCase):
             ),
             patch.object(
                 product_identity,
+                "get_product_repository",
+                return_value=self.repo,
+            ),
+            patch.object(
+                product_market,
                 "get_product_repository",
                 return_value=self.repo,
             ),

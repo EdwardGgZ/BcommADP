@@ -153,10 +153,15 @@ class _FakeOrchestrationService:
             "sort_order": 0,
         }
 
-    async def get_orchestration(self, intent_type: str) -> dict[str, Any]:
+    async def get_orchestration(
+        self, intent_type: str, *, operator: str | None = None, include_all: bool = False
+    ) -> dict[str, Any]:
         if intent_type not in self.intents:
             raise OrchestrationError(f"编排不存在：{intent_type}", status_code=404)
         return dict(self.intents[intent_type])
+
+    async def owner_of(self, intent_type: str) -> str:
+        return str(self.intents.get(intent_type, {}).get("created_by") or "")
 
     async def member_index(self) -> dict[str, list[str]]:
         index: dict[str, list[str]] = {}
@@ -1070,6 +1075,82 @@ class TestMarketReviewFlow(unittest.TestCase):
             params={"review_type": "other"},
         )
         self.assertEqual(response.status_code, 422)
+
+
+class TestOrchestrationPublishGate(unittest.TestCase):
+    """编排审核通过即进入市场并占业务池，无需额外版本模型。"""
+
+    def setUp(self) -> None:
+        self.repo = InMemoryProductRepository()
+        self.sdk = _FakeAgentService()
+        self.orchestrations = _FakeOrchestrationService(self.sdk)
+        self.orchestrations.seed("TASK.DECOMPOSE")
+        self.orchestrations.intents["TASK.DECOMPOSE"]["created_by"] = "alice"
+        self._patches = [
+            patch.object(product_market, "get_product_repository", return_value=self.repo),
+            patch.object(product_identity, "get_product_repository", return_value=self.repo),
+            patch(
+                "bocomadp.products.store.get_product_repository",
+                return_value=self.repo,
+            ),
+            patch(
+                "bocomadp.adapters.bocomagent.concurrency.concurrency_config._redis",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
+            patch.object(product_market, "_service", return_value=self.sdk),
+            patch.object(
+                product_market,
+                "_orchestration_service",
+                return_value=self.orchestrations,
+            ),
+        ]
+        for item in self._patches:
+            item.start()
+
+    def tearDown(self) -> None:
+        for item in self._patches:
+            item.stop()
+
+    def _call(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
+        headers = {"X-User-ID": "alice", **(kwargs.pop("headers", {}) or {})}
+        kwargs["headers"] = headers
+
+        async def run() -> httpx.Response:
+            app = FastAPI()
+            install_test_identity(app)
+            app.include_router(product_identity.router)
+            app.include_router(product_market.router)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                return await client.request(method, path, **kwargs)
+
+        return asyncio.run(run())
+
+    def test_approve_puts_orchestration_into_market(self) -> None:
+        code = "TASK.DECOMPOSE"
+        self.assertFalse(
+            asyncio.run(product_market.is_target_published("orchestration", code))
+        )
+        resp = self._call(
+            "POST",
+            f"/api/agent/market/{code}/publish",
+            json={**PUBLISH_BODY, "target_type": "orchestration"},
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()["status"], "reviewing")
+        approve = self._call(
+            "POST",
+            f"/api/agent/market/reviews/{code}/approve",
+            headers={"X-User-ID": "admin"},
+            json={},
+        )
+        self.assertEqual(approve.status_code, 200)
+        self.assertTrue(asyncio.run(product_market.is_orchestration_published(code)))
+        self.assertTrue(
+            asyncio.run(product_market.is_target_published("orchestration", code))
+        )
 
 
 if __name__ == "__main__":

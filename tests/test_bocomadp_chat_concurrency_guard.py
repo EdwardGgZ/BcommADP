@@ -147,7 +147,7 @@ class TargetExtractionTests(unittest.TestCase):
 class GuardMiddlewareTests(unittest.TestCase):
     def setUp(self) -> None:
         self._publish_patch = patch(
-            "bocomadp.products.market.is_agent_published",
+            "bocomadp.products.market.is_target_published",
             new=AsyncMock(return_value=True),
         )
         self._publish_patch.start()
@@ -278,6 +278,87 @@ class GuardMiddlewareTests(unittest.TestCase):
             pool_owner="agent-1",
         )
 
+    def test_debug_session_create_uses_debug_pool_for_published_agent(self) -> None:
+        bind_mock = AsyncMock()
+        with patch(
+            "bocomadp.products.identity.is_reviewer",
+            new=AsyncMock(return_value=False),
+        ), patch(
+            "bocomadp.services.agent_service.AgentService.get_agent",
+            new=AsyncMock(return_value={"agent_code": "agent-1", "created_by": "alice"}),
+        ):
+            resp = _request(
+                _make_app(),
+                "POST",
+                "/api/sessions?User=alice",
+                body={"title": "t", "agentCode": "agent-1"},
+                headers={
+                    "X-User-ID": "alice",
+                    "X-Adp-Session-Mode": "debug",
+                },
+                bind_mock=bind_mock,
+            )
+        self.assertEqual(resp.status_code, 201)
+        bind_mock.assert_awaited_once_with(
+            user_id="alice",
+            session_id="sess-new",
+            target_type="agent",
+            target_code="agent-1",
+            pool_class="debug",
+            pool_owner="debug",
+        )
+
+    def test_debug_session_create_requires_owner(self) -> None:
+        bind_mock = AsyncMock()
+        with patch(
+            "bocomadp.services.agent_service.AgentService.get_agent",
+            new=AsyncMock(return_value={"agent_code": "agent-1", "created_by": "bob"}),
+        ):
+            resp = _request(
+                _make_app(),
+                "POST",
+                "/api/sessions?User=alice",
+                body={"title": "t", "agentCode": "agent-1"},
+                headers={
+                    "X-User-ID": "alice",
+                    "X-Adp-Session-Mode": "debug",
+                },
+                bind_mock=bind_mock,
+            )
+        self.assertEqual(resp.status_code, 403)
+        bind_mock.assert_not_awaited()
+
+    def test_debug_orchestration_create_uses_debug_pool(self) -> None:
+        bind_mock = AsyncMock()
+        with patch(
+            "bocomadp.products.identity.is_reviewer",
+            new=AsyncMock(return_value=False),
+        ), patch(
+            "bocomadp.products.orchestration.OrchestrationService.owner_of",
+            new=AsyncMock(return_value="alice"),
+        ):
+            resp = _request(
+                _make_app(),
+                "POST",
+                "/api/sessions?User=alice",
+                body={"orchestration": {"patternType": "TODO_LIST"}},
+                headers={
+                    "X-Adp-Orchestration-Id": "TASK.DECOMPOSE",
+                    "X-Adp-Session-Mode": "debug",
+                    "X-User-ID": "alice",
+                },
+                bind_mock=bind_mock,
+            )
+        self.assertEqual(resp.status_code, 201)
+        bind_mock.assert_awaited_once_with(
+            user_id="alice",
+            session_id="sess-new",
+            target_type="orchestration",
+            target_code="TASK.DECOMPOSE",
+            pool_class="debug",
+            pool_owner="debug",
+        )
+
     def test_session_delete_action_clears_target_binding(self) -> None:
         clear_mock = AsyncMock()
         resp = _request(
@@ -326,39 +407,48 @@ class GuardMiddlewareTests(unittest.TestCase):
 class PoolAffinityTests(unittest.TestCase):
     def test_unpublished_agent_uses_debug_pool(self) -> None:
         from bocomadp.adapters.bocomagent.concurrency import chat_concurrency_guard as guard_mod
-        from bocomadp.adapters.bocomagent.concurrency import concurrency_config
 
-        async def run():
-            with patch.object(
-                concurrency_config,
-                "is_agent_approved",
-                new=AsyncMock(return_value=False),
-            ):
-                return await guard_mod.resolve_pool_affinity(
+        with patch(
+            "bocomadp.products.market.is_target_published",
+            new=AsyncMock(return_value=False),
+        ):
+            pool_class, pool_owner = asyncio.run(
+                guard_mod.resolve_pool_affinity(
                     "agent", "draft-agent", "alice"
                 )
-
-        pool_class, pool_owner = asyncio.run(run())
+            )
         self.assertEqual(pool_class, "debug")
         self.assertEqual(pool_owner, "debug")
 
     def test_published_agent_uses_business_pool(self) -> None:
         from bocomadp.adapters.bocomagent.concurrency import chat_concurrency_guard as guard_mod
-        from bocomadp.adapters.bocomagent.concurrency import concurrency_config
 
-        async def run():
-            with patch.object(
-                concurrency_config,
-                "is_agent_approved",
-                new=AsyncMock(return_value=True),
-            ):
-                return await guard_mod.resolve_pool_affinity(
+        with patch(
+            "bocomadp.products.market.is_target_published",
+            new=AsyncMock(return_value=True),
+        ):
+            pool_class, pool_owner = asyncio.run(
+                guard_mod.resolve_pool_affinity(
                     "agent", "prod-agent", "alice"
                 )
-
-        pool_class, pool_owner = asyncio.run(run())
+            )
         self.assertEqual(pool_class, "business")
         self.assertEqual(pool_owner, "prod-agent")
+
+    def test_debug_session_always_uses_debug_pool(self) -> None:
+        from bocomadp.adapters.bocomagent.concurrency import chat_concurrency_guard as guard_mod
+
+        with patch(
+            "bocomadp.products.market.is_target_published",
+            new=AsyncMock(return_value=True),
+        ):
+            pool_class, pool_owner = asyncio.run(
+                guard_mod.resolve_pool_affinity(
+                    "agent", "prod-agent", "alice", session_mode="debug"
+                )
+            )
+        self.assertEqual(pool_class, "debug")
+        self.assertEqual(pool_owner, "debug")
 
     def test_workbench_uses_debug_pool(self) -> None:
         from bocomadp.adapters.bocomagent.concurrency import chat_concurrency_guard as guard_mod
@@ -372,16 +462,51 @@ class PoolAffinityTests(unittest.TestCase):
         self.assertEqual(pool_class, "debug")
         self.assertEqual(pool_owner, "debug")
 
-    def test_orchestration_uses_business_pool(self) -> None:
+    def test_published_orchestration_uses_business_pool(self) -> None:
         from bocomadp.adapters.bocomagent.concurrency import chat_concurrency_guard as guard_mod
 
-        pool_class, pool_owner = asyncio.run(
-            guard_mod.resolve_pool_affinity(
-                "orchestration", "TASK.DECOMPOSE", "alice"
+        with patch(
+            "bocomadp.products.market.is_target_published",
+            new=AsyncMock(return_value=True),
+        ):
+            pool_class, pool_owner = asyncio.run(
+                guard_mod.resolve_pool_affinity(
+                    "orchestration", "TASK.DECOMPOSE", "alice"
+                )
             )
-        )
         self.assertEqual(pool_class, "business")
         self.assertEqual(pool_owner, "orchestration:TASK.DECOMPOSE")
+
+    def test_unpublished_orchestration_uses_debug_pool(self) -> None:
+        from bocomadp.adapters.bocomagent.concurrency import chat_concurrency_guard as guard_mod
+
+        with patch(
+            "bocomadp.products.market.is_target_published",
+            new=AsyncMock(return_value=False),
+        ):
+            pool_class, pool_owner = asyncio.run(
+                guard_mod.resolve_pool_affinity(
+                    "orchestration", "TASK.DECOMPOSE", "alice"
+                )
+            )
+        self.assertEqual(pool_class, "debug")
+        self.assertEqual(pool_owner, "debug")
+
+    def test_debug_orchestration_uses_debug_pool(self) -> None:
+        from bocomadp.adapters.bocomagent.concurrency import chat_concurrency_guard as guard_mod
+
+        with patch(
+            "bocomadp.products.market.is_target_published",
+            new=AsyncMock(return_value=True),
+        ):
+            pool_class, pool_owner = asyncio.run(
+                guard_mod.resolve_pool_affinity(
+                    "orchestration", "TASK.DECOMPOSE", "alice",
+                    session_mode="debug",
+                )
+            )
+        self.assertEqual(pool_class, "debug")
+        self.assertEqual(pool_owner, "debug")
 
     def test_debug_pool_owner_is_global_shared(self) -> None:
         from bocomadp.adapters.bocomagent.concurrency.concurrency_target import (
@@ -398,7 +523,7 @@ class DebugAccessTests(unittest.TestCase):
     def setUp(self) -> None:
         self._patches = [
             patch(
-                "bocomadp.products.market.is_agent_published",
+                "bocomadp.products.market.is_target_published",
                 new=AsyncMock(return_value=False),
             ),
             patch(
@@ -497,4 +622,21 @@ class DebugAccessTests(unittest.TestCase):
             "/api/sessions/s1/messages?User=other",
             body={"agent": "dev_agent", "content": "hi"},
         )
+        self.assertEqual(resp.status_code, 403)
+
+    def test_debug_bound_session_keeps_owner_check_after_publish(self) -> None:
+        with patch(
+            "bocomadp.products.market.is_target_published",
+            new=AsyncMock(return_value=True),
+        ), patch.object(
+            session_targets,
+            "resolve_pool_class",
+            new=AsyncMock(return_value="debug"),
+        ):
+            resp = _request(
+                _make_app(),
+                "POST",
+                "/api/sessions/s1/messages?User=other",
+                body={"agent": "dev_agent", "content": "hi"},
+            )
         self.assertEqual(resp.status_code, 403)
