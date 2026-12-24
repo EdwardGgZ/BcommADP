@@ -285,12 +285,6 @@ async def bind_skill(
             await service.bind_for_user(code, skill_code, user_id=operator)
     except (ManageClientError, SkillServiceError) as exc:
         return _err(_error_detail(exc))
-    try:
-        from ..versions.service import record_agent_version
-
-        await record_agent_version(code)
-    except Exception:  # noqa: BLE001 - 版本补记失败不改变绑定结果，日志留痕
-        logger.warning("记录智能体版本失败 agent=%s", code, exc_info=True)
     return _ok(agent_code=code, skill_code=skill_code, action=action)
 
 

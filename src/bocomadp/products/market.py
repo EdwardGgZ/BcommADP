@@ -90,9 +90,9 @@ def _version_service():
 async def is_agent_published(agent_code: str) -> bool:
     """智能体是否处于对外正式可用态。
 
-    同时满足：市场名单有 published 行，且当前生效版本等于正式对外版本。
-    开发列表切到历史版本后生效版本与正式版本不一致，智能体自动进入
-    调试态，只能从调试窗口访问，外部接口不可直接调用。
+    同时满足：市场名单有 published 行、存在正式对外版本，且当前 SDK 配置
+    与该正式版本快照一致。配置变更后未重新发布审批时进入调试态，只能从
+    调试窗口访问，外部接口不可直接调用。
     平台内置助手（工作台智能体工厂 / 流程介绍助手）不进入市场发布体系，
     始终按未发布的调试目标处理。
     """
@@ -108,31 +108,10 @@ async def is_agent_published(agent_code: str) -> bool:
             for record in records
         ):
             return False
-        versions = await _version_repository().list_versions(code)
-        if not versions:
-            # 历史已上架且无版本快照的记录保持兼容
-            return True
-        published = [
-            item
-            for item in versions
-            if item.get("published")
-        ]
-        if not published:
+        service = _version_service()
+        if not await service.published_version_no(code):
             return False
-        current = published[-1]
-        published_no = str(current.get("version_no") or "")
-        scene_code = str(current.get("scene_code") or "")
-        bindings = await _version_repository().list_bindings()
-        active_no = next(
-            (
-                str(item.get("version_no") or "")
-                for item in bindings
-                if str(item.get("agent_code") or "") == code
-                and (not scene_code or str(item.get("scene_code") or "") == scene_code)
-            ),
-            "",
-        )
-        return bool(published_no) and active_no == published_no
+        return not await service.is_debug_state(code)
     except Exception:  # noqa: BLE001 - 审批/版本状态查询失败时保守限流
         logger.warning(
             "market: approval lookup failed for %s", code, exc_info=True

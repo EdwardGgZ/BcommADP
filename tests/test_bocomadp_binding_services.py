@@ -204,9 +204,6 @@ class ToolAccessRouteTests(unittest.TestCase):
                 tool_access, "AgentService", return_value=service
             ), patch.object(
                 tool_access, "is_reviewer", new=AsyncMock(return_value=reviewer)
-            ), patch(
-                "bocomadp.versions.service.record_agent_version",
-                new=AsyncMock(return_value=None),
             ):
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=app),

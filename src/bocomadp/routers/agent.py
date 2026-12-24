@@ -241,7 +241,6 @@ async def update_agent_profile(
         result = await _service().update_profile(agent_code, payload)
     except (ManageClientError, AgentServiceError) as exc:
         raise _as_http_error(exc) from exc
-    await _record_after_change(_agent_code(agent_code))
     return result
 
 
@@ -275,7 +274,6 @@ async def bind_agent_skill(
         )
     except (ManageClientError, SkillServiceError) as exc:
         raise _skill_http_error(exc) from exc
-    await _record_after_change(_agent_code(agent_code))
     return {"agent_code": _agent_code(agent_code), "skill_code": skill_code}
 
 
@@ -290,7 +288,6 @@ async def unbind_agent_skill(
         )
     except (ManageClientError, SkillServiceError) as exc:
         raise _skill_http_error(exc) from exc
-    await _record_after_change(_agent_code(agent_code))
 
 
 @router.get("/{agent_code}/tools")
@@ -316,7 +313,6 @@ async def bind_agent_tool(
         await _tool_service().bind(agent_code, tool_code, tool_filter=payload.get("tool_filter"))
     except ManageClientError as exc:
         raise _as_http_error(exc) from exc
-    await _record_after_change(_agent_code(agent_code))
     return {"agent_code": _agent_code(agent_code), "tool_code": tool_code}
 
 
@@ -331,7 +327,6 @@ async def unbind_agent_tool(
         await _tool_service().unbind(agent_code, normalize_tool_name(tool_code))
     except ManageClientError as exc:
         raise _as_http_error(exc) from exc
-    await _record_after_change(_agent_code(agent_code))
 
 
 @router.get("/{agent_code}/scene")
@@ -343,19 +338,6 @@ async def get_agent_scene(agent_code: str, request: Request) -> dict[str, str]:
         "agent_code": code,
         "scene_code": await resolve_agent_scene_code(code),
     }
-
-
-async def _record_after_change(
-    agent_code: str, scene_code: str | None = None
-) -> None:
-    """配置变更（字段/技能/工具/profile）后统一补记一个版本快照。"""
-    scene = scene_code or await resolve_agent_scene_code(agent_code)
-    try:
-        await _version_service().record_sdk_state(
-            agent_code, scene_code=scene
-        )
-    except AgentVersionServiceError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 async def _after_create(
@@ -457,7 +439,6 @@ async def update_agent(
                 await unbind_scene(agent_code)
             else:
                 await bind_scene(agent_code, scene_code, user_id=operator)
-        await _record_after_change(agent_code, scene_code=scene_code)
         return result
     except (ManageClientError, AgentServiceError, AgentVersionServiceError) as exc:
         raise _as_http_error(exc) from exc
@@ -465,7 +446,11 @@ async def update_agent(
 
 @router.get("/{agent_code}/versions")
 async def list_agent_versions(agent_code: str, request: Request) -> dict[str, Any]:
-    """单智能体的版本列表与开发态/正式态指针，供智能体开发列表使用。"""
+    """单智能体版本列表与调试态标志，供智能体开发列表与管理页使用。
+
+    版本号只由发布审批通过产生；若当前 SDK 配置与最新正式版本快照不一致，
+    则处于调试态（``debug=True``），不对外提供正式服务。
+    """
     code = _agent_code(agent_code)
     await _require_owner(code, request)
     service = _version_service()
@@ -477,26 +462,8 @@ async def list_agent_versions(agent_code: str, request: Request) -> dict[str, An
         "scene_code": scene_code,
         "active_version_no": active_no,
         "published_version_no": published_no,
+        "debug": await service.is_debug_state(code),
         "items": await service.list_versions(code),
-    }
-
-
-@router.post("/{agent_code}/version/record")
-async def record_agent_version(agent_code: str, request: Request) -> dict[str, Any]:
-    """配置更新后按归属场景码记录版本；未绑定 ELLM 凭证则归公开作用域。"""
-    code = _agent_code(agent_code)
-    await _require_owner(code, request)
-    agent_code = code
-    scene_code = await resolve_agent_scene_code(agent_code)
-    try:
-        version = await _version_service().record_sdk_state(
-            agent_code, scene_code=scene_code
-        )
-    except AgentVersionServiceError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
-    return {
-        "recorded": bool(version),
-        "version_no": version["version_no"] if version else None,
     }
 
 

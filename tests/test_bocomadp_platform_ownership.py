@@ -827,11 +827,6 @@ class CredentialOwnershipTests(_BaseCase):
             patch.object(
                 product_credentials, "AgentService", return_value=_Agents()
             ),
-            patch.object(
-                product_credentials,
-                "_record_version",
-                new=AsyncMock(return_value=None),
-            ),
         ):
             credential_id = self._call(
                 self._app(),

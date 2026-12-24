@@ -125,16 +125,12 @@ class AgentVersionService:
         *,
         scene_code: str,
         now: datetime | None = None,
-        for_publish: bool = False,
-    ) -> dict[str, Any] | None:
-        """读取 SDK 当前配置并落一个版本。
+    ) -> dict[str, Any]:
+        """发布审批通过时读取 SDK 当前配置并落一个正式版本。
 
-        未发布智能体处于调试阶段，不产生版本号；仅发布审批通过
-        （``for_publish=True``）时创建首个正式版本，此后配置变更才追加
-        开发态版本。场景码由调用方从 ELLM 凭证解析。
+        版本号只由本方法（经 :meth:`publish_approved`）产生，配置变更
+        不生成版本号。场景码由调用方从 ELLM 凭证解析。
         """
-        if not for_publish and not await self.published_version_no(agent_code):
-            return None
         versions = await self.repository.list_versions(agent_code)
         profile = await self.client.get_agent(agent_code)
         item = profile.get("item") if isinstance(profile, dict) else None
@@ -206,9 +202,7 @@ class AgentVersionService:
 
         code = str(agent_code or "").strip()
         scene = str(scene_code or "").strip() or await resolve_agent_scene_code(code)
-        version = await self.record_sdk_state(
-            code, scene_code=scene, now=now, for_publish=True
-        )
+        version = await self.record_sdk_state(code, scene_code=scene, now=now)
         if version is None:
             raise AgentVersionServiceError(f"发布审核未能记录版本：{code}")
         await self.repository.mark_version_published(code, version["version_no"])
@@ -224,6 +218,31 @@ class AgentVersionService:
             if item.get("published")
         ]
         return published[-1] if published else ""
+
+    async def is_debug_state(self, agent_code: str) -> bool:
+        """当前 SDK 配置相对最新正式版本是否有未发布改动（调试态）。
+
+        以正式版本保存的导出包快照为基线，对照 SDK 当前配置：一致则处于
+        正式服务态，不一致则处于调试态。发布审批通过时由
+        :meth:`publish_approved` 重新记录版本并设为正式，调试态随之解除。
+        """
+        published_no = await self.published_version_no(agent_code)
+        if not published_no:
+            return False
+        version = await self.repository.get_version(agent_code, published_no)
+        # 切到历史版本（生效绑定 != 正式版本）即进入调试态
+        scene_code = str((version or {}).get("scene_code") or "")
+        active_no = await self.active_version_no(agent_code, scene_code=scene_code)
+        if active_no and active_no != published_no:
+            return True
+        baseline = _snapshot_from_package(
+            version.get("package") if version else None, agent_code
+        )
+        if baseline is None:
+            return False
+        current_pkg = await self.client.export_agents([agent_code])
+        current = _snapshot_from_package(current_pkg, agent_code)
+        return current != baseline
 
     async def active_version_no(
         self, agent_code: str, scene_code: str = ""
@@ -317,24 +336,7 @@ class AgentVersionService:
         return sorted(decorated, key=lambda item: str(item.get("created_at", "")))
 
 
-async def record_agent_version(agent_code: str) -> dict[str, Any] | None:
-    """按智能体归属场景补记一个当前 SDK 状态版本（配置变更统一入口）。"""
-    from ..config import PlatformSettings, SdkAdapterSettings
-    from ..products.credentials import resolve_agent_scene_code
-    from ..sdk.manage_client import ManageClient
-    from ..storage import new_repository
-
-    settings = PlatformSettings.from_env()
-    scene_code = await resolve_agent_scene_code(agent_code)
-    service = AgentVersionService(
-        ManageClient(SdkAdapterSettings.from_env()),
-        new_repository(settings.storage_backend),
-    )
-    return await service.record_sdk_state(agent_code, scene_code=scene_code)
-
-
 __all__ = [
     "AgentVersionService",
     "AgentVersionServiceError",
-    "record_agent_version",
 ]

@@ -117,15 +117,6 @@ async def _save_knowledge(code: str, config: dict[str, Any]) -> None:
     await _agent_service().update_profile(code, {"config": {"knowledge": block}})
 
 
-async def _record_version(agent_code: str) -> None:
-    try:
-        from ..versions.service import record_agent_version
-
-        await record_agent_version(normalize_agent_code(agent_code))
-    except Exception:  # noqa: BLE001 - 版本补记失败不阻断配置保存
-        logger.warning("记录智能体版本失败 agent=%s", agent_code, exc_info=True)
-
-
 @router.get("/{agent_code}/cross-search-config")
 async def get_agent_cross_search_config(
     agent_code: str, request: Request
@@ -146,7 +137,6 @@ async def set_agent_cross_search_config(
     code = normalize_agent_code(agent_code)
     config = body.model_dump()
     await _save_knowledge(code, config)
-    await _record_version(code)
     return {"agent_code": code, "configured": True, "config": config}
 
 
@@ -157,7 +147,6 @@ async def reset_agent_cross_search_config(
     await _require_agent(agent_code, request)
     code = normalize_agent_code(agent_code)
     await _save_knowledge(code, {"enabled": False, "space_codes": []})
-    await _record_version(code)
     return {"agent_code": code, "configured": False}
 
 

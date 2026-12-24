@@ -231,12 +231,6 @@ async def set_tool_access(
                 if target in to_add:
                     new_entries.append(code)
                 await service.update_profile(target, {"tools": new_entries})
-            try:
-                from ..versions.service import record_agent_version
-
-                await record_agent_version(target)
-            except Exception:  # noqa: BLE001 - 版本补记失败不阻断权限变更
-                logger.warning("tool access: record version failed agent=%s", target)
         except (ManageClientError, AgentServiceError) as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 

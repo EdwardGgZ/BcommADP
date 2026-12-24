@@ -83,10 +83,6 @@ class CrossSearchConfigRouteTests(unittest.TestCase):
                     "get_product_repository",
                     return_value=self.repo,
                 ),
-                patch(
-                    "bocomadp.versions.service.record_agent_version",
-                    new=AsyncMock(return_value=None),
-                ),
             ):
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=app),

@@ -258,32 +258,43 @@ class VersionServiceTests(TestCase):
         )
         return AgentVersionService(client, InMemoryRepository())
 
-    def test_unpublished_agent_records_no_version(self) -> None:
-        async def scenario() -> tuple[dict | None, list[dict]]:
+    def test_is_debug_state_compares_sdk_config_with_published_snapshot(self) -> None:
+        async def scenario() -> tuple[bool, bool, bool]:
             service = self._state_service()
-            result = await service.record_sdk_state(
+            before = await service.is_debug_state("research_qa")
+            await service.publish_approved(
                 "research_qa", scene_code="s1", now=self.NOW
             )
-            return result, await service.list_versions("research_qa")
+            matching = await service.is_debug_state("research_qa")
+            service.client.export_agents = MagicMock(
+                side_effect=lambda ids: asyncio.sleep(
+                    0,
+                    result={"format_version": 1, "agents": [
+                        {"agent_code": code, "system_prompt": "changed"}
+                        for code in ids
+                    ]},
+                )
+            )
+            changed = await service.is_debug_state("research_qa")
+            return before, matching, changed
 
-        result, versions = asyncio.run(scenario())
-        self.assertIsNone(result)
-        self.assertEqual(versions, [])
+        before, matching, changed = asyncio.run(scenario())
+        self.assertFalse(before)
+        self.assertFalse(matching)
+        self.assertTrue(changed)
 
-    def test_record_sdk_state_appends_version_after_publish(self) -> None:
-        async def scenario() -> tuple[dict, dict | None]:
+    def test_record_sdk_state_is_publish_only_entry(self) -> None:
+        """record_sdk_state 仅由发布审批调用，配置变更不再产生版本。"""
+        async def scenario() -> list[dict]:
             service = self._state_service()
             await service.publish_approved(
                 "research_qa", scene_code="s1", now=self.NOW
             )
-            result = await service.record_sdk_state(
-                "research_qa", scene_code="s1", now=self.NOW
-            )
-            return result, await service.repository.get_identity("research_qa")
+            return await service.list_versions("research_qa")
 
-        result, identity = asyncio.run(scenario())
-        self.assertEqual(result["version_no"], "v20261202.2")
-        self.assertEqual(identity["sdk_agent_id"], self.SDK_ID)
+        versions = asyncio.run(scenario())
+        self.assertEqual([item["version_no"] for item in versions], ["v20261202.1"])
+        self.assertTrue(versions[0]["published"])
 
     def test_list_scene_versions_across_agents(self) -> None:
         async def scenario() -> list[dict]:

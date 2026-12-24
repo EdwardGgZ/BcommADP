@@ -17,7 +17,6 @@ from ..config import SdkAdapterSettings
 from ..scenarios import UNSCOPED_SCENE
 from ..sdk.manage_client import ManageClient, ManageClientError
 from ..services.agent_service import AgentService, AgentServiceError
-from ..versions.service import record_agent_version
 from .identity import current_user, platform_router
 from .ownership import (
     OwnershipError,
@@ -299,7 +298,6 @@ async def bind_agent_credential(
     operator, _ = await _require_agent_access(agent_code, request)
     await _require_credential(credential_id, request)
     await _bind(agent_code, credential_id, operator)
-    await _record_version(agent_code)
     return {"success": True, "credential_id": credential_id, "agent_code": agent_code}
 
 
@@ -319,8 +317,7 @@ async def replace_agent_credential(
             await get_product_repository().delete(BINDING, binding["id"])
     if credential_id:
         await _bind(agent_code, credential_id, operator)
-        await _record_version(agent_code)
-    return {"success": True, "agent_code": agent_code, "credential_id": credential_id}
+        return {"success": True, "agent_code": agent_code, "credential_id": credential_id}
 
 
 @router.get("/model/credential")
@@ -344,20 +341,4 @@ async def patch_model_credential(
     credential_id: str, payload: dict[str, Any], request: Request
 ) -> dict[str, Any]:
     result = await update_credential(credential_id, payload, request)
-    for binding in await get_product_repository().list(
-        BINDING, filters={"credential_id": credential_id}
-    ):
-        await _record_version(binding["agent_code"])
     return result
-
-
-async def _record_version(agent_code: str) -> None:
-    """凭证变更后记录已发布智能体的开发态版本；未发布调试态不记录。"""
-    try:
-        await record_agent_version(agent_code)
-    except Exception:  # noqa: BLE001 - 版本补记失败不阻断凭证保存
-        import logging
-
-        logging.getLogger("bocomadp.credentials").warning(
-            "记录智能体版本失败 agent=%s", agent_code, exc_info=True
-        )
