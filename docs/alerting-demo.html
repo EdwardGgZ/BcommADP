@@ -1,0 +1,1208 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>平台预警告警管理 · 体验控制台</title>
+<style>
+:root{
+  --bg:#0a0f1c;--bg2:#0e1629;--card:#121c33;--card2:#172440;--line:#233352;
+  --text:#e6edf8;--muted:#8ea1c2;--dim:#5f7398;
+  --accent:#38bdf8;--accent2:#6366f1;--ok:#22c55e;--warn:#f59e0b;--crit:#ef4444;--info:#60a5fa;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.55 system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+.hidden{display:none!important}
+.wrap{max-width:1480px;margin:0 auto;padding:0 22px 60px}
+header{background:linear-gradient(180deg,#0d1730,#0a1122);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:30;backdrop-filter:blur(8px)}
+.hdr{max-width:1480px;margin:0 auto;padding:14px 22px;display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:12px;margin-right:auto}
+.brand .logo{width:38px;height:38px;border-radius:10px;background:linear-gradient(135deg,var(--accent),var(--accent2));display:grid;place-items:center;font-weight:800;font-size:19px;color:#06101f;box-shadow:0 0 22px #38bdf844}
+.brand h1{font-size:17px;margin:0;font-weight:700;letter-spacing:.3px}
+.brand p{margin:1px 0 0;font-size:11px;color:var(--muted)}
+.mode-switch{display:flex;background:#0a1224;border:1px solid var(--line);border-radius:9px;padding:3px}
+.mode-switch button{border:0;background:transparent;color:var(--muted);padding:6px 13px;border-radius:7px;font-size:12px;font-weight:600}
+.mode-switch button.on{background:var(--accent);color:#06101f}
+.conn{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.conn input{background:#0a1224;border:1px solid var(--line);border-radius:7px;padding:6px 10px;font-size:12px;width:190px}
+.conn input.token{width:170px;font-family:var(--mono)}
+.btn{border:1px solid var(--line);background:var(--card2);color:var(--text);border-radius:8px;padding:7px 13px;font-size:12px;font-weight:600;transition:.15s;white-space:nowrap}
+.btn:hover{border-color:var(--accent);background:#1d2e52}
+.btn.primary{background:var(--accent);color:#06101f;border-color:var(--accent)}
+.btn.primary:hover{background:#7dd3fc}
+.btn.danger{color:#fca5a5;border-color:#7f2c3a;background:#2a1420}
+.btn.danger:hover{background:#461b2b;border-color:var(--crit)}
+.btn.warnbtn{color:#fde68a;border-color:#7c5a1e;background:#2b2112}
+.btn.sm{padding:4px 9px;font-size:11px;border-radius:6px}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.status-pill{display:inline-flex;align-items:center;gap:6px;font-size:11px;padding:5px 10px;border-radius:99px;background:#0d2130;border:1px solid #1b5b63;color:#7dd3fc}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 8px var(--ok)}
+.dot.bad{background:var(--crit);box-shadow:0 0 8px var(--crit)}
+nav.tabs{display:flex;gap:4px;padding:0 22px;border-top:1px solid #182642;overflow-x:auto}
+nav.tabs .tab{background:none;border:0;border-bottom:2px solid transparent;color:var(--muted);padding:11px 16px;font-size:13px;font-weight:600;white-space:nowrap}
+nav.tabs .tab:hover{color:var(--text)}
+nav.tabs .tab.on{color:var(--accent);border-bottom-color:var(--accent)}
+nav.tabs .tab .cnt{display:inline-block;min-width:18px;padding:0 5px;margin-left:5px;border-radius:9px;background:#243456;color:#bcd2f5;font-size:10px;text-align:center}
+section{display:none;padding-top:22px}
+section.on{display:block}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin-bottom:16px}
+.card h2{margin:0 0 4px;font-size:15px;font-weight:700;display:flex;align-items:center;gap:8px}
+.card h2 .sub{font-size:11px;color:var(--dim);font-weight:400}
+.card-hd{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px}
+.card-hd h2{margin:0}
+.hint{font-size:12px;color:var(--muted)}
+.grid{display:grid;gap:14px}
+.g4{grid-template-columns:repeat(4,1fr)}
+.g3{grid-template-columns:repeat(3,1fr)}
+.g2{grid-template-columns:repeat(2,1fr)}
+@media(max-width:1080px){.g4{grid-template-columns:repeat(2,1fr)}.g3,.g2{grid-template-columns:1fr}}
+@media(max-width:640px){.g4{grid-template-columns:1fr}}
+.kpi{background:linear-gradient(145deg,var(--card),var(--bg2));border:1px solid var(--line);border-radius:12px;padding:15px 17px;position:relative;overflow:hidden}
+.kpi::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--accent)}
+.kpi.warn::before{background:var(--warn)}.kpi.crit::before{background:var(--crit)}.kpi.ok::before{background:var(--ok)}
+.kpi .label{font-size:11px;color:var(--muted);letter-spacing:.4px}
+.kpi .value{font-size:29px;font-weight:800;margin:4px 0 2px;font-family:var(--mono)}
+.kpi .foot{font-size:11px;color:var(--dim)}
+.badge{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:6px;font-size:11px;font-weight:700;white-space:nowrap}
+.badge.critical{background:#3d1720;color:#fca5a5;border:1px solid #7f2c3a}
+.badge.warning{background:#3b2a10;color:#fcd34d;border:1px solid #7c5a1e}
+.badge.info{background:#142c47;color:#93c5fd;border:1px solid #26527d}
+.badge.active{background:#3d1720;color:#fca5a5;border:1px solid #7f2c3a}
+.badge.acked{background:#142c47;color:#93c5fd;border:1px solid #26527d}
+.badge.muted{background:#2f2440;color:#c4b5fd;border:1px solid #584580}
+.badge.resolved{background:#113024;color:#86efac;border:1px solid #1e6346}
+.badge.global{background:#1c2a4a;color:#a5b4fc;border:1px solid #394e86}
+.badge.agent{background:#20313a;color:#67e8f9;border:1px solid #2d6570}
+.tbl-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:9px}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th{text-align:left;background:#0e172b;color:var(--muted);font-weight:600;padding:9px 11px;border-bottom:1px solid var(--line);white-space:nowrap;font-size:11px;letter-spacing:.3px}
+td{padding:9px 11px;border-bottom:1px solid #1a2740;vertical-align:middle}
+tr:last-child td{border-bottom:0}
+tbody tr:hover{background:#16233d}
+.empty{padding:30px;text-align:center;color:var(--dim);font-size:13px}
+.msg{color:var(--muted);font-size:12px;max-width:420px;line-height:1.45}
+.actions{display:flex;gap:6px;flex-wrap:wrap}
+.bar{height:7px;border-radius:5px;background:#1d2a44;overflow:hidden;position:relative;min-width:90px}
+.bar>i{display:block;height:100%;border-radius:5px;background:var(--accent);transition:width .35s}
+.bar>i.warn{background:var(--warn)}.bar>i.crit{background:var(--crit)}
+.util-cell{display:flex;align-items:center;gap:8px}
+.util-cell span{font-family:var(--mono);font-size:11px;min-width:46px;text-align:right}
+.scenarios{display:flex;flex-wrap:wrap;gap:8px}
+.scenario{border:1px solid var(--line);background:var(--card2);border-radius:8px;padding:8px 11px;font-size:12px;display:flex;flex-direction:column;align-items:flex-start;gap:2px;min-width:150px;text-align:left;transition:.15s}
+.scenario:hover{border-color:var(--accent);transform:translateY(-1px);background:#1c2c4d}
+.scenario b{font-size:12px}
+.scenario small{color:var(--dim);font-family:var(--mono);font-size:10px}
+.scenario.red:hover{border-color:var(--crit)}
+.scenario.amber:hover{border-color:var(--warn)}
+.scenario.green:hover{border-color:var(--ok)}
+.banner{padding:10px 13px;border-radius:9px;font-size:12px;margin-bottom:14px;display:flex;gap:9px;align-items:center;border:1px solid}
+.banner.ok{background:#10291f;border-color:#216146;color:#a7f3d0}
+.banner.bad{background:#33171f;border-color:#803040;color:#fecaca}
+.log-list{display:flex;flex-direction:column;gap:7px;max-height:460px;overflow:auto}
+.log-item{border:1px solid var(--line);border-radius:8px;background:#0d162a;overflow:hidden}
+.log-hd{display:flex;align-items:center;gap:10px;padding:8px 11px;cursor:pointer;font-size:11px;font-family:var(--mono)}
+.log-hd:hover{background:#14203a}
+.log-hd .code{padding:1px 6px;border-radius:4px;font-weight:700}
+.log-hd .code.s2{background:#113024;color:#86efac}.log-hd .code.s4{background:#3d1720;color:#fca5a5}
+.log-hd .path{flex:1;color:#cbd5e1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.log-hd .ts{color:var(--dim)}
+.log-body{display:none;padding:10px 12px;border-top:1px solid var(--line);background:#091120;font-size:11px}
+.log-body.open{display:block}
+.log-body pre{margin:6px 0 0;white-space:pre-wrap;word-break:break-all;color:#a5d8ff;font-family:var(--mono);max-height:260px;overflow:auto}
+.field{display:flex;flex-direction:column;gap:4px;margin-bottom:11px}
+.field label{font-size:11px;color:var(--muted);font-weight:600}
+.field input,.field select,.field textarea{background:#0a1224;border:1px solid var(--line);border-radius:7px;padding:7px 10px;font-size:12px;width:100%}
+.field input:focus,.field select:focus{outline:none;border-color:var(--accent)}
+.field .row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.switch{display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12px}
+.switch input{accent-color:var(--accent);width:15px;height:15px}
+.modal-bg{position:fixed;inset:0;background:#040812b8;display:grid;place-items:center;z-index:60;padding:20px;backdrop-filter:blur(3px)}
+.modal{background:var(--card);border:1px solid var(--line);border-radius:14px;width:min(560px,100%);max-height:90vh;overflow:auto;padding:20px 22px;box-shadow:0 25px 70px #0009}
+.modal h3{margin:0 0 4px;font-size:16px}
+.modal .mfoot{display:flex;justify-content:flex-end;gap:8px;margin-top:16px;border-top:1px solid var(--line);padding-top:14px}
+.toast-box{position:fixed;right:20px;bottom:20px;z-index:80;display:flex;flex-direction:column;gap:8px;max-width:380px}
+.toast{background:#16243f;border:1px solid var(--accent);border-left:3px solid var(--accent);border-radius:9px;padding:10px 13px;font-size:12px;box-shadow:0 12px 30px #0008;animation:in .2s}
+.toast.err{border-color:var(--crit);border-left-color:var(--crit);background:#2c1620}
+.toast.ok{border-color:var(--ok);border-left-color:var(--ok);background:#12291f}
+@keyframes in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.pill-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+.mini-title{font-size:11px;color:var(--dim);text-transform:uppercase;letter-spacing:.7px;margin:14px 0 7px}
+code{background:#0a1224;border:1px solid var(--line);border-radius:4px;padding:1px 5px;font-family:var(--mono);font-size:11px;color:#93c5fd}
+</style>
+</head>
+<body>
+<header>
+  <div class="hdr">
+    <div class="brand">
+      <div class="logo">!</div>
+      <div>
+        <h1>平台预警告警管理 · 体验控制台</h1>
+        <p>BocomADP <span class="mono">/api/alerts/*</span> · 预警(warning) / 告警(critical) 全链路可视化</p>
+      </div>
+    </div>
+    <div class="mode-switch" id="modeSwitch">
+      <button data-mode="demo" class="on">演示模式</button>
+      <button data-mode="live">真实后端</button>
+    </div>
+    <div class="conn hidden" id="connBar">
+      <input id="baseUrl" value="http://127.0.0.1:8012" placeholder="后端 Base URL" title="后端 Base URL">
+      <input id="token" class="token" placeholder="guwpToken" title="guwpToken（运维权限）">
+      <button class="btn sm" id="btnConnect">连接测试</button>
+    </div>
+    <div class="status-pill" id="connStatus"><span class="dot"></span><span id="connStatusText">演示后端就绪</span></div>
+  </div>
+  <nav class="tabs" id="tabs">
+    <button class="tab on" data-tab="overview">总览</button>
+    <button class="tab" data-tab="alerts">告警中心 <span class="cnt" id="cntActive">0</span></button>
+    <button class="tab" data-tab="metrics">指标快照</button>
+    <button class="tab" data-tab="rules">规则管理 <span class="cnt" id="cntRules">0</span></button>
+    <button class="tab" data-tab="console">接口与通知日志</button>
+  </nav>
+</header>
+
+<div class="wrap">
+  <!-- 总览 -->
+  <section id="sec-overview" class="on">
+    <div class="grid g4" id="kpiRow"></div>
+    <div class="card" id="scenarioCard">
+      <div class="card-hd">
+        <h2>场景演练 <span class="sub">注入运行期信号 → 触发评估 → 观察状态机演进</span></h2>
+        <span class="hint" id="scenarioHint">演示模式可用</span>
+      </div>
+      <div class="scenarios" id="scenarios"></div>
+      <div class="hint" style="margin-top:10px">提示：<code>concurrency_near_limit</code> 需连续命中 2 次（防抖）——可先点「全部恢复」清零连续计数，再连续注入两次「并发预警 90%」观察防抖过程；冷却、静默、恢复、版本 CAS 均按后端语义模拟。</div>
+    </div>
+    <div class="grid g2">
+      <div class="card">
+        <div class="card-hd"><h2>当前活跃告警 <span class="sub">active / acked / muted</span></h2><button class="btn sm" id="btnEvalOverview">手动评估 /evaluate</button></div>
+        <div id="overviewAlerts"></div>
+      </div>
+      <div class="card">
+        <div class="card-hd"><h2>指标水位快照 <span class="sub">/api/alerts/metrics</span></h2><button class="btn sm" id="btnRefresh">刷新全部</button></div>
+        <div id="overviewMetrics"></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-hd"><h2>最近一轮评估结果 <span class="sub">fired / resolved / evaluated</span></h2></div>
+      <div id="lastEval"></div>
+    </div>
+  </section>
+
+  <!-- 告警中心 -->
+  <section id="sec-alerts">
+    <div class="card">
+      <div class="card-hd">
+        <h2>活跃告警 <span class="sub">/api/alerts/active</span></h2>
+        <div class="pill-row" style="margin:0">
+          <button class="btn sm" id="btnEvalAlerts">手动评估 /evaluate</button>
+          <button class="btn sm" id="btnRefreshAlerts">刷新</button>
+        </div>
+      </div>
+      <div id="activeTable"></div>
+    </div>
+    <div class="card">
+      <div class="card-hd">
+        <h2>历史告警 <span class="sub">/api/alerts/history · 多维筛选</span></h2>
+        <div class="pill-row" style="margin:0">
+          <button class="btn sm" id="btnHistPrev">上一页</button>
+          <span class="hint" id="histPage">1 / 1</span>
+          <button class="btn sm" id="btnHistNext">下一页</button>
+        </div>
+      </div>
+      <div class="pill-row" style="margin-bottom:12px;align-items:flex-end">
+        <div class="field" style="margin:0;min-width:170px"><label>指标 metric（精确）</label>
+          <select id="histMetric"><option value="">全部指标</option></select></div>
+        <div class="field" style="margin:0;min-width:180px"><label>告警主体 scope（子串）</label>
+          <input id="histScope" placeholder="如 agent-1 / user:"></div>
+        <div class="field" style="margin:0;min-width:120px"><label>级别 severity</label>
+          <select id="histSeverity"><option value="">全部级别</option><option value="info">info</option><option value="warning">warning</option><option value="critical">critical</option></select></div>
+        <div class="field" style="margin:0;min-width:150px"><label>规则 rule_id</label>
+          <input id="histRule" placeholder="如 tool_call_failed"></div>
+        <div class="field" style="margin:0;min-width:120px"><label>状态 status</label>
+          <select id="histStatus"><option value="">全部状态</option><option value="active">active</option><option value="acked">acked</option><option value="muted">muted</option><option value="resolved">resolved</option></select></div>
+        <button class="btn sm" id="btnHistReset">清空筛选</button>
+      </div>
+      <div id="historyTable"></div>
+    </div>
+  </section>
+
+  <!-- 指标快照 -->
+  <section id="sec-metrics">
+    <div id="metricsBanner"></div>
+    <div class="card">
+      <div class="card-hd"><h2>统计窗口配置 <span class="sub">POST /api/alerts/config · 仅演示模式</span></h2><span class="hint mono" id="clockLabel"></span></div>
+      <div class="hint" style="margin-bottom:10px">统计窗口决定指标聚合最近 N 个分钟桶（计数类求和、水位/延迟类取最大值），真实后端由 <code>ADP_ALERT_WINDOW_MINUTES</code> 配置。推进模拟时钟可验证旧桶滑出窗口后信号回落、告警自动恢复。</div>
+      <div class="pill-row" style="margin:0;align-items:flex-end">
+        <div class="field" style="margin:0;min-width:190px"><label>window_minutes（1~1440）</label>
+          <input id="f_windowMinutes" type="number" min="1" max="1440" value="5"></div>
+        <button class="btn sm primary" id="btnApplyWindow">应用窗口</button>
+        <button class="btn sm" id="btnAdvance1">时钟 +1 分钟</button>
+        <button class="btn sm" id="btnAdvance5">时钟 +5 分钟</button>
+        <button class="btn sm" id="btnResetClock">重置时钟</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-hd"><h2>当前指标快照 <span class="sub">GET /api/alerts/metrics</span></h2><button class="btn sm" id="btnRefreshMetrics">刷新快照</button></div>
+      <div id="thresholdsRow" class="grid g3" style="margin-bottom:14px"></div>
+      <div id="samplesTable"></div>
+    </div>
+    <div class="card">
+      <div class="card-hd"><h2>指标字典 <span class="sub">GET /api/alerts/metrics/catalog</span></h2></div>
+      <div id="catalogTable"></div>
+    </div>
+  </section>
+
+  <!-- 规则管理 -->
+  <section id="sec-rules">
+    <div class="card">
+      <div class="card-hd">
+        <h2>预警规则 <span class="sub">GET /api/alerts/rules</span></h2>
+        <div class="pill-row" style="margin:0">
+          <span class="badge global" id="ruleVersion">v0</span>
+          <span class="hint" id="ruleSource"></span>
+          <button class="btn sm primary" id="btnNewRule">+ 新增规则</button>
+          <button class="btn sm" id="btnTestRules">试跑 /rules/test</button>
+          <button class="btn sm" id="btnEvalRules">手动评估 /evaluate</button>
+          <button class="btn sm warnbtn" id="btnResetRules">恢复内置默认</button>
+        </div>
+      </div>
+      <div class="hint" style="margin-bottom:10px">版本 CAS：每次写入 version +1，写请求携带 <code>expected_version</code>，冲突返回 409；<code>scope=agent</code> 例外规则整条替换同 <code>rule_id</code> 的全局规则；身份字段（rule_id/scope/agent_code/metric）创建后不可修改。</div>
+      <div id="rulesTable"></div>
+    </div>
+    <div class="card">
+      <div class="card-hd"><h2>试跑 / 评估结果 <span class="sub">试跑不写状态、不发通知</span></h2></div>
+      <div id="previewResult"><div class="empty">点击「试跑」或「手动评估」查看本轮将触发/恢复的告警</div></div>
+    </div>
+  </section>
+
+  <!-- 接口与通知日志 -->
+  <section id="sec-console">
+    <div class="grid g2">
+      <div class="card">
+        <div class="card-hd"><h2>快捷接口调用 <span class="sub">体验鉴权 / 权限 / 错误处理</span></h2></div>
+        <div class="field"><label>Method</label>
+          <select id="apiMethod"><option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option></select>
+        </div>
+        <div class="field"><label>Path</label><select id="apiPath"></select></div>
+        <div class="field"><label>JSON Body（可选）</label><textarea id="apiBody" rows="4" placeholder='{"minutes": 30}'></textarea></div>
+        <button class="btn primary" id="btnApiSend">发送请求</button>
+      </div>
+      <div class="card">
+        <div class="card-hd"><h2>Webhook 通知载荷 <span class="sub">只含白名单字段 · 冷却去重</span></h2><button class="btn sm" id="btnClearNotify">清空</button></div>
+        <div id="notifyList" style="max-height:360px;overflow:auto"></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-hd"><h2>请求日志 <span class="sub">点击展开请求/响应体</span></h2><button class="btn sm" id="btnClearLog">清空日志</button></div>
+      <div class="log-list" id="logList"></div>
+    </div>
+  </section>
+</div>
+
+<div id="modalRoot"></div>
+<div class="toast-box" id="toastBox"></div>
+
+<script>
+/* ============================================================
+ * 常量与内置规则（对齐 src/bocomadp/alerting/metrics.py / rules.py）
+ * ============================================================ */
+const CATALOG = {
+  concurrency_utilization: {type:"gauge", unit:"ratio", description:"并发水位（占用÷上限）；上限为 0（不限）时不计算"},
+  concurrency_throttled:   {type:"counter", unit:"count", description:"窗口内被并发闸机或槽位配额拒绝的次数"},
+  concurrency_fail_open:   {type:"counter", unit:"count", description:"闸机异常导致限流失效放行（fail-open）的次数"},
+  loop_utilization:        {type:"gauge", unit:"ratio", description:"窗口内最大 loop 进度（cur_iter÷max_iters）"},
+  loop_exceeded:           {type:"counter", unit:"count", description:"达到最大 loop 次数（ReAct 循环被截断）的次数"},
+  first_token_latency_ms:  {type:"gauge", unit:"ms", description:"窗口内最大首 token 延迟（毫秒）"},
+  tool_call_failed:        {type:"counter", unit:"count", description:"工具调用失败次数"},
+  knowledge_search_failed: {type:"counter", unit:"count", description:"知识库/FAQ/联网检索失败次数"}
+};
+const GLOBAL_ONLY = new Set(["concurrency_fail_open"]);
+const THRESHOLDS = {concurrency_warn_ratio:0.8, loop_warn_ratio:0.8, first_token_warn_ms:3000};
+const RULE_FIELDS = ["rule_id","name","scope","agent_code","metric","op","threshold","for_occurrences","severity","cooldown_minutes","enabled","description"];
+const IDENTITY_FIELDS = ["rule_id","scope","agent_code","metric"];
+const OPS = [">=", ">", "<=", "<", "=="];
+const SEVERITIES = ["info","warning","critical"];
+const NOTIFY_FIELDS = ["fingerprint","rule_id","rule_name","metric","scope","severity","status","value","threshold","op","message","occurrences","first_seen_at","last_seen_at"];
+
+const nowIso = () => new Date().toISOString();
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const uid = () => Math.random().toString(16).slice(2) + Math.random().toString(16).slice(2);
+const envelope = data => ({code:0, message:"ok", data});
+const fail = (status, detail) => ({status, body:{detail}});
+const ok = (body, status=200) => ({status, body});
+
+function builtinRules(){
+  const c = THRESHOLDS;
+  const base = (rule_id,name,metric,op,threshold,for_occurrences,severity,description) => ({
+    rule_id,name,scope:"global",agent_code:"",metric,op,threshold,for_occurrences,severity,
+    cooldown_minutes:10,enabled:true,description
+  });
+  return [
+    base("concurrency_near_limit","即将达到并发上限","concurrency_utilization",">=",c.concurrency_warn_ratio,2,"warning","并发水位达到上限的预警比例（默认 80%）"),
+    base("concurrency_reached_limit","已达到并发上限","concurrency_utilization",">=",1.0,1,"critical","并发水位达到 100%，新会话将被拒绝"),
+    base("concurrency_throttled","并发闸机拒绝请求","concurrency_throttled",">=",1,1,"critical","窗口内出现并发超限拒绝（用户已受影响）"),
+    base("concurrency_fail_open","并发闸机限流失效","concurrency_fail_open",">=",1,1,"critical","闸机异常导致 fail-open 放行，限流实际失效"),
+    base("loop_near_limit","即将达到最大 loop 次数","loop_utilization",">=",c.loop_warn_ratio,1,"warning","ReAct 循环进度达到最大次数的预警比例（默认 80%）"),
+    base("loop_max_reached","已达到最大 loop 次数","loop_exceeded",">=",1,1,"critical","推理-行动循环被最大次数截断，回答可能不完整"),
+    base("first_token_slow","首 token 延迟过高","first_token_latency_ms",">=",c.first_token_warn_ms,1,"warning","首 token 延迟超过阈值（默认 3000ms）"),
+    base("tool_call_failed","工具调用失败","tool_call_failed",">=",1,1,"critical","窗口内出现工具调用失败"),
+    base("knowledge_search_failed","知识库检索失败","knowledge_search_failed",">=",1,1,"critical","窗口内出现知识库/FAQ/联网检索失败")
+  ];
+}
+
+/* ============================================================
+ * 高保真演示后端：实现 /api/alerts/* 全部接口语义
+ * ============================================================ */
+class MockBackend {
+  constructor(){ this.reset(); }
+  reset(){
+    this.version = 1;
+    this.source = "seeded";
+    this.rules = builtinRules();
+    this.events = [];
+    this.occurrences = {};
+    this.notifyCooldown = {};
+    this.notifyLog = [];
+    this.dataAvailable = true;
+    this.windowMinutes = 5;
+    this.clockOffsetMinutes = 0;
+    this.buckets = {};
+    for(const s of [
+      {metric:"concurrency_utilization",scope:"agent-1",value:0.9,limit:10,running:9,detail:{dimension:"owner"}},
+      {metric:"concurrency_utilization",scope:"global",value:0.5,limit:20,running:10,detail:{dimension:"global"}},
+      {metric:"first_token_latency_ms",scope:"agent:agent-1",value:4200,limit:null,running:null,detail:{}},
+      {metric:"tool_call_failed",scope:"agent:agent-1:tool:query_ticket",value:1,limit:null,running:null,detail:{}}
+    ]) this.writeSample(s);
+    const t = nowIso();
+    const ev = (rid,rname,metric,scope,severity,status,value,threshold,message,occ,extra={}) => ({
+      id:uid(),fingerprint:`${rid}:${scope}`,rule_id:rid,rule_name:rname,metric,scope,severity,status,
+      value,threshold,op:">=",message,occurrences:occ,first_seen_at:t,last_seen_at:t,
+      notified_at:null,acked_by:null,muted_until:null,detail:{},...extra
+    });
+    this.events = [
+      ev("concurrency_near_limit","即将达到并发上限","concurrency_utilization","agent-1","warning","active",0.9,0.8,
+         "即将达到并发上限：目标 agent-1 并发占用 9/10，水位 0.9",2,{notified_at:t,detail:{running:9,limit:10,dimension:"owner"}}),
+      ev("first_token_slow","首 token 延迟过高","first_token_latency_ms","agent:agent-1","warning","acked",4200,3000,
+         "首 token 延迟过高：目标 agent:agent-1 首 token 延迟 4200ms（阈值 3000ms）",3,{acked_by:"reviewer-1",notified_at:t}),
+      ev("tool_call_failed","工具调用失败","tool_call_failed","agent:agent-1:tool:query_ticket","critical","active",1,1,
+         "工具调用失败：目标 agent:agent-1:tool:query_ticket 指标 tool_call_failed 当前值 1（条件 >= 1）",1,{notified_at:t}),
+      ev("concurrency_throttled","并发闸机拒绝请求","concurrency_throttled","global:slot_quota","critical","resolved",2,1,
+         "并发闸机拒绝请求：指标已回落：自动恢复",1,{resolved_at:t,first_seen_at:"2026-12-23T02:10:00.000Z",last_seen_at:"2026-12-23T02:26:00.000Z"}),
+      ev("loop_max_reached","已达到最大 loop 次数","loop_exceeded","agent:agent-2","critical","resolved",1,1,
+         "已达到最大 loop 次数：已恢复",1,{resolved_at:t,first_seen_at:"2026-12-23T01:40:00.000Z",last_seen_at:"2026-12-23T02:05:00.000Z"})
+    ];
+    this.occurrences["concurrency_near_limit:agent-1"] = 1;
+  }
+  /* 模拟时钟：支持推进分钟以观察滑动窗口 */
+  nowMs(){ return Date.now() + this.clockOffsetMinutes*60000; }
+  nowEpochMinute(){ return Math.floor(this.nowMs()/60000); }
+  sampleKey(s){ return `${s.metric}|${s.scope}`; }
+  /* 写入当前分钟桶：计数类叠加、水位/延迟类取窗口内最大值 */
+  writeSample(item){
+    const ep = this.nowEpochMinute();
+    const bucket = this.buckets[ep] || (this.buckets[ep] = {});
+    const key = this.sampleKey(item);
+    const prev = bucket[key];
+    const type = CATALOG[item.metric]?.type;
+    const value = (prev && type==="gauge") ? Math.max(prev.value, item.value) : item.value;
+    bucket[key] = {...item, value, ts:nowIso()};
+  }
+  /* 按 windowMinutes 聚合最近 N 个分钟桶（gauge 取最大、counter 求和） */
+  aggregateWindow(){
+    const now = this.nowEpochMinute();
+    const agg = new Map();
+    for(let ep=now-this.windowMinutes+1; ep<=now; ep++){
+      const bucket = this.buckets[ep];
+      if(!bucket) continue;
+      for(const [key,s] of Object.entries(bucket)){
+        const type = CATALOG[s.metric]?.type;
+        const prev = agg.get(key);
+        if(!prev) agg.set(key, {...s});
+        else if(type==="gauge") agg.set(key, {...s, value:Math.max(prev.value, s.value)});
+        else agg.set(key, {...s, value:prev.value + s.value});
+      }
+    }
+    return [...agg.values()];
+  }
+
+  validateRule(raw){
+    if(!raw || typeof raw !== "object" || Array.isArray(raw)) throw fail(422,"规则必须是对象");
+    const unknown = Object.keys(raw).filter(k => !RULE_FIELDS.includes(k)).sort();
+    if(unknown.length) throw fail(422,`未知字段：${JSON.stringify(unknown)}`);
+    const rule_id = String(raw.rule_id||"").trim();
+    if(rule_id.length<1 || rule_id.length>64) throw fail(422,"rule_id 长度需在 1~64 之间");
+    const name = String(raw.name||"").trim() || rule_id;
+    const scope = String(raw.scope||"global").trim().toLowerCase();
+    if(!["global","agent"].includes(scope)) throw fail(422,"scope 只支持 global / agent");
+    const agent_code = String(raw.agent_code||"").trim();
+    if(scope==="agent" && !agent_code) throw fail(422,"scope=agent 时必须提供 agent_code");
+    if(scope==="global" && agent_code) throw fail(422,"scope=global 时 agent_code 必须为空");
+    const metric = String(raw.metric||"").trim();
+    if(!(metric in CATALOG)) throw fail(422,`未知指标：${metric}（可选：${Object.keys(CATALOG).join(", ")}）`);
+    if(scope==="agent" && GLOBAL_ONLY.has(metric)) throw fail(422,`指标 ${metric} 是全局维度，只能 scope=global`);
+    const op = String(raw.op||">=").trim();
+    if(!OPS.includes(op)) throw fail(422,`op 只支持 ${OPS.join(" ")}`);
+    const threshold = Number(raw.threshold);
+    if(raw.threshold===undefined || raw.threshold===null || raw.threshold==="" || isNaN(threshold)) throw fail(422,"threshold 必须是数值");
+    if(threshold<0) throw fail(422,"threshold 不能为负数");
+    const for_occurrences = Number(raw.for_occurrences ?? 1);
+    if(!Number.isInteger(for_occurrences) || for_occurrences<1 || for_occurrences>20) throw fail(422,"for_occurrences 需在 1~20 之间");
+    const severity = String(raw.severity||"warning").trim().toLowerCase();
+    if(!SEVERITIES.includes(severity)) throw fail(422,"severity 只支持 info / warning / critical");
+    const cooldown_minutes = Number(raw.cooldown_minutes ?? 10);
+    if(!Number.isInteger(cooldown_minutes) || cooldown_minutes<1 || cooldown_minutes>1440) throw fail(422,"cooldown_minutes 需在 1~1440 之间");
+    const enabled = raw.enabled ?? true;
+    if(typeof enabled!=="boolean") throw fail(422,"enabled 必须是布尔值");
+    return {rule_id,name,scope,agent_code:scope==="agent"?agent_code:"",metric,op,threshold,
+            for_occurrences,severity,cooldown_minutes,enabled,description:String(raw.description||"")};
+  }
+  validateRules(raw){
+    if(!Array.isArray(raw)) throw fail(422,"rules 必须是列表");
+    const seen = new Set(), out = [];
+    for(const item of raw){
+      const r = this.validateRule(item);
+      const k = r.rule_id+"|"+r.agent_code;
+      if(seen.has(k)) throw fail(422,`规则重复：rule_id=${r.rule_id} agent_code=${r.agent_code||"-"}`);
+      seen.add(k); out.push(r);
+    }
+    return out;
+  }
+  checkVersion(expected){
+    if(expected!==undefined && expected!==null && Number(expected)!==this.version)
+      throw fail(409,`规则版本冲突：期望 ${expected}，当前 ${this.version}`);
+  }
+  write(rules, expected){
+    this.checkVersion(expected);
+    this.version += 1;
+    this.rules = rules;
+    return {version:this.version, rules:this.rules};
+  }
+  selectRule(rule_id, agent_code){
+    for(const r of this.rules) if(r.rule_id===rule_id && r.scope==="agent" && r.agent_code===agent_code) return r;
+    for(const r of this.rules) if(r.rule_id===rule_id && r.scope==="global") return r;
+    return null;
+  }
+  evalCondition(rule, value){
+    if(value===null || value===undefined) return null;
+    const t = Number(rule.threshold);
+    switch(rule.op){
+      case ">=": return value>=t; case ">": return value>t;
+      case "<=": return value<=t; case "<": return value<t;
+      case "==": return value===t; default: return null;
+    }
+  }
+  static agentCodeOf(scope){
+    const s = String(scope||"").trim();
+    if(s.startsWith("agent:")) return s.slice(6);
+    if(s==="" || s==="global" || s.startsWith("user:") || s.startsWith("orchestration:")) return "";
+    return s;
+  }
+  message(rule, s){
+    if(rule.metric==="concurrency_utilization")
+      return `${rule.name}：目标 ${s.scope} 并发占用 ${Math.round(s.running||0)}/${Math.round(s.limit||0)}，水位 ${s.value}`;
+    if(rule.metric==="first_token_latency_ms")
+      return `${rule.name}：目标 ${s.scope} 首 token 延迟 ${s.value}ms（阈值 ${rule.threshold}ms）`;
+    if(rule.metric==="loop_utilization")
+      return `${rule.name}：目标 ${s.scope} loop 进度 ${s.value}（阈值 ${rule.threshold}）`;
+    return `${rule.name}：目标 ${s.scope} 指标 ${rule.metric} 当前值 ${s.value}（条件 ${rule.op} ${rule.threshold}）`;
+  }
+  findOpen(fp){ return this.events.find(e=>e.fingerprint===fp && ["active","acked","muted"].includes(e.status)) || null; }
+  persist(view){
+    const t = nowIso();
+    view.updated_at = t;
+    view.created_at = view.created_at || t;
+    const i = this.events.findIndex(e=>e.id===view.id);
+    if(i>=0) this.events[i] = {...view}; else this.events.unshift({...view});
+    return {...view};
+  }
+  openOrUpdate(fp, rule, scope, value, message, occurrences, detail){
+    const existing = this.findOpen(fp);
+    const view = existing ? {...existing} : {};
+    Object.assign(view,{
+      id: view.id||uid(), fingerprint:fp, rule_id:rule.rule_id, rule_name:rule.name, metric:rule.metric,
+      scope, severity:rule.severity, status:view.status||"active", value, threshold:rule.threshold, op:rule.op,
+      message, occurrences, detail:detail||{}, last_seen_at:nowIso()
+    });
+    view.first_seen_at = view.first_seen_at || nowIso();
+    view.notified_at = view.notified_at || null;
+    view.acked_by = view.acked_by || null;
+    view.muted_until = view.muted_until || null;
+    return this.persist(view);
+  }
+  resolve(fp, message=""){
+    const existing = this.findOpen(fp);
+    if(!existing) return null;
+    const view = {...existing, status:"resolved", resolved_at:nowIso()};
+    if(message) view.message = message;
+    return this.persist(view);
+  }
+  recordNotify(event, alert){
+    const cooldown = Math.max(0, Number(alert.cooldown_minutes||0))*60;
+    const fp = alert.fingerprint||"";
+    const now = Date.now()/1000;
+    if(fp && cooldown>0 && (this.notifyCooldown[fp]||0) > now) return false;
+    if(fp && cooldown>0) this.notifyCooldown[fp] = now + cooldown;
+    const body = {};
+    for(const k of NOTIFY_FIELDS) if(alert[k]!==undefined) body[k] = typeof alert[k]==="string" && alert[k].length>500 ? alert[k].slice(0,500)+"…" : alert[k];
+    this.notifyLog.unshift({event, sent_at:nowIso(), alert:body});
+    this.notifyLog = this.notifyLog.slice(0,40);
+    return true;
+  }
+  collect(){
+    return {
+      data_available:this.dataAvailable,
+      generated_at:new Date(this.nowMs()).toString(),
+      window_minutes:this.windowMinutes,
+      thresholds:{...THRESHOLDS},
+      samples:this.aggregateWindow().map(s=>({...s}))
+    };
+  }
+  evaluateOnce(dryRun=false){
+    const snap = this.collect();
+    const dataAvailable = snap.data_available;
+    if(!dataAvailable){
+      return {dry_run:dryRun,rules_version:this.version,data_available:false,
+        evaluated:[],fired:[],resolved:[],generated_at:snap.generated_at};
+    }
+    const samples = snap.samples||[];
+    const fired=[], resolved=[], evaluated=new Set();
+    const ruleIds = [...new Set(this.rules.map(r=>r.rule_id))];
+    for(const s of samples){
+      const metric = s.metric, scope = String(s.scope||"global");
+      const agentCode = MockBackend.agentCodeOf(scope);
+      for(const rid of ruleIds){
+        const rule = this.selectRule(rid, agentCode);
+        if(!rule || rule.metric!==metric) continue;
+        const fp = `${rid}:${scope}`;
+        evaluated.add(fp);
+        if(!rule.enabled) continue;
+        const hit = this.evalCondition(rule, s.value);
+        if(hit===null) continue;
+        if(hit){
+          const count = (this.occurrences[fp]||0)+1;
+          this.occurrences[fp] = count;
+          if(count < (rule.for_occurrences||1)) continue;
+          const message = this.message(rule, s);
+          const item = {fingerprint:fp,rule_id:rid,rule_name:rule.name,metric,scope,severity:rule.severity,
+            value:s.value,threshold:rule.threshold,op:rule.op,message,occurrences:count,
+            cooldown_minutes:rule.cooldown_minutes,status:"active"};
+          if(dryRun){ fired.push(item); continue; }
+          const alert = this.openOrUpdate(fp,rule,scope,s.value,message,count,
+            {running:s.running??null,limit:s.limit??null,dimension:(s.detail||{}).dimension||null});
+          fired.push(alert);
+          if(alert.status!=="muted") this.recordNotify("alert.fired",alert);
+        }else{
+          delete this.occurrences[fp];
+          if(dryRun) continue;
+          if(this.findOpen(fp)){
+            const closed = this.resolve(fp,`${rule.name}：已恢复`);
+            if(closed){ resolved.push(closed); this.recordNotify("alert.resolved",{...closed,cooldown_minutes:0}); }
+          }
+        }
+      }
+    }
+    const stale=[];
+    for(const alert of this.events.filter(e=>["active","acked","muted"].includes(e.status))){
+      const fp = alert.fingerprint||"";
+      if(evaluated.has(fp)) continue;
+      delete this.occurrences[fp];
+      const closed = this.resolve(fp,"指标已回落：自动恢复");
+      if(closed){ stale.push(closed); this.recordNotify("alert.resolved",{...closed,cooldown_minutes:0}); }
+    }
+    return {dry_run:dryRun,rules_version:this.version,data_available:dataAvailable,
+      evaluated:[...evaluated].sort(),fired,resolved:[...resolved,...stale],generated_at:snap.generated_at};
+  }
+  listActive(){
+    return this.events.filter(e=>["active","acked","muted"].includes(e.status))
+      .sort((a,b)=>String(b.last_seen_at||"").localeCompare(String(a.last_seen_at||"")));
+  }
+  listHistory({limit=50,offset=0,status="",metric="",scope="",rule_id="",severity="",fingerprint=""}={}){
+    let items = [...this.events];
+    if(status) items = items.filter(e=>e.status===status);
+    if(metric) items = items.filter(e=>e.metric===metric);
+    if(scope){ const needle = scope.trim().toLowerCase();
+      items = items.filter(e=>String(e.scope||"").toLowerCase().includes(needle)); }
+    if(rule_id) items = items.filter(e=>e.rule_id===rule_id);
+    if(severity) items = items.filter(e=>e.severity===severity);
+    if(fingerprint) items = items.filter(e=>e.fingerprint===fingerprint);
+    items.sort((a,b)=>String(b.last_seen_at||"").localeCompare(String(a.last_seen_at||"")));
+    return {items:items.slice(offset,offset+limit),total:items.length};
+  }
+
+  async request(method, path, body){
+    await new Promise(r=>setTimeout(r,60));
+    const q = new URLSearchParams();
+    const raw = path.split("?");
+    path = raw[0];
+    for(const [k,v] of new URLSearchParams(raw[1]||"")) q.set(k,v);
+    const num = (k,def)=> q.has(k) ? Number(q.get(k)) : def;
+    const expectedVersion = () => q.has("expected_version") ? Number(q.get("expected_version"))
+      : (body && body.expected_version!==undefined ? Number(body.expected_version) : null);
+
+    try{
+      if(method==="GET" && path==="/api/alerts/active")
+        return ok(envelope({items:this.listActive(),total:this.listActive().length}));
+      if(method==="GET" && path==="/api/alerts/history")
+        return ok(envelope(this.listHistory({
+          limit:num("limit",50),offset:num("offset",0),status:q.get("status")||"",
+          metric:q.get("metric")||"",scope:q.get("scope")||"",rule_id:q.get("rule_id")||"",
+          severity:q.get("severity")||"",fingerprint:q.get("fingerprint")||""
+        })));
+      if(method==="GET" && path==="/api/alerts/metrics")
+        return ok(envelope(this.collect()));
+      if(method==="GET" && path==="/api/alerts/metrics/catalog")
+        return ok(envelope({metrics:CATALOG}));
+      if(method==="POST" && path==="/api/alerts/config"){
+        const wm = body?.window_minutes;
+        if(wm!==undefined){
+          if(!Number.isInteger(wm) || wm<1 || wm>1440) return fail(422,"window_minutes 需在 1~1440 之间");
+          this.windowMinutes = wm;
+        }
+        const advance = body?.advance_minutes;
+        if(advance!==undefined){
+          if(!Number.isInteger(advance) || advance<0 || advance>1440) return fail(422,"advance_minutes 需在 0~1440 之间");
+          this.clockOffsetMinutes += advance;
+        }
+        if(body?.reset_clock===true) this.clockOffsetMinutes = 0;
+        return ok(envelope({window_minutes:this.windowMinutes, clock_offset_minutes:this.clockOffsetMinutes, now:new Date(this.nowMs()).toISOString()}));
+      }
+
+      let m;
+      if(method==="POST" && (m=path.match(/^\/api\/alerts\/([^/]+)\/ack$/))){
+        const a = this.listActive().find(e=>String(e.id)===m[1]);
+        if(!a) return fail(404,"活跃告警不存在");
+        return ok(envelope(this.persist({...a,status:"acked",acked_by:"demo-operator",acked_at:nowIso()})));
+      }
+      if(method==="POST" && (m=path.match(/^\/api\/alerts\/([^/]+)\/mute$/))){
+        const minutes = Number(body?.minutes ?? 60);
+        if(!Number.isInteger(minutes) || minutes<1 || minutes>1440) return fail(422,"minutes 需在 1~1440 之间");
+        const a = this.listActive().find(e=>String(e.id)===m[1]);
+        if(!a) return fail(404,"活跃告警不存在");
+        const until = new Date(Date.now()+minutes*60000).toISOString().slice(0,19);
+        return ok(envelope(this.persist({...a,status:"muted",muted_until:until})));
+      }
+      if(method==="POST" && path==="/api/alerts/evaluate")
+        return ok(envelope(this.evaluateOnce(false)));
+      if(method==="POST" && path==="/api/alerts/rules/test")
+        return ok(envelope(this.evaluateOnce(true)));
+
+      if(method==="GET" && path==="/api/alerts/rules")
+        return ok(envelope({version:this.version,source:this.source,rules:this.rules,available_metrics:CATALOG}));
+      if(method==="POST" && path==="/api/alerts/rules"){
+        const rule = this.validateRule(body);
+        const current = this.version;
+        this.checkVersion(expectedVersion() ?? current);
+        if(this.rules.some(r=>r.rule_id===rule.rule_id && r.agent_code===rule.agent_code))
+          throw fail(409,`规则已存在：rule_id=${rule.rule_id} agent_code=${rule.agent_code||"-"}`);
+        const saved = this.write([...this.rules,rule], current);
+        return ok(envelope({...saved,rule}),201);
+      }
+      if(method==="PUT" && path==="/api/alerts/rules"){
+        const exp = expectedVersion();
+        if(exp===null) return fail(422,"必须提供 expected_version");
+        return ok(envelope(this.write(this.validateRules(body?.rules), exp)));
+      }
+      if(method==="POST" && path==="/api/alerts/rules/reset")
+        return ok(envelope(this.write(builtinRules(), expectedVersion())));
+      if(method==="PATCH" && (m=path.match(/^\/api\/alerts\/rules\/([^/]+)$/))){
+        if(!body || typeof body!=="object") return fail(422,"请求体必须是对象");
+        const illegal = Object.keys(body).filter(k=>IDENTITY_FIELDS.includes(k)).sort();
+        if(illegal.length) return fail(422,`身份字段不可修改：${JSON.stringify(illegal)}`);
+        const code = String(q.get("agent_code")||"");
+        const idx = this.rules.findIndex(r=>r.rule_id===m[1] && r.agent_code===code);
+        if(idx<0) return fail(404,`规则不存在：rule_id=${m[1]} agent_code=${code||"-"}`);
+        const merged = this.validateRule({...this.rules[idx],...body});
+        const current = this.version;
+        this.checkVersion(expectedVersion() ?? current);
+        const rules = [...this.rules]; rules[idx] = merged;
+        return ok(envelope({...this.write(rules, current),rule:merged}));
+      }
+      if(method==="DELETE" && (m=path.match(/^\/api\/alerts\/rules\/([^/]+)$/))){
+        const code = String(q.get("agent_code")||"");
+        const rules = this.rules.filter(r=>!(r.rule_id===m[1] && r.agent_code===code));
+        if(rules.length===this.rules.length) return fail(404,`规则不存在：rule_id=${m[1]} agent_code=${code||"-"}`);
+        return ok(envelope(this.write(rules, expectedVersion())));
+      }
+      return fail(404,`未知接口 ${method} ${path}`);
+    }catch(e){
+      if(e && e.body) return e;
+      return fail(400,String(e));
+    }
+  }
+}
+
+/* ============================================================
+ * 应用状态与 API 分派
+ * ============================================================ */
+const app = {
+  mode:"demo", baseUrl:"http://127.0.0.1:8012", token:"",
+  activeTab:"overview", lastEval:null, logs:[],
+  histLimit:20, histOffset:0, histStatus:"", histMetric:"", histScope:"", histSeverity:"", histRule:"",
+  mock:new MockBackend()
+};
+let rulesVer = 1, rulesMap = {};
+
+async function api(method, path, body){
+  let res;
+  if(app.mode==="demo"){
+    res = await app.mock.request(method,path,body);
+  }else{
+    const headers = {"Content-Type":"application/json"};
+    if(app.token.trim()) headers["guwpToken"] = app.token.trim();
+    try{
+      const r = await fetch(app.baseUrl.replace(/\/+$/,"")+path,{
+        method,headers,body: body!==undefined ? JSON.stringify(body) : undefined
+      });
+      let data; try{ data = await r.json(); }catch{ data = {detail: await r.text()}; }
+      res = {status:r.status, body:data};
+    }catch(e){ res = {status:0, body:{detail:`无法连接后端：${e.message}`}}; }
+  }
+  app.logs.unshift({method,path,body,status:res.status,resp:res.body,ts:new Date().toLocaleTimeString()});
+  app.logs = app.logs.slice(0,80);
+  renderLogs();
+  if(res.status>=400) toast(`HTTP ${res.status} · ${res.body?.detail || "请求失败"}`, "err");
+  return res;
+}
+
+/* ============================================================
+ * UI 渲染
+ * ============================================================ */
+const $ = id => document.getElementById(id);
+const badge = (text,cls) => `<span class="badge ${cls}">${esc(text)}</span>`;
+const fmtVal = (metric,v) => v===null||v===undefined ? '<span style="color:var(--dim)">null</span>'
+  : (CATALOG[metric]?.unit==="ratio" ? Number(v).toFixed(2) : esc(v));
+const fmtTime = t => t ? String(t).replace("T"," ").slice(0,19) : "-";
+function toast(text, type=""){
+  const el = document.createElement("div");
+  el.className = "toast "+type;
+  el.textContent = text;
+  $("toastBox").appendChild(el);
+  setTimeout(()=>el.remove(), 4200);
+}
+function showPreview(data){ app.lastEval = data; renderLastEval(); switchTab("rules"); }
+function renderKpis(active, metrics, rules){
+  const crit = active.filter(a=>a.severity==="critical").length;
+  const warn = active.filter(a=>a.severity==="warning").length;
+  const avail = metrics?.data_available;
+  $("kpiRow").innerHTML = `
+    <div class="kpi ${active.length?'crit':'ok'}"><div class="label">活跃告警 ACTIVE</div><div class="value">${active.length}</div><div class="foot">critical ${crit} · warning ${warn}</div></div>
+    <div class="kpi"><div class="label">指标样本 SAMPLES</div><div class="value">${metrics?.samples?.length??0}</div><div class="foot">统计窗口 ${metrics?.window_minutes??5} 分钟</div></div>
+    <div class="kpi ${avail?'ok':'crit'}"><div class="label">信号层可用性</div><div class="value" style="font-size:22px">${avail?'可用':'不可用'}</div><div class="foot">data_available = ${avail}</div></div>
+    <div class="kpi"><div class="label">规则版本 VERSION</div><div class="value">v${rules?.version??0}</div><div class="foot">${rules?.rules?.length??0} 条规则 · ${esc(rules?.source||"-")}</div></div>`;
+}
+function renderAlertRows(items, showActions=true){
+  if(!items.length) return `<div class="empty">暂无告警记录</div>`;
+  return `<div class="tbl-wrap"><table><thead><tr>
+    <th>级别</th><th>状态</th><th>规则 / 目标 / 指标</th><th>当前值 / 阈值</th><th>说明</th><th>命中</th><th>最近时间</th>
+    ${showActions?'<th>处置</th>':''}</tr></thead><tbody>`+
+  items.map(a=>`<tr>
+    <td>${badge(a.severity,a.severity)}</td>
+    <td>${badge(a.status,a.status)}</td>
+    <td><b>${esc(a.rule_name||a.rule_id)}</b><br><span class="mono hint">${esc(a.scope)}</span><br><span class="mono" style="color:#7dd3fc;font-size:10px">${esc(a.metric)}</span></td>
+    <td class="mono">${fmtVal(a.metric,a.value)} <span style="color:var(--dim)">${esc(a.op)} ${fmtVal(a.metric,a.threshold)}</span></td>
+    <td><div class="msg">${esc(a.message)}</div></td>
+    <td class="mono">${a.occurrences??1}</td>
+    <td class="mono hint">${fmtTime(a.last_seen_at)}</td>
+    ${showActions?`<td><div class="actions">
+      <button class="btn sm" data-act="ack" data-id="${esc(a.id)}">确认</button>
+      <button class="btn sm" data-act="mute" data-id="${esc(a.id)}">静默</button>
+    </div></td>`:''}
+  </tr>`).join("")+`</tbody></table></div>`;
+}
+function utilHtml(s){
+  if(s.value===null || s.value===undefined) return `<span class="hint">不可用</span>`;
+  const pct = CATALOG[s.metric]?.unit==="ratio" ? Math.min(100,Math.max(0,s.value*100)) : Math.min(100, Math.max(0, s.value / (THRESHOLDS.first_token_warn_ms*2) *100));
+  const cls = s.value>=1 || (s.metric==="first_token_latency_ms" && s.value>=THRESHOLDS.first_token_warn_ms) ? "crit"
+    : (s.value>=0.8 || (s.metric==="first_token_latency_ms" && s.value>=THRESHOLDS.first_token_warn_ms*0.8) ? "warn" : "");
+  return `<div class="util-cell"><div class="bar"><i class="${cls}" style="width:${pct}%"></i></div><span>${fmtVal(s.metric,s.value)}</span></div>`;
+}
+function renderSamples(samples){
+  if(!samples?.length) return `<div class="empty">当前无指标样本，可在「总览」注入场景信号</div>`;
+  return `<div class="tbl-wrap"><table><thead><tr><th>指标</th><th>目标 scope</th><th>当前值</th><th>水位</th><th>运行/上限</th><th>维度</th></tr></thead><tbody>`+
+  samples.map(s=>`<tr>
+    <td class="mono">${esc(s.metric)}</td>
+    <td class="mono">${esc(s.scope)}</td>
+    <td class="mono">${fmtVal(s.metric,s.value)}</td>
+    <td>${utilHtml(s)}</td>
+    <td class="mono hint">${s.running??"-"} / ${s.limit??"-"}</td>
+    <td class="hint">${esc(s.detail?.dimension||"-")}</td>
+  </tr>`).join("")+`</tbody></table></div>`;
+}
+function renderRulesTable(rules){
+  if(!rules?.length) return `<div class="empty">暂无规则</div>`;
+  return `<div class="tbl-wrap"><table><thead><tr>
+    <th>启用</th><th>级别</th><th>规则 ID / 名称</th><th>范围</th><th>指标</th><th>条件</th><th>连续命中</th><th>冷却</th><th>操作</th>
+  </tr></thead><tbody>`+
+  rules.map(r=>`<tr>
+    <td><label class="switch"><input type="checkbox" data-act="toggle" data-id="${esc(r.rule_id)}" data-agent="${esc(r.agent_code||"")}" ${r.enabled?"checked":""}></label></td>
+    <td>${badge(r.severity,r.severity)}</td>
+    <td><b>${esc(r.name)}</b><br><span class="mono hint">${esc(r.rule_id)}</span></td>
+    <td>${badge(r.scope==="global"?"global":`agent:${r.agent_code}`,r.scope)}</td>
+    <td class="mono hint">${esc(r.metric)}</td>
+    <td class="mono">${esc(r.op)} ${fmtVal(r.metric,r.threshold)}</td>
+    <td class="mono">${r.for_occurrences} 次</td>
+    <td class="mono">${r.cooldown_minutes} min</td>
+    <td><div class="actions">
+      <button class="btn sm" data-act="edit" data-id="${esc(r.rule_id)}" data-agent="${esc(r.agent_code||"")}">编辑</button>
+      <button class="btn sm danger" data-act="del" data-id="${esc(r.rule_id)}" data-agent="${esc(r.agent_code||"")}">删除</button>
+    </div></td>
+  </tr>`).join("")+`</tbody></table></div>`;
+}
+function renderLastEval(){
+  const d = app.lastEval;
+  if(!d){ $("lastEval").innerHTML = `<div class="empty">点击「手动评估」或「试跑」查看结果</div>`; return; }
+  const fired = d.fired||[], resolved = d.resolved||[];
+  $("lastEval").innerHTML = `
+    <div class="pill-row">
+      ${badge(d.dry_run?"试跑 DRY-RUN":"实际评估","info")}
+      ${badge(`数据可用=${d.data_available}`,d.data_available?"resolved":"critical")}
+      <span class="hint mono">rules_version=v${d.rules_version} · evaluated=${(d.evaluated||[]).length} · fired=${fired.length} · resolved=${resolved.length}</span>
+    </div>
+    <div class="grid g2">
+      <div><div class="mini-title">本轮触发 fired (${fired.length})</div>${fired.length?`<div class="msg mono" style="max-width:none">${fired.map(f=>`• [${esc(f.severity)}] ${esc(f.rule_id)}:${esc(f.scope)} = ${fmtVal(f.metric,f.value)} (occ=${f.occurrences})`).join("<br>")}</div>`:'<div class="hint">无</div>'}</div>
+      <div><div class="mini-title">本轮恢复 resolved (${resolved.length})</div>${resolved.length?`<div class="msg mono" style="max-width:none">${resolved.map(f=>`• ${esc(f.rule_id)}:${esc(f.scope)} · ${esc(f.message)}`).join("<br>")}</div>`:'<div class="hint">无</div>'}</div>
+    </div>`;
+}
+function renderLogs(){
+  $("logList").innerHTML = app.logs.length ? app.logs.map((l,i)=>`<div class="log-item">
+    <div class="log-hd" data-log="${i}">
+      <span class="code ${l.status>=400?'s4':'s2'}">${l.status||"ERR"}</span>
+      <span style="min-width:52px;color:var(--accent)">${esc(l.method)}</span>
+      <span class="path">${esc(l.path)}</span>
+      <span class="ts">${esc(l.ts)}</span>
+    </div>
+    <div class="log-body" id="logbody-${i}">
+      ${l.body!==undefined?`<b class="hint">REQUEST BODY</b><pre>${esc(JSON.stringify(l.body,null,2))}</pre>`:""}
+      <b class="hint">RESPONSE</b><pre>${esc(JSON.stringify(l.resp,null,2))}</pre>
+    </div>
+  </div>`).join("") : `<div class="empty">暂无请求日志</div>`;
+}
+function renderNotify(){
+  const list = app.mode==="demo" ? app.mock.notifyLog : [];
+  $("notifyList").innerHTML = list.length ? list.map(n=>`<div class="log-item" style="margin-bottom:7px">
+    <div class="log-hd" style="cursor:default"><span class="badge ${n.event.includes("resolved")?"resolved":"critical"}">${esc(n.event)}</span><span class="path">${esc(n.alert.rule_id)}:${esc(n.alert.scope)}</span></div>
+    <div><pre style="margin:8px 10px;white-space:pre-wrap;word-break:break-all;color:#a5d8ff;font-family:var(--mono);font-size:11px">${esc(JSON.stringify(n,null,2))}</pre></div>
+  </div>`).join("")
+    : (app.mode==="demo"
+        ? `<div class="empty">暂无通知载荷（评估触发且不在冷却期时产生）</div>`
+        : `<div class="empty">真实后端模式：通知发送至 ADP_ALERT_WEBHOOK_URL（为空则仅记服务端日志），请查看接收端或日志</div>`);
+}
+function updateConnStatus(okFlag){
+  const el = $("connStatus");
+  el.querySelector(".dot").className = "dot"+(okFlag?"":" bad");
+  $("connStatusText").textContent = app.mode==="demo"
+    ? (okFlag?"演示后端就绪":"演示后端异常")
+    : (okFlag?`已连接 ${app.baseUrl}`:"连接失败");
+}
+async function refreshAll(){
+  const histQuery = new URLSearchParams({limit:app.histLimit,offset:app.histOffset});
+  for(const [k,v] of Object.entries({status:app.histStatus,metric:app.histMetric,scope:app.histScope,severity:app.histSeverity,rule_id:app.histRule}))
+    if(v) histQuery.set(k,v);
+  const [active,hist,metrics,catalog,rules] = await Promise.all([
+    api("GET","/api/alerts/active"),
+    api("GET",`/api/alerts/history?${histQuery}`),
+    api("GET","/api/alerts/metrics"),
+    api("GET","/api/alerts/metrics/catalog"),
+    api("GET","/api/alerts/rules")
+  ]);
+  const A = active.body?.data||{items:[]}, H = hist.body?.data||{items:[],total:0};
+  const M = metrics.body?.data||{}, C = catalog.body?.data?.metrics||{}, R = rules.body?.data||{rules:[],version:0};
+  rulesVer = R.version ?? 0;
+  rulesMap = {};
+  for(const rule of (R.rules||[])) rulesMap[`${rule.rule_id}|${rule.agent_code||""}`] = rule;
+  const metricSel = $("histMetric");
+  if(metricSel && metricSel.options.length<=1)
+    for(const key of Object.keys(C)) metricSel.add(new Option(key,key));
+  $("cntActive").textContent = A.total??0;
+  $("cntRules").textContent = R.rules?.length??0;
+  $("ruleVersion").textContent = "v"+(R.version??0);
+  $("ruleSource").textContent = `source=${R.source||"-"} · ${Object.keys(C).length} 种指标`;
+  renderKpis(A.items||[],M,R);
+  $("overviewAlerts").innerHTML = renderAlertRows((A.items||[]).slice(0,5),false);
+  $("overviewMetrics").innerHTML = renderSamples((M.samples||[]).slice(0,8));
+  $("activeTable").innerHTML = renderAlertRows(A.items||[],true);
+  $("historyTable").innerHTML = renderAlertRows(H.items||[],false);
+  const pages = Math.max(1,Math.ceil((H.total||0)/app.histLimit));
+  $("histPage").textContent = `${Math.floor(app.histOffset/app.histLimit)+1} / ${pages}（共 ${H.total||0}）`;
+  $("metricsBanner").innerHTML = M.data_available
+    ? `<div class="banner ok"><span class="dot"></span><div>信号层可用（<code>data_available=true</code>），评估器按规则触发与恢复。统计窗口 ${M.window_minutes??5} 分钟，快照时间：${esc(fmtTime(M.generated_at))}</div></div>`
+    : `<div class="banner bad"><span class="dot bad"></span><div>共享信号层不可用（<code>data_available=false</code>），水位数据不可信，评估器既不触发也不恢复。</div></div>`;
+  if(document.activeElement !== $("f_windowMinutes")) $("f_windowMinutes").value = M.window_minutes ?? 5;
+  $("f_windowMinutes").disabled = app.mode!=="demo";
+  $("clockLabel").textContent = app.mode==="demo"
+    ? `模拟时钟 ${esc(fmtTime(new Date(app.mock.nowMs()).toISOString()))} · +${app.mock.clockOffsetMinutes} min`
+    : "真实后端窗口由 ADP_ALERT_WINDOW_MINUTES 决定";
+  const t = M.thresholds||THRESHOLDS;
+  $("thresholdsRow").innerHTML = `
+    <div class="kpi"><div class="label">并发预警阈值</div><div class="value" style="font-size:22px">${Math.round((t.concurrency_warn_ratio??0.8)*100)}%</div><div class="foot">concurrency_warn_ratio</div></div>
+    <div class="kpi warn"><div class="label">loop 预警阈值</div><div class="value" style="font-size:22px">${Math.round((t.loop_warn_ratio??0.8)*100)}%</div><div class="foot">loop_warn_ratio</div></div>
+    <div class="kpi warn"><div class="label">首 token 延迟阈值</div><div class="value" style="font-size:22px">${t.first_token_warn_ms??3000} ms</div><div class="foot">first_token_warn_ms</div></div>`;
+  $("samplesTable").innerHTML = renderSamples(M.samples||[]);
+  $("catalogTable").innerHTML = `<div class="tbl-wrap"><table><thead><tr><th>指标</th><th>类型</th><th>单位</th><th>说明</th></tr></thead><tbody>`+
+    Object.entries(C).map(([k,v])=>`<tr><td class="mono">${esc(k)}</td><td>${badge(v.type,"info")}</td><td class="mono">${esc(v.unit)}</td><td class="msg">${esc(v.description)}</td></tr>`).join("")+
+    `</tbody></table></div>`;
+  $("rulesTable").innerHTML = renderRulesTable(R.rules||[]);
+  renderLastEval();
+  renderNotify();
+  renderScenarioCard();
+  updateConnStatus(true);
+}
+
+/* ============================================================
+ * 场景注入（演示模式）
+ * ============================================================ */
+const SCENARIOS = [
+  {name:"并发预警 90%",tag:"concurrency_utilization = 0.9",cls:"amber",samples:[{metric:"concurrency_utilization",scope:"agent-1",value:0.9,limit:10,running:9,detail:{dimension:"owner"}}]},
+  {name:"并发打满 100%",tag:"concurrency_utilization = 1.0",cls:"red",samples:[{metric:"concurrency_utilization",scope:"agent-1",value:1.0,limit:10,running:10,detail:{dimension:"owner"}}]},
+  {name:"并发闸机拒绝",tag:"concurrency_throttled = 3",cls:"red",samples:[{metric:"concurrency_throttled",scope:"global:slot_quota",value:3,limit:null,running:null,detail:{}}]},
+  {name:"闸机 fail-open",tag:"concurrency_fail_open = 1",cls:"red",samples:[{metric:"concurrency_fail_open",scope:"global:redis_down",value:1,limit:null,running:null,detail:{}}]},
+  {name:"首 token 延迟 4.2s",tag:"first_token_latency_ms = 4200",cls:"amber",samples:[{metric:"first_token_latency_ms",scope:"agent:agent-1",value:4200,limit:null,running:null,detail:{}}]},
+  {name:"loop 进度 85%",tag:"loop_utilization = 0.85",cls:"amber",samples:[{metric:"loop_utilization",scope:"agent:agent-1",value:0.85,limit:null,running:null,detail:{}}]},
+  {name:"loop 超限",tag:"loop_exceeded = 1",cls:"red",samples:[{metric:"loop_exceeded",scope:"agent:agent-1",value:1,limit:null,running:null,detail:{}}]},
+  {name:"工具调用失败",tag:"tool_call_failed = 1",cls:"red",samples:[{metric:"tool_call_failed",scope:"agent:agent-1:tool:query_ticket",value:1,limit:null,running:null,detail:{}}]},
+  {name:"知识库检索失败",tag:"knowledge_search_failed = 2",cls:"red",samples:[{metric:"knowledge_search_failed",scope:"global:knowledge:timeout",value:2,limit:null,running:null,detail:{}}]},
+  {name:"注入全部故障",tag:"一键叠加所有信号",cls:"red",all:true},
+  {name:"全部恢复",tag:"清空样本 → 自动 resolved",cls:"green",clear:true},
+  {name:"信号层不可用",tag:"data_available = false",cls:"amber",toggleAvail:false},
+  {name:"信号层恢复",tag:"data_available = true",cls:"green",toggleAvail:true}
+];
+function renderScenarioCard(){
+  const demo = app.mode==="demo";
+  $("scenarioHint").textContent = demo ? "演示模式 · 点击注入信号后自动评估" : "仅演示模式可用（真实后端由实际流量产生信号）";
+  $("scenarios").innerHTML = SCENARIOS.map((s,i)=>`<button class="scenario ${s.cls}" data-sc="${i}" ${demo?"":"disabled style=opacity:.45"}>
+    <b>${esc(s.name)}</b><small>${esc(s.tag)}</small></button>`).join("");
+}
+async function runScenario(i){
+  if(app.mode!=="demo") return;
+  const s = SCENARIOS[i], m = app.mock;
+  if(s.toggleAvail!==undefined){
+    m.dataAvailable = s.toggleAvail;
+    toast(`信号层 data_available = ${s.toggleAvail}`, s.toggleAvail?"ok":"err");
+  }else if(s.clear){ m.buckets = {}; toast("已清空指标样本", "ok"); }
+  else{
+    const incoming = s.all ? SCENARIOS.filter(x=>x.samples).flatMap(x=>x.samples) : s.samples;
+    for(const item of incoming) m.writeSample(item);
+    toast(`已注入「${s.name}」信号`, "ok");
+  }
+  const res = await api("POST","/api/alerts/evaluate");
+  const d = res.body?.data;
+  if(d){ app.lastEval = d; renderLastEval(); toast(`评估完成：触发 ${d.fired?.length||0} 条，恢复 ${d.resolved?.length||0} 条`, "ok"); }
+  await refreshAll();
+}
+
+/* ============================================================
+ * 弹窗：编辑 / 新增规则、静默
+ * ============================================================ */
+function closeModal(){ $("modalRoot").innerHTML = ""; }
+function openModal(html){
+  $("modalRoot").innerHTML = `<div class="modal-bg" id="modalBg"><div class="modal">${html}</div></div>`;
+  $("modalBg").addEventListener("click",e=>{ if(e.target.id==="modalBg") closeModal(); });
+}
+function ruleForm(rule, isNew, version){
+  const r = rule || {rule_id:"",name:"",scope:"global",agent_code:"",metric:"concurrency_utilization",op:">=",threshold:0.8,for_occurrences:1,severity:"warning",cooldown_minutes:10,enabled:true,description:""};
+  const idFields = isNew ? `
+    <div class="field"><label>rule_id（身份，创建后不可改）</label><input id="f_rule_id" value="${esc(r.rule_id)}" placeholder="my_custom_rule"></div>
+    <div class="row">
+      <div class="field"><label>scope</label><select id="f_scope"><option value="global" ${r.scope==="global"?"selected":""}>global（全局默认）</option><option value="agent" ${r.scope==="agent"?"selected":""}>agent（智能体例外）</option></select></div>
+      <div class="field"><label>agent_code（scope=agent 必填）</label><input id="f_agent_code" value="${esc(r.agent_code)}"></div>
+    </div>
+    <div class="field"><label>metric（指标）</label><select id="f_metric">${Object.keys(CATALOG).map(k=>`<option value="${k}" ${r.metric===k?"selected":""}>${k}</option>`).join("")}</select></div>
+  ` : `<div class="hint" style="margin-bottom:12px">身份字段 <code>${esc(r.rule_id)}</code> / <code>${esc(r.scope)}</code> / <code>${esc(r.agent_code||"-")}</code> / <code>${esc(r.metric)}</code> 不可修改</div>`;
+  openModal(`
+    <h3>${isNew?"新增预警规则":"编辑预警规则"}</h3>
+    <div class="hint">当前规则版本 <code>expected_version = ${version}</code></div>
+    <div style="margin-top:14px">${idFields}
+      <div class="field"><label>name（名称）</label><input id="f_name" value="${esc(r.name)}"></div>
+      <div class="row">
+        <div class="field"><label>op（比较符）</label><select id="f_op">${OPS.map(o=>`<option ${r.op===o?"selected":""}>${o}</option>`).join("")}</select></div>
+        <div class="field"><label>threshold（阈值，非负）</label><input id="f_threshold" type="number" step="any" min="0" value="${esc(r.threshold)}"></div>
+      </div>
+      <div class="row">
+        <div class="field"><label>severity（级别）</label><select id="f_severity">${SEVERITIES.map(s=>`<option ${r.severity===s?"selected":""}>${s}</option>`).join("")}</select></div>
+        <div class="field"><label>for_occurrences（连续命中 1~20）</label><input id="f_for_occurrences" type="number" min="1" max="20" value="${esc(r.for_occurrences)}"></div>
+      </div>
+      <div class="row">
+        <div class="field"><label>cooldown_minutes（冷却 1~1440）</label><input id="f_cooldown_minutes" type="number" min="1" max="1440" value="${esc(r.cooldown_minutes)}"></div>
+        <div class="field"><label>enabled</label><label class="switch" style="margin-top:8px"><input id="f_enabled" type="checkbox" ${r.enabled?"checked":""}> 启用该规则</label></div>
+      </div>
+      <div class="field"><label>description</label><input id="f_description" value="${esc(r.description)}"></div>
+    </div>
+    <div class="mfoot"><button class="btn" onclick="closeModal()">取消</button><button class="btn primary" id="btnSaveRule">保存（携带版本）</button></div>
+  `);
+  $("btnSaveRule").onclick = async ()=>{
+    const val = id => $(id).value;
+    const payload = {
+      name:val("f_name"),op:val("f_op"),threshold:Number(val("f_threshold")),
+      for_occurrences:Number(val("f_for_occurrences")),severity:val("f_severity"),
+      cooldown_minutes:Number(val("f_cooldown_minutes")),enabled:$("f_enabled").checked,
+      description:val("f_description"),expected_version:version
+    };
+    let res;
+    if(isNew){
+      Object.assign(payload,{rule_id:val("f_rule_id"),scope:val("f_scope"),agent_code:val("f_agent_code"),metric:val("f_metric")});
+      res = await api("POST","/api/alerts/rules",payload);
+    }else{
+      const q = r.agent_code ? `?agent_code=${encodeURIComponent(r.agent_code)}&expected_version=${version}` : `?expected_version=${version}`;
+      res = await api("PATCH","/api/alerts/rules/"+encodeURIComponent(r.rule_id)+q,payload);
+    }
+    if(res.status<400){ closeModal(); toast("规则保存成功，版本已 +1","ok"); await refreshAll(); }
+  };
+}
+function muteModal(id){
+  openModal(`
+    <h3>静默告警</h3><div class="hint mono">alert_id = ${esc(id)}</div>
+    <div class="field" style="margin-top:14px"><label>静默时长 minutes（1~1440）</label><input id="f_minutes" type="number" min="1" max="1440" value="60"></div>
+    <div class="mfoot"><button class="btn" onclick="closeModal()">取消</button><button class="btn primary" id="btnDoMute">确认静默</button></div>
+  `);
+  $("btnDoMute").onclick = async ()=>{
+    const res = await api("POST",`/api/alerts/${encodeURIComponent(id)}/mute`,{minutes:Number($("f_minutes").value)});
+    if(res.status<400){ closeModal(); toast("告警已静默","ok"); await refreshAll(); }
+  };
+}
+
+/* ============================================================
+ * 事件绑定
+ * ============================================================ */
+function switchTab(name){
+  app.activeTab = name;
+  document.querySelectorAll("nav.tabs .tab").forEach(t=>t.classList.toggle("on",t.dataset.tab===name));
+  document.querySelectorAll(".wrap > section").forEach(s=>s.classList.toggle("on",s.id==="sec-"+name));
+}
+$("tabs").addEventListener("click",e=>{ const t=e.target.closest(".tab"); if(t) switchTab(t.dataset.tab); });
+$("modeSwitch").addEventListener("click",async e=>{
+  const b = e.target.closest("button"); if(!b) return;
+  app.mode = b.dataset.mode;
+  document.querySelectorAll("#modeSwitch button").forEach(x=>x.classList.toggle("on",x===b));
+  $("connBar").classList.toggle("hidden", app.mode!=="live");
+  renderScenarioCard();
+  await refreshAll();
+  toast(app.mode==="demo"?"已切换到演示后端":"已切换到真实后端，请填写 guwpToken 后连接测试","ok");
+});
+$("btnConnect").onclick = async ()=>{
+  app.baseUrl = $("baseUrl").value.trim();
+  app.token = $("token").value.trim();
+  const res = await api("GET","/api/alerts/metrics");
+  if(res.status===200){ updateConnStatus(true); toast("连接成功，已加载真实后端数据","ok"); await refreshAll(); }
+  else updateConnStatus(false);
+};
+document.addEventListener("click",async e=>{
+  const sc = e.target.closest("[data-sc]");
+  if(sc){ await runScenario(Number(sc.dataset.sc)); return; }
+  const btn = e.target.closest("[data-act]");
+  if(btn){
+    const act = btn.dataset.act, id = btn.dataset.id;
+    if(act==="ack"){
+      const res = await api("POST",`/api/alerts/${encodeURIComponent(id)}/ack`);
+      if(res.status<400){ toast("告警已确认","ok"); await refreshAll(); }
+    }else if(act==="mute"){ muteModal(id); }
+    else if(act==="edit"){
+      const r = rulesMap[`${id}|${btn.dataset.agent||""}`];
+      if(r) ruleForm(r,false,rulesVer);
+    }else if(act==="del"){
+      const agent = btn.dataset.agent||"";
+      if(!confirm(`确认删除规则 ${id}${agent?` (agent:${agent})`:""} ？`)) return;
+      const q = `?expected_version=${rulesVer}`+(agent?`&agent_code=${encodeURIComponent(agent)}`:"");
+      const res = await api("DELETE","/api/alerts/rules/"+encodeURIComponent(id)+q);
+      if(res.status<400){ toast("规则已删除","ok"); await refreshAll(); }
+    }
+    return;
+  }
+  const lg = e.target.closest("[data-log]");
+  if(lg){ $("logbody-"+lg.dataset.log).classList.toggle("open"); }
+});
+document.addEventListener("change",async e=>{
+  const cb = e.target.closest("[data-act='toggle']");
+  if(!cb) return;
+  const id = cb.dataset.id, agent = cb.dataset.agent||"";
+  const q = `?expected_version=${rulesVer}`+(agent?`&agent_code=${encodeURIComponent(agent)}`:"");
+  const res = await api("PATCH","/api/alerts/rules/"+encodeURIComponent(id)+q,{enabled:cb.checked});
+  if(res.status<400){ toast(`规则 ${id} ${cb.checked?"已启用":"已关闭"}`,"ok"); await refreshAll(); }
+  else cb.checked = !cb.checked;
+});
+$("btnRefresh").onclick = refreshAll;
+$("btnRefreshAlerts").onclick = refreshAll;
+$("btnRefreshMetrics").onclick = refreshAll;
+const evalNow = async ()=>{
+  const res = await api("POST","/api/alerts/evaluate");
+  if(res.status<400){ showPreview(res.body.data); toast("手动评估完成","ok"); await refreshAll(); }
+};
+$("btnEvalOverview").onclick = evalNow;
+$("btnEvalAlerts").onclick = evalNow;
+$("btnEvalRules").onclick = evalNow;
+$("btnTestRules").onclick = async ()=>{
+  const res = await api("POST","/api/alerts/rules/test");
+  if(res.status<400){ showPreview(res.body.data); toast("试跑完成（未写状态、未发通知）","ok"); await refreshAll(); }
+};
+$("btnNewRule").onclick = async ()=>{
+  const res = await api("GET","/api/alerts/rules");
+  ruleForm(null,true,res.body?.data?.version??rulesVer);
+};
+$("btnResetRules").onclick = async ()=>{
+  if(!confirm("恢复内置默认 9 条规则？当前自定义规则将被覆盖。")) return;
+  const res = await api("POST",`/api/alerts/rules/reset?expected_version=${rulesVer}`);
+  if(res.status<400){ toast("已恢复内置默认规则","ok"); await refreshAll(); }
+};
+for(const [id,key] of [["histStatus","histStatus"],["histMetric","histMetric"],["histSeverity","histSeverity"]])
+  $(id).onchange = e=>{ app[key] = e.target.value; app.histOffset = 0; refreshAll(); };
+for(const [id,key] of [["histScope","histScope"],["histRule","histRule"]]){
+  let timer; $(id).oninput = e=>{ clearTimeout(timer); timer = setTimeout(()=>{ app[key] = e.target.value; app.histOffset = 0; refreshAll(); }, 220); };
+}
+$("btnHistReset").onclick = ()=>{
+  Object.assign(app,{histStatus:"",histMetric:"",histScope:"",histSeverity:"",histRule:"",histOffset:0});
+  $("histStatus").value=""; $("histMetric").value=""; $("histSeverity").value="";
+  $("histScope").value=""; $("histRule").value="";
+  refreshAll();
+};
+$("btnHistPrev").onclick = ()=>{ app.histOffset = Math.max(0,app.histOffset-app.histLimit); refreshAll(); };
+$("btnHistNext").onclick = ()=>{ app.histOffset += app.histLimit; refreshAll(); };
+async function applyConfig(body){
+  const res = await api("POST","/api/alerts/config",body);
+  if(res.status<400){
+    const d = res.body?.data||{};
+    await api("POST","/api/alerts/evaluate");
+    toast(`配置已更新：window_minutes=${d.window_minutes}，时钟 +${d.clock_offset_minutes} min`, "ok");
+    await refreshAll();
+  }
+}
+$("btnApplyWindow").onclick = ()=>applyConfig({window_minutes:Number($("f_windowMinutes").value)});
+$("btnAdvance1").onclick = ()=>applyConfig({advance_minutes:1});
+$("btnAdvance5").onclick = ()=>applyConfig({advance_minutes:5});
+$("btnResetClock").onclick = ()=>applyConfig({reset_clock:true});
+$("btnClearLog").onclick = ()=>{ app.logs=[]; renderLogs(); };
+$("btnClearNotify").onclick = ()=>{ app.mock.notifyLog=[]; renderNotify(); };
+
+const API_ENDPOINTS = [
+  "GET /api/alerts/active","GET /api/alerts/history",
+  "GET /api/alerts/history?metric=concurrency_utilization",
+  "GET /api/alerts/history?scope=agent-1&severity=warning",
+  "GET /api/alerts/history?status=resolved&rule_id=tool_call_failed",
+  "GET /api/alerts/metrics","GET /api/alerts/metrics/catalog","GET /api/alerts/rules",
+  "POST /api/alerts/evaluate","POST /api/alerts/rules/test","POST /api/alerts/rules/reset",
+  "POST /api/alerts/config",
+  "POST /api/alerts/rules","PUT /api/alerts/rules",
+  "PATCH /api/alerts/rules/first_token_slow","DELETE /api/alerts/rules/first_token_slow",
+  "POST /api/alerts/{alert_id}/ack","POST /api/alerts/{alert_id}/mute"
+];
+$("apiPath").innerHTML = API_ENDPOINTS.map(p=>`<option>${p}</option>`).join("");
+$("apiPath").onchange = e=>{ $("apiMethod").value = e.target.value.split(" ")[0]; };
+$("btnApiSend").onclick = async ()=>{
+  let path = $("apiPath").value.split(" ")[1];
+  const method = $("apiMethod").value;
+  const raw = $("apiBody").value.trim();
+  let body;
+  if(raw){ try{ body = JSON.parse(raw); }catch{ toast("JSON Body 解析失败","err"); return; } }
+  if(path.includes("{alert_id}")){
+    const a = app.mock.listActive()[0];
+    path = path.replace("{alert_id}", a ? a.id : "not-exists");
+  }
+  const res = await api(method,path,body);
+  if(res.status<400) toast(`HTTP ${res.status} · 请求成功`, "ok");
+};
+
+(async function init(){ await refreshAll(); })();
+</script>
+</body>
+</html>
