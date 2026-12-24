@@ -139,9 +139,11 @@ docker compose -f deploy/docker-compose.yml up -d
 cd /home/zhenggong/agent_platform
 npm ci --registry=https://registry.npmmirror.com && npm run build
 
-# 5. 启动前端（4001），nginx 反代 /bocom_adp_frontend/api 与 /platform 到后端服务器 IP:8012
+# 5. 启动前端（4001），镜像 bocomadp-console:latest（nginx 载体，不重建），
+#    dist 由 ../../dist 挂载；本地联调用 local 配置，生产用默认配置
 cd /home/zhenggong/agent_platform/deploy/4001
-docker compose -f docker-compose.yml up -d --build
+docker compose -f docker-compose.local.yml up -d   # 本地：连 bocomadp-net 内 platform:8012
+# docker compose -f docker-compose.yml up -d       # 生产：nginx.conf 指向后端服务器 IP:8012
 
 # 6. 访问
 #    前端 http://<host>:4001/bocom_adp_frontend/
@@ -165,7 +167,7 @@ cd /home/zhenggong/agent_platform/deploy/4001 && docker compose -f docker-compos
 - MySQL：`localhost:3306`，库 `bocomagent`
 - Redis：`localhost:6379`
 
-控制台前端使用独立工程 `/home/zhenggong/agent_platform`（React + antd，`vite base=/bocom_adp_frontend/`），先在该目录 `npm ci && npm run build` 生成 `dist/`，compose 将其挂载到 nginx 静态根。前端工程 `agent_platform/deploy/4001/nginx.conf` 把 `/bocom_adp_frontend/api/*` 改写为平台 `/api/*` 并反代到后端服务器 `IP:8012`（生产部署前后端不在同一 Docker 主机）；改后端地址只需改该文件中的 `$platform_upstream` 后 `nginx -s reload`，无需重建镜像。可用 `AGENT_PLATFORM_DIST` 环境变量覆盖 dist 路径。
+控制台前端使用独立工程 `/home/zhenggong/agent_platform`（React + antd，`vite base=/bocom_adp_frontend/`），先在该目录 `npm ci && npm run build` 生成 `dist/`，由 `deploy/4001` 的 compose 挂载到 nginx 静态根。前端镜像与后端统一命名为 `bocomadp-<组件>:latest`（前端 `bocomadp-console:latest`，后端 `bocomadp-platform:latest`），镜像只作 nginx 载体、不重建，更新页面只需重新 build `dist/`。`deploy/4001` 提供两套编排，镜像均为 `bocomadp-console:latest`：本地联调 `docker-compose.local.yml` + `nginx.local.conf`（`$platform_upstream=platform:8012`，共享 `bocomadp-net`）；生产 `docker-compose.yml` + `nginx.conf`（`$platform_upstream` 指向后端服务器 `IP:8012`），改后端地址后 `nginx -s reload` 即可生效。
 
 ## 工作台能力配置
 
