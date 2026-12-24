@@ -224,4 +224,9 @@ volumes:
 networks:
   bocomadp-net:
     name: bocomadp-net
-    external: true
+    # 固定网段与网关：OceanBase 运行态数据绑定节点地址，网络重建后仍须保持同一网段/IP
+    ipam:
+      driver: default
+      config:
+        - subnet: ${ADP_DOCKER_SUBNET:-172.22.0.0/16}
+          gateway: ${ADP_DOCKER_GATEWAY:-172.22.0.1}

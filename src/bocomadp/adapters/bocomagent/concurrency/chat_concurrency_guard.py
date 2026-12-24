@@ -118,12 +118,30 @@ def extract_target(
 
 
 async def _scope_operator(scope: Scope) -> str:
-    """从可信主体解析操作人：guwpToken 主体优先，?User= 为管理直连入口。"""
+    """从可信主体解析操作人：guwpToken 主体优先，?User= 为管理直连入口。
+
+    入口守卫位于 SDK AuthMiddleware 外层，此时 request.state.user 尚未写入；
+    因此这里直接用 SDK 同一套 GUWP 校验解析 token 头，再回退 ?User=。
+    """
     from fastapi import HTTPException
     from starlette.requests import Request
 
     from ....products.identity import require_authenticated
 
+    for header_name in ("guwp-token", "guwptoken"):
+        token = _header(scope, header_name)
+        if not token:
+            continue
+        try:
+            from bocomagent.gateway.auth_middleware import _authenticate_guwp
+
+            principal = await _authenticate_guwp(token)
+        except Exception:  # noqa: BLE001 - token 无效/异常时回退直连入口
+            principal = None
+        user_id = str(getattr(principal, "user_id", "") or "").strip()
+        if user_id:
+            return user_id
+        break
     try:
         return require_authenticated(Request(scope))
     except HTTPException:

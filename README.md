@@ -139,22 +139,22 @@ docker compose -f deploy/docker-compose.yml up -d
 cd /home/zhenggong/agent_platform
 npm ci --registry=https://registry.npmmirror.com && npm run build
 
-# 5. 启动前端（4001），nginx 反代 /bocom_adp_frontend/api 与 /platform 到本地后端
+# 5. 启动前端（4001），nginx 反代 /bocom_adp_frontend/api 与 /platform 到后端服务器 IP:8012
 cd /home/zhenggong/agent_platform/deploy/4001
-docker compose -f docker-compose.local.yml up -d --build
+docker compose -f docker-compose.yml up -d --build
 
 # 6. 访问
 #    前端 http://<host>:4001/bocom_adp_frontend/
 #    后端 http://<host>:8012/api/manage/agents
 ```
 
-开发态后端 `src/bocomadp` 与 `runtime/` 挂载进容器，改代码后 `docker compose -f deploy/docker-compose.yml restart platform` 即生效，无需重建镜像。前端 nginx 配置位于独立前端工程 `agent_platform/deploy/4001/nginx.local.conf`，通过 `nginx -s reload` 生效。
+开发态后端 `src/bocomadp` 与 `runtime/` 挂载进容器，改代码后 `docker compose -f deploy/docker-compose.yml restart platform` 即生效，无需重建镜像。前端 nginx 配置位于独立前端工程 `agent_platform/deploy/4001/nginx.conf`，通过 `nginx -s reload` 生效。
 
 查看日志：
 
 ```bash
 cd /home/zhenggong/BocomADP && docker compose -f deploy/docker-compose.yml logs -f platform
-cd /home/zhenggong/agent_platform/deploy/4001 && docker compose -f docker-compose.local.yml logs -f
+cd /home/zhenggong/agent_platform/deploy/4001 && docker compose -f docker-compose.yml logs -f
 ```
 ```
 
@@ -165,7 +165,7 @@ cd /home/zhenggong/agent_platform/deploy/4001 && docker compose -f docker-compos
 - MySQL：`localhost:3306`，库 `bocomagent`
 - Redis：`localhost:6379`
 
-控制台前端使用独立工程 `/home/zhenggong/agent_platform`（React + antd，`vite base=/bocom_adp_frontend/`），先在该目录 `npm ci && npm run build` 生成 `dist/`，compose 将其挂载到 nginx 静态根。前端工程 `agent_platform/deploy/4001/nginx.local.conf` 把 `/bocom_adp_frontend/api/*` 改写为平台 `/api/*` 并反代到 `platform:8012`；改后端地址只需改该文件后 `nginx -s reload`，无需重建镜像。可用 `AGENT_PLATFORM_DIST` 环境变量覆盖 dist 路径。
+控制台前端使用独立工程 `/home/zhenggong/agent_platform`（React + antd，`vite base=/bocom_adp_frontend/`），先在该目录 `npm ci && npm run build` 生成 `dist/`，compose 将其挂载到 nginx 静态根。前端工程 `agent_platform/deploy/4001/nginx.conf` 把 `/bocom_adp_frontend/api/*` 改写为平台 `/api/*` 并反代到后端服务器 `IP:8012`（生产部署前后端不在同一 Docker 主机）；改后端地址只需改该文件中的 `$platform_upstream` 后 `nginx -s reload`，无需重建镜像。可用 `AGENT_PLATFORM_DIST` 环境变量覆盖 dist 路径。
 
 ## 工作台能力配置
 

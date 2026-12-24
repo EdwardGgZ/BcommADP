@@ -291,11 +291,9 @@ class MySqlProductRepository:
             "payload": _json(_payload(record)),
         }
         allowed = set(_COLUMNS.get(domain, tuple(values)))
-        required = {"id", "created_at", "updated_at", "payload"}
-        columns = [
-            k for k, v in values.items()
-            if k in allowed and (k in required or (v is not None and v != ""))
-        ]
+        # 所有登记列都显式写入：MySQL 模式下 user_id/session_id 等为 NOT NULL
+        # 且无默认值，过滤空串会导致 INSERT 缺列报 1364。
+        columns = [k for k in values if k in allowed]
         placeholders = ", ".join(f":{c}" for c in columns)
         col_list = ", ".join(columns)
         async with self._session() as session:

@@ -97,7 +97,8 @@ async def is_agent_published(agent_code: str) -> bool:
     生产环境工作台助手不经市场发布，直接按业务目标处理。
     """
     code = normalize_agent_code(agent_code)
-    if code == AGENT_CREATOR_CODE and PlatformSettings.from_env().is_production:
+    # 内置工作台助手不走上架审批，测试与生产均视为可直接调用
+    if code == AGENT_CREATOR_CODE:
         return True
     try:
         records = await get_product_repository().list(
