@@ -63,6 +63,38 @@ def current_user(request: Request) -> str:
     return require_authenticated(request)
 
 
+async def resolve_login_name(
+    user_code: str, *, login_name: str = ""
+) -> str:
+    """解析当前用户的 OA 登录名（SkillHub 等按 OA 鉴权场景使用）。
+
+    可信主体携带的 ``login_name`` 优先；缺失时从平台用户档案补全，最后回落
+    userCode。不使用全局服务账号，避免不同用户共享同一市场权限。
+    """
+    trusted = str(login_name or "").strip()
+    if trusted and trusted.lower() != "anonymous":
+        return trusted
+    code = str(user_code or "").strip()
+    if not code:
+        return ""
+    records = await get_product_repository().list(
+        USERS, filters={"user_id": code}
+    )
+    payload = (records[0].get("payload") or {}) if records else {}
+    profile_login = str(payload.get("loginName") or "").strip()
+    if profile_login and profile_login.lower() != "anonymous":
+        return profile_login
+    return code
+
+
+async def current_login_name(request: Request) -> str:
+    """当前请求用户的 OA 登录名（来自可信主体，不信任客户端伪造头）。"""
+    code = current_user(request)
+    principal = getattr(getattr(request, "state", None), "user", None)
+    login_name = str(getattr(principal, "login_name", "") or "").strip()
+    return await resolve_login_name(code, login_name=login_name)
+
+
 def platform_router(*args: Any, **kwargs: Any) -> APIRouter:
     """平台管理端路由：统一挂认证依赖，不信任客户端可伪造的身份头。"""
     dependencies = list(kwargs.pop("dependencies", ()))

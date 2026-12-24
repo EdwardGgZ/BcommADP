@@ -29,6 +29,7 @@ try:
 except ImportError:
     FunctionTool = ToolMiddlewareBase = None
 
+from ..auth_context import build_auth_headers
 from ..config.online_search_config import get_online_search_config
 from ._naming import tool_name
 
@@ -103,13 +104,9 @@ async def search_online_backend(query: str) -> list[dict[str, Any]]:
         "Connection": "keep-alive",
         "User-Agent": "DeerFlow-CustomSearch/2.0",
     }
-    # 与 agent-factory / memory MCP 共享同一 token 来源：
-    # /chat 请求头 guwpToken → TokenCaptureMiddleware → _current_token。
-    from bocomadp.tools.agent_factory_tools import _current_token
-
-    token = (_current_token.get() or "").strip()
-    if token:
-        headers["guwp-token"] = token
+    # 认证头统一从 SDK 会话参数还原（当前会话用户的 guwp-token 等），
+    # 与其他企业工具保持同一认证来源。
+    headers.update(build_auth_headers({}))
 
     async with httpx.AsyncClient(timeout=config.timeout) as client:
         response = await client.post(

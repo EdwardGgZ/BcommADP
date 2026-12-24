@@ -25,6 +25,12 @@ class BocomAgentSessionContext:
             return ""
         return raw
 
+    def login_name(self) -> str:
+        raw = str(self._params().get("login_name") or "").strip()
+        if raw.lower() in ("", "anonymous"):
+            return ""
+        return raw
+
     def session_id(self) -> str:
         return str(self._params().get("session_id") or "").strip()
 
@@ -42,7 +48,10 @@ class BocomAgentSessionContext:
 
 def register_session_auth_provider() -> None:
     """把请求级 guwpToken 与 custom_params 透传到 SDK 会话参数。"""
-    from bocomagent.common.core.session_context import default_registry
+    from bocomagent.common.core.session_context import (
+        PassthroughProvider,
+        default_registry,
+    )
 
     if getattr(default_registry, "_adp_auth_provider", False):
         return
@@ -96,12 +105,40 @@ def register_session_auth_provider() -> None:
             if current_user is not None:
                 user_code = str(getattr(current_user, "user_id", "") or "")
             if user_code:
-                custom.setdefault("userCode", user_code)
+                custom["userCode"] = user_code
             if session_id:
                 custom.setdefault("thread_id", str(session_id))
             if custom:
                 params["custom_params"] = json.dumps(custom, ensure_ascii=False)
+
+            login_name = ""
+            if current_user is not None:
+                login_name = str(
+                    getattr(current_user, "login_name", "") or ""
+                ).strip()
+            if not login_name and request is not None:
+                principal = getattr(
+                    getattr(request, "state", None), "user", None
+                )
+                login_name = str(
+                    getattr(principal, "login_name", "") or ""
+                ).strip()
+            if login_name and login_name.lower() != "anonymous":
+                params["login_name"] = login_name
             return params
 
-    default_registry.register(_SessionToolParamProvider())
+    provider = _SessionToolParamProvider()
+    providers = getattr(default_registry, "_providers", None)
+    if isinstance(providers, list):
+        # 平台 provider 提供可信主体字段（login_name / guwp_token），必须排在
+        # 客户端透传 Provider 之前，避免 user_context 同名键在 first-wins
+        # 合并策略下覆盖服务端权威值。
+        for index, existing in enumerate(providers):
+            if isinstance(existing, PassthroughProvider):
+                providers.insert(index, provider)
+                break
+        else:
+            providers.append(provider)
+    else:
+        default_registry.register(provider)
     setattr(default_registry, "_adp_auth_provider", True)

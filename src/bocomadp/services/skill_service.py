@@ -391,6 +391,7 @@ class SkillService:
         size: int = 20,
         label: str = "",
         sort: str = "",
+        login_name: str = "",
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "keyword": keyword,
@@ -402,7 +403,9 @@ class SkillService:
         if sort:
             payload["sort"] = sort
         try:
-            result = await self.client.list_skill_hub(payload)
+            result = await self.client.list_skill_hub(
+                payload, login_name=login_name
+            )
         except ManageClientError as exc:
             detail = str(exc.detail)[:200]
             logger.warning("SkillHub 不可用，降级为空列表: %s", detail)
@@ -419,8 +422,12 @@ class SkillService:
             "degraded": False,
         }
 
-    async def get_hub_content(self, card_id: str) -> str:
-        result = await self.client.get_skill_hub_content({"name": card_id})
+    async def get_hub_content(
+        self, card_id: str, *, login_name: str = ""
+    ) -> str:
+        result = await self.client.get_skill_hub_content(
+            {"name": card_id}, login_name=login_name
+        )
         failure = _hub_failure(result)
         if failure:
             raise SkillServiceError(failure)
@@ -583,12 +590,16 @@ class SkillService:
         description: str = "",
         namespace_slug: str = "Global",
         version: str | None = None,
+        login_name: str = "",
     ) -> dict[str, Any]:
         """下载 SkillHub 技能到当前用户私有空间，不写公共技能库。"""
         operator = self._require_user(user_id)
         try:
             archive_format, raw = await self._hub_port().download_archive(
-                card_id, namespace_slug=namespace_slug, version=version
+                card_id,
+                namespace_slug=namespace_slug,
+                version=version,
+                login_name=login_name,
             )
         except Exception as exc:  # noqa: BLE001 - 上游失败转可读错误
             raise SkillServiceError(f"技能市场下载失败: {exc}") from exc

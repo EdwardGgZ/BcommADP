@@ -123,6 +123,24 @@ def _operator() -> str:
     return get_session_context().user_id()
 
 
+async def _login_name() -> str:
+    """当前会话用户的 OA 登录名；优先可信主体透传，缺失时查平台用户档案。"""
+    context = get_session_context()
+    name = str(context.login_name() or "").strip()
+    if name:
+        return name
+    operator = context.user_id()
+    if not operator:
+        return ""
+    from .identity import resolve_login_name
+
+    try:
+        return await resolve_login_name(operator)
+    except Exception:  # noqa: BLE001 - 档案不可用时至少保留 per-user 身份
+        logger.warning("解析用户 OA 登录名失败 user=%s", operator, exc_info=True)
+        return operator
+
+
 def _ok(**data: Any) -> str:
     return json.dumps({"success": True, **data}, ensure_ascii=False)
 
@@ -144,7 +162,12 @@ async def list_skill_hub(
 ) -> str:
     try:
         result = await _service().list_hub_cards(
-            keyword=keyword, page=page, size=size, label=label, sort=sort
+            keyword=keyword,
+            page=page,
+            size=size,
+            label=label,
+            sort=sort,
+            login_name=await _login_name(),
         )
     except (ManageClientError, SkillServiceError) as exc:
         return _err(_error_detail(exc))
@@ -167,7 +190,9 @@ async def list_skill_hub(
 
 async def get_skill_hub(skill_code: str) -> str:
     try:
-        markdown = await _service().get_hub_content(skill_code)
+        markdown = await _service().get_hub_content(
+            skill_code, login_name=await _login_name()
+        )
     except (ManageClientError, SkillServiceError) as exc:
         return _err(_error_detail(exc))
     return _ok(skill_code=skill_code, markdown=markdown)
@@ -180,6 +205,7 @@ async def install_skill(skill_code: str, name: str = "", description: str = "") 
             skill_code,
             name=name,
             description=description,
+            login_name=await _login_name(),
         )
     except (ManageClientError, SkillServiceError) as exc:
         return _err(_error_detail(exc))

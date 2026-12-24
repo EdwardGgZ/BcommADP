@@ -141,6 +141,10 @@ class SessionContextPort(Protocol):
         """当前请求选中的智能体编码；缺失返回空串。"""
         ...
 
+    def login_name(self) -> str:
+        """当前会话用户的 OA 登录名；匿名或缺失返回空串。"""
+        ...
+
     def params(self) -> dict[str, str]:
         """当前会话的全部服务端/透传参数（含 guwp_token 等）。"""
         ...
@@ -157,6 +161,7 @@ class SkillHubPort(Protocol):
         namespace_slug: str = "Global",
         channel: str = "",
         version: str | None = None,
+        login_name: str = "",
     ) -> tuple[str, bytes]:
         """下载技能归档，返回 ``(format, raw_bytes)``。"""
         ...

@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from ..adapters.bocomagent import get_runtime_tools
+from ..adapters.bocomagent import get_runtime_tools, get_session_context
 from ..ids import AGENT_CREATOR_CODE
 from ..services.search_service import SearchService
 
@@ -42,7 +42,9 @@ def _search_service() -> SearchService:
 
 async def knowledge_search(query: str) -> dict[str, Any]:
     """检索平台知识库，返回命中片段与来源信息。"""
-    return await _search_service().search_knowledge(query)
+    return await _search_service().search_knowledge(
+        query, user_code=get_session_context().user_id()
+    )
 
 
 async def online_search(query: str, top_k: int = 5) -> dict[str, Any]:
