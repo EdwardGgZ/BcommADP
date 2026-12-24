@@ -18,7 +18,7 @@ MOCKS="faq guwp" ./start.sh      # 按需追加 FAQ 9400 / GUWP 9300
 
 | 服务 | 端口 | 说明 |
 | --- | --- | --- |
-| `faq` | 9400 | 知识服务 FAQ 检索，平台侧 `FAQ_API_BASE_URL` 指向 `http://127.0.0.1:9400/searchKnowledgeStandard.do` |
+| `faq` | 9400 | 知识服务 FAQ 检索 + 知识空间目录诊断端点；平台侧 `FAQ_API_BASE_URL` / `KNOWLEDGE_API_BASE_URL` 指向 `/searchKnowledgeStandard.do`，`KNOWLEDGE_SPACE_API_URL` 指向 `/queryPageKnSpace.do`，`KNOWLEDGE_PERSONAL_CATEGORY_API_URL` 指向 `/queryCategorysByPage.do` |
 | `ellm` | 9200 | E-LLM 换证 + 模型调用；接外网模型时不要启动，改为配置 `ELLM_BASE_URL` |
 | `guwp` | 9300 | GUWP 用户与机构查询，身份链路验收时启动 |
 | `jiaoxin-mcp` | 8080 | 行内工具网关 mock，需同步调整 `runtime/agent_configs/tool/mcp/market_data.json` |
@@ -37,3 +37,4 @@ MOCKS="faq guwp" ./start.sh      # 按需追加 FAQ 9400 / GUWP 9300
 
 - 这些 mock 不是 SDK 运行依赖，不得作为 `docker compose up -d --build` 四服务启动的前提。
 - 生产环境通过 `.env.{sit,uat,prd}` 切换到行内真实服务，不启动本地 mock。
+- 知识空间目录端点（`/queryPageKnSpace.do`、`/queryCategorysByPage.do`）返回的样本来自 `data/knowledge_spaces.json`，仅用于本地外网环境下的页面联调；行内真实基础设施不作为平台代码内的数据兜底。

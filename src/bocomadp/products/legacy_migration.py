@@ -3,9 +3,9 @@
 - 工具白名单：原平台存于 ``{workspace_dir}/_meta/agent_tool_whitelists.json``，
   键为 agent_id、值为工具名列表（中文/英文混合）。迁移时按
   :func:`normalize_tool_name` 归一并拆分为本地工具与 MCP 工具。
-- 知识库检索配置：原平台存于 MySQL 表 ``agent_cross_search_configs`` /
-  ``agent_cross_search_refs``；本模块只负责把旧表字段解析为平台结构，
-  由迁移脚本写入 ``platform_cross_search_configs`` / ``platform_cross_search_refs``。
+- 知识库检索配置：原平台存于 MySQL 表 ``agent_cross_search_configs``；
+  本模块负责把旧表字段解析为 SDK ``KnowledgeAgentPolicy`` 配置块，
+  由迁移脚本写入 ``agent_config.config_json.knowledge``。
 """
 from __future__ import annotations
 
@@ -88,18 +88,22 @@ def _string_list(value: Any) -> list[str]:
 
 
 def parse_legacy_cross_search_config(row: dict[str, Any]) -> dict[str, Any]:
-    """把原平台 ``agent_cross_search_configs`` 行转成平台配置字典。"""
+    """把原平台 ``agent_cross_search_configs`` 行转成 SDK knowledge 配置块。
+
+    仅保留 SDK ``KnowledgeAgentPolicy`` 支持的字段；团队/个人空间与自定义
+    标签在原平台存在但 SDK 策略模型不支持，收敛到 ``space_codes`` 空间列表。
+    """
     row = row or {}
     text_top_n = row.get("text_top_n")
     vector_top_n = row.get("vector_top_n")
+    space_codes = _string_list(row.get("space_code_list")) + _string_list(
+        row.get("team_space_code_list")
+    )
     return {
+        "enabled": bool(space_codes),
         "user_code": str(row.get("user_code") or "").strip(),
         "search_type": str(row.get("search_type") or "0").strip() or "0",
-        "space_code_list": _string_list(row.get("space_code_list")),
-        "team_space_code_list": _string_list(row.get("team_space_code_list")),
-        "psnl_space_code_id": str(row.get("psnl_space_code_id") or "").strip(),
-        "psnl_category_id_list": _string_list(row.get("psnl_category_id_list")),
-        "customized_tag_list": _string_list(row.get("customized_tag_list")),
+        "space_codes": list(dict.fromkeys(space_codes)),
         "text_top_n": int(text_top_n) if text_top_n is not None else None,
         "vector_top_n": int(vector_top_n) if vector_top_n is not None else None,
     }

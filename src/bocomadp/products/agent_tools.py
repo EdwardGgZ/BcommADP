@@ -118,30 +118,13 @@ async def register_platform_tools(agent_codes: list[str] | None = None) -> None:
             json_schema=schema,
             agent_codes=[AGENT_CREATOR_CODE],
         )
-    from .cross_search import (
-        CROSS_SEARCH_SCHEMA,
-        TOOL_DISPLAY_NAME as CROSS_SEARCH_DISPLAY_NAME,
-        TOOL_NAME as CROSS_SEARCH_TOOL_NAME,
-        cross_search,
-    )
     from .enterprise_tools.registration import register_enterprise_tools
 
-    set_tool_display_name(cross_search, CROSS_SEARCH_DISPLAY_NAME)
-    await runtime_tools.register(
-        CROSS_SEARCH_TOOL_NAME,
-        cross_search,
-        description=(
-            "跨知识搜索：按智能体配置和引用空间混合检索行内知识，"
-            "返回归一化后的知识片段"
-        ),
-        json_schema=CROSS_SEARCH_SCHEMA,
-    )
     enterprise_tools = await register_enterprise_tools(runtime_tools)
     registered = [
         TOOL_NAME,
         ONLINE_SEARCH_TOOL_NAME,
         CREATE_APP_TOOL_NAME,
-        CROSS_SEARCH_TOOL_NAME,
         *(spec[0] for spec in SKILL_TOOL_SPECS),
         *(spec[0] for spec in AGENT_MANAGE_TOOL_SPECS),
         *enterprise_tools,

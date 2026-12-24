@@ -135,13 +135,10 @@ class LegacySettingsMigrationTests(unittest.TestCase):
         self.assertEqual(
             config,
             {
+                "enabled": True,
                 "user_code": "9501173",
                 "search_type": "0",
-                "space_code_list": ["SP00000011"],
-                "team_space_code_list": [],
-                "psnl_space_code_id": "",
-                "psnl_category_id_list": [],
-                "customized_tag_list": ["标签A"],
+                "space_codes": ["SP00000011"],
                 "text_top_n": 5,
                 "vector_top_n": None,
             },

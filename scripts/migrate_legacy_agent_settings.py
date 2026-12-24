@@ -4,8 +4,7 @@
 
 原平台资产：
 - 工具白名单：``{workspace_dir}/_meta/agent_tool_whitelists.json``；
-- 知识检索配置：源 MySQL 库的 ``agent_cross_search_configs`` /
-  ``agent_cross_search_refs`` 两张表；
+- 知识检索配置：源 MySQL 库的 ``agent_cross_search_configs`` 表；
 - 技能绑定：源 MySQL 库的 ``agents_extend``（智能体已装技能清单），
   技能内容来自旧 ``skills`` 表的 SKILL.md 快照与 ``--skills-dir`` 导出的
   旧工作区技能目录。
@@ -13,8 +12,8 @@
 迁移目标：
 - 本地工具绑定写入 ``agent.local_tools``（中文名自动归一为 ASCII 工具名）；
 - MCP 工具绑定走 profile ``tools``（只保留新平台已存在的 MCP）；
-- 知识检索配置写入平台 ``platform_cross_search_configs``，引用空间写入
-  ``platform_cross_search_refs``（与原平台一致，不写 SDK knowledge policy）；
+- 知识检索配置写入 SDK ``agent_config.config_json.knowledge``，
+  由 SDK 在请求期装配 ``cross_search`` 工具；
 - 公共技能写入 profile ``skills``；自定义技能落 ``platform_skills``，
   绑定关系写 ``platform_agent_skills``。
 
@@ -71,7 +70,6 @@ def _load_identity_map(path: Path | None) -> dict[str, str]:
 
 _SOURCE_TABLES = (
     "agent_cross_search_configs",
-    "agent_cross_search_refs",
     "agents",
     "agents_extend",
     "skills",
@@ -148,7 +146,6 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
         else {table: [] for table in _SOURCE_TABLES}
     )
     configs = source["agent_cross_search_configs"]
-    refs = source["agent_cross_search_refs"]
 
     settings = SdkAdapterSettings(base_url=args.sdk_base_url)
     client = ManageClient(settings)
@@ -189,8 +186,6 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
                 "local_tools": [],
                 "tools": [],
                 "knowledge_config": None,
-                "knowledge_refs": [],
-                "knowledge_owner": "",
                 "private_skill_bindings": [],
                 "public_skills": [],
             },
@@ -205,19 +200,14 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
         entry["local_tools"] = local_tools
         entry["tools"] = [name for name in mcp_tools if name in mcp_codes]
 
-    # 按 agent_code 汇总原平台知识配置与引用空间（写入平台表，不写入 SDK policy）
+    # 按 agent_code 汇总原平台知识配置（写入 SDK config_json.knowledge）
     configs_by_agent: dict[str, list[dict[str, Any]]] = {}
     for row in configs:
         raw_agent = str(row.get("agent_id") or "").strip()
         if raw_agent:
             configs_by_agent.setdefault(raw_agent, []).append(row)
-    refs_by_agent: dict[str, list[dict[str, Any]]] = {}
-    for row in refs:
-        raw_agent = str(row.get("agent_id") or "").strip()
-        if raw_agent:
-            refs_by_agent.setdefault(raw_agent, []).append(row)
     knowledge_unmapped: list[dict[str, Any]] = []
-    for raw_agent in sorted({*configs_by_agent, *refs_by_agent}):
+    for raw_agent in sorted(configs_by_agent):
         try:
             code = normalize_agent_code(raw_agent)
         except Exception as exc:  # noqa: BLE001
@@ -239,25 +229,8 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
             continue
         config_row = (configs_by_agent.get(raw_agent) or [None])[0]
         entry = _plan_for(code)
-        entry["knowledge_owner"] = owner
         if config_row is not None:
             entry["knowledge_config"] = parse_legacy_cross_search_config(config_row)
-        agent_refs = [
-            {
-                "owner_user_code": str(ref.get("owner_user_code") or "").strip(),
-                "space_code": str(ref.get("space_code") or "").strip(),
-                "space_name": str(
-                    ref.get("space_name") or ref.get("space_code") or ""
-                ).strip(),
-            }
-            for ref in (refs_by_agent.get(raw_agent) or [])
-            if str(ref.get("owner_user_code") or "").strip()
-            and str(ref.get("space_code") or "").strip()
-        ]
-        entry["knowledge_refs"] = agent_refs
-        if entry["knowledge_config"] is not None or agent_refs:
-            if "cross_search" not in entry["local_tools"]:
-                entry["local_tools"].append("cross_search")
 
     skill_catalog = build_skill_catalog(args.skills_dir, source["skills"])
     agent_entries = load_agent_skill_entries(source["agents_extend"])
@@ -434,7 +407,6 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
             "local_tools": [],
             "tools": [],
             "knowledge_config": False,
-            "knowledge_refs": 0,
             "private_skills": [],
             "public_skills": [],
         }
@@ -459,7 +431,6 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
         item_report["local_tools"] = [n for n in new_local if n not in current_local]
         item_report["tools"] = [n for n in new_tools if n not in current_tools]
         item_report["knowledge_config"] = entry.get("knowledge_config") is not None
-        item_report["knowledge_refs"] = len(entry.get("knowledge_refs") or [])
         current_skills = _profile_skill_codes(profile)
         new_skills = list(current_skills)
         for skill_code in entry.get("public_skills") or []:
@@ -482,26 +453,12 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
                 payload["tools"] = new_tools
             if new_skills != current_skills:
                 payload["skills"] = new_skills
+            if entry.get("knowledge_config") is not None:
+                payload["config"] = {"knowledge": entry["knowledge_config"]}
             if payload:
                 await service.update_profile(code, payload)
                 changed = True
             repo = get_product_repository()
-            if entry.get("knowledge_config") is not None:
-                from bocomadp.products.cross_search import save_agent_config
-
-                await save_agent_config(
-                    code,
-                    entry["knowledge_owner"],
-                    entry["knowledge_config"],
-                )
-                changed = True
-            if entry.get("knowledge_refs"):
-                from bocomadp.products.cross_search import sync_agent_refs
-
-                await sync_agent_refs(
-                    code, entry["knowledge_owner"], entry["knowledge_refs"]
-                )
-                changed = True
             for binding in entry.get("private_skill_bindings") or []:
                 owner = binding["owner"]
                 skill_code = binding["skill_code"]

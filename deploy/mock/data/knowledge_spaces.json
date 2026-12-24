@@ -1,0 +1,41 @@
+{
+  "spaces": [
+    {
+      "spaceId": "SP00000011",
+      "spaceName": "零售业务知识空间",
+      "spaceDes": "个人金融条线零售业务制度与产品说明（本地 mock 诊断数据）",
+      "spaceCategory": 2,
+      "belongOrgName": "零售金融部",
+      "createTime": "2026-01-10 09:00:00",
+      "updateTime": "2026-06-15 14:30:00"
+    },
+    {
+      "spaceId": "SP00000012",
+      "spaceName": "公司业务知识空间",
+      "spaceDes": "对公信贷、结算与风控规范（本地 mock 诊断数据）",
+      "spaceCategory": 2,
+      "belongOrgName": "公司金融部",
+      "createTime": "2026-02-18 10:20:00",
+      "updateTime": "2026-07-01 11:05:00"
+    },
+    {
+      "spaceId": "SP00000021",
+      "spaceName": "网点运营团队空间",
+      "spaceDes": "网点日常运营与柜面操作问答（本地 mock 诊断数据）",
+      "spaceCategory": 4,
+      "belongOrgName": "运营管理部",
+      "createTime": "2026-03-05 08:45:00",
+      "updateTime": "2026-08-12 16:00:00"
+    }
+  ],
+  "personal_categories": [
+    {
+      "id": "PC00000001",
+      "name": "我的常用制度",
+      "description": "个人收藏的常用制度分类（本地 mock 诊断数据）",
+      "spaceCategory": 1,
+      "createTime": "2026-04-01 09:30:00",
+      "updateTime": "2026-09-20 13:10:00"
+    }
+  ]
+}

@@ -35,32 +35,6 @@ online_search:
   api_url: ${ONLINE_SEARCH_API_URL:-http://12.244.130.39/ELLM.ELLM-OFFICE.V-1.0/querySources.do}
   timeout: 30
   max_results: 5
-cross_search:
-  api_url: ${CROSS_SEARCH_API_URL:-http://12.244.113.82/EUVD.EUVD-ADAPTER.V-1.0/searchKnowledgeStandard.do}
-  timeout: 30
-  caller: VD2026000
-  search_type: '0'
-  text_top_n: 5
-  vector_top_n: 5
-  qa_type:
-  - 0
-  - 1
-  attach_flag: 1
-  rerank_flag: 1
-  rewrite_flag: 'ON'
-  rerank_top_n: 5
-  rerank_rule_code: RR0005
-  vector_min_score: 0.54
-  user_role: '0'
-  space_code_list:
-  - SP00000011
-  user_code: '9501173'
-  headers:
-    Accept: '*/*'
-    Accept-Encoding: gzip, deflate, br
-    Connection: keep-alive
-    Content-Type: multipart/form-data
-    jumpcloud-ENV: BASE
 cross_search_space:
   api_url: ${KNOWLEDGE_SPACE_API_URL:-http://12.244.113.82/EUVD.EUVD-OPENAPI.V-1.0/queryPageKnSpace.do}
   personal_category_api_url: ${KNOWLEDGE_PERSONAL_CATEGORY_API_URL:-http://12.244.113.82/EUVD.EUVD-OPENAPI.V-1.0/queryCategorysByPage.do}
