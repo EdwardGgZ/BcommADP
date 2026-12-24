@@ -80,6 +80,23 @@ class PlatformToolsStartup(StartupStep):
         await register_platform_tools()
 
 
+class LlmSceneProviderStartup(StartupStep):
+    """在 SDK 动态 key 装配后接入场景码感知 provider。"""
+
+    name = "bocomadp.llm_scene_provider"
+    description = "按请求目标场景码解析 E-LLM 凭证"
+    critical = False
+
+    def order(self) -> int:
+        # llm.providers=600：必须在 SDK 装配完 EllmKeyProvider 之后
+        return 610
+
+    async def init(self, ctx: StartupContext) -> None:
+        from .llm_provider import install_scene_aware_llm_provider
+
+        install_scene_aware_llm_provider()
+
+
 class WorkspacePrewarmStartup(StartupStep):
     """工作区池启动预热（槽位模式按槽位，否则按 user::owner）。"""
 

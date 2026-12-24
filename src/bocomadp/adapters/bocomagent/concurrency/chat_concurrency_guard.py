@@ -31,6 +31,11 @@ from .concurrency_target import (
     owner_key,
     reset_current_orchestration,
 )
+from ..scene_code import (
+    bind_current_scene_code,
+    reset_current_scene_code,
+    resolve_target_scene_code,
+)
 
 logger = logging.getLogger("bocomadp.chat_concurrency_guard")
 
@@ -485,9 +490,17 @@ class ChatConcurrencyGuardMiddleware:
         token = None
         if target_type == TARGET_ORCHESTRATION:
             token = bind_current_orchestration(target_code)
+        scene_token = None
         try:
+            scene_code = await resolve_target_scene_code(
+                target_type, target_code
+            )
+            if scene_code:
+                scene_token = bind_current_scene_code(scene_code)
             await self.app(scope, replay, send)
         finally:
+            if scene_token is not None:
+                reset_current_scene_code(scene_token)
             if token is not None:
                 reset_current_orchestration(token)
 

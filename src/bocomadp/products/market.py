@@ -1460,6 +1460,7 @@ async def use_template(
                 "name": f"{original_name}-副本",
                 "category": intent.get("category", ""),
                 "description": intent.get("description", ""),
+                "scene_code": "",
                 "typical_questions": intent.get("typical_questions", []),
                 "pattern_type": intent.get("pattern_type"),
                 "sub_agent_names": new_sub_agents,

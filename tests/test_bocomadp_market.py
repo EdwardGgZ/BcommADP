@@ -198,6 +198,7 @@ class _FakeOrchestrationService:
             category=payload.get("category", ""),
             description=payload.get("description", ""),
         )
+        self.intents[intent_type]["scene_code"] = payload.get("scene_code", "")
         return dict(self.intents[intent_type])
 
     async def delete_orchestration(self, intent_type: str) -> None:
@@ -765,7 +766,11 @@ class TestMarketReviewFlow(unittest.TestCase):
 
     def test_template_use_copies_single_agent_into_developer_space(self) -> None:
         self.sdk.seed(
-            "tpl_agent", name="模板助手", description="说明", agent_type="NORMAL"
+            "tpl_agent",
+            name="模板助手",
+            description="说明",
+            agent_type="NORMAL",
+            scene_code="P_SRC_AGENT",
         )
         created = self._collect({
             "template_type": "agent",
@@ -799,6 +804,7 @@ class TestMarketReviewFlow(unittest.TestCase):
             name="规划者",
             agent_type="NORMAL",
             system_prompt="负责规划",
+            scene_code="P_SRC_MAIN",
             skills=["skill_a"],
             tools=["tool_a"],
             credentials={"key": "secret"},
@@ -808,9 +814,16 @@ class TestMarketReviewFlow(unittest.TestCase):
             name="分析师",
             agent_type="NORMAL",
             system_prompt="负责分析",
+            scene_code="P_SRC_MEMBER",
             local_tools=["web_search"],
         )
-        self.sdk.seed("writer", name="撰写者", agent_type="NORMAL", system_prompt="负责撰写")
+        self.sdk.seed(
+            "writer",
+            name="撰写者",
+            agent_type="NORMAL",
+            system_prompt="负责撰写",
+            scene_code="P_SRC_WRITER",
+        )
         self.orchestrations.seed(
             "ORCH.REPORT",
             name="研报协作",
@@ -867,6 +880,7 @@ class TestMarketReviewFlow(unittest.TestCase):
             ],
         )
         self.assertNotIn("skills", str(data["members"]))
+        self.assertNotIn("scene_code", str(data["members"]))
         self.assertEqual(self._collect(body).status_code, 409)
 
         cards = self._call("GET", "/api/agent/template/agents").json()
@@ -885,6 +899,7 @@ class TestMarketReviewFlow(unittest.TestCase):
         new_codes = result["agent_codes"]
         self.assertTrue(all(code.startswith("unscoped_") for code in new_codes))
         self.assertTrue(all(self.sdk.agents[code]["created_by"] == "bob" for code in new_codes))
+        self.assertTrue(all(self.sdk.agents[code]["scene_code"] == "" for code in new_codes))
         self.assertTrue(all(code in self.version_codes for code in new_codes))
         self.assertEqual(
             sorted(self.sdk.agents[code]["name"] for code in new_codes),
@@ -895,6 +910,7 @@ class TestMarketReviewFlow(unittest.TestCase):
         self.assertNotIn("credentials", self.sdk.agents[new_codes[0]])
         new_intent = self.orchestrations.intents[result["intent_type"]]
         self.assertEqual(new_intent["name"], "研报协作-副本")
+        self.assertEqual(new_intent["scene_code"], "")
         self.assertEqual(new_intent["pattern_type"], "PIPELINE_SEQUENTIAL")
         self.assertEqual(new_intent["sub_agent_names"], [new_codes[1], new_codes[2]])
         self.assertEqual(new_intent["agent"], new_codes[0])

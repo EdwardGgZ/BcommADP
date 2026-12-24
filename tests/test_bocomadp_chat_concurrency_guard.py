@@ -16,6 +16,7 @@ from bocomadp.adapters.bocomagent.concurrency.concurrency_target import (
     current_orchestration_target,
     workspace_owner_key,
 )
+from bocomadp.adapters.bocomagent.scene_code import current_scene_code
 
 
 def _make_app(
@@ -60,6 +61,7 @@ def _make_app(
                 "payload": payload,
                 "owner": workspace_owner_key("sub-agent", "main-agent"),
                 "orchestration": current_orchestration_target(),
+                "scene_code": current_scene_code(),
             }
         )
         if status == 202:
@@ -211,6 +213,23 @@ class GuardMiddlewareTests(unittest.TestCase):
         )
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(len(captured), 1)
+
+    def test_chat_binds_target_scene_code_for_request(self) -> None:
+        captured: list[dict] = []
+        with patch(
+            "bocomadp.adapters.bocomagent.concurrency.chat_concurrency_guard."
+            "resolve_target_scene_code",
+            new=AsyncMock(return_value="P_AGENT"),
+        ):
+            resp = _request(
+                _make_app(captured=captured),
+                "POST",
+                "/api/sessions/s1/messages",
+                body={"agent": "agent-1", "content": "hi"},
+            )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(captured[0]["scene_code"], "P_AGENT")
+        self.assertEqual(current_scene_code(), "")
 
     def test_session_create_binds_orchestration_target(self) -> None:
         bind_mock = AsyncMock()
