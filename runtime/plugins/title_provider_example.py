@@ -5,7 +5,7 @@
 ------
 1. 复制本文件改名（例如 ``my_title_provider.py``）；
 2. 修改 ``MyTitleProvider.generate`` 的实现；
-3. 在 ``micro_config/.env.local`` 里指定路径：
+3. 在 ``micro_config/.env.sit / .env.prd`` 里指定路径：
 
        SESSION_TITLE_PROVIDER_FILE=./plugins/my_title_provider.py
 

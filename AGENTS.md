@@ -29,13 +29,13 @@ openspec/
 
 - SDK：固定基线 `bocomagent==1.3.1`、`agentscope==2.0.11`（`BocomAgentFramework` tag `v1.3.1`）；`wheels/` 内的 whl 随仓库提交并需与基线 tag 一致，或通过 `BOCOM_WHEEL_INDEX` 注入私有源。升级 SDK 需单独变更并回归 `adapters/bocomagent`。
 - 实施顺序：环境 → 契约 → 能力 → 割接；按条目推进，进度以 `tasks.md` 勾选为准。
-- 存储：与 SDK 一致使用 OceanBase（MySQL 模式，本地 `quay.io/oceanbase/oceanbase-ce:4.4.2-lts` / 2881），生产切换只改连接配置；Redis 6379 + `mock/start.sh --all`。SDK 运行态库 `bocomagent`（`OB_MYSQL_*`）、平台管理端库 `bocomadp`（`BOCOMADP_DB_*`，`platform_*` 表），同一实例各自维护。SDK 1.3.1 的 `DATETIME(6) DEFAULT (now())` 在 OceanBase 4.4 非法，由 `src/bocomadp/adapters/bocomagent/oceanbase_ddl.py` 在 `infra.boot` 前注册 DDL 兼容（不改 whl）。配置以 `bocom-starter/src/micro_config/.env.local` 为准，本地手册旧段落不作为依据。
+- 存储：与 SDK 一致使用 OceanBase（MySQL 模式，本地 `quay.io/oceanbase/oceanbase-ce:4.4.2-lts` / 2881），生产切换只改连接配置；Redis 6379 + `mock/start.sh --all`。SDK 运行态库 `bocomagent`（`OB_MYSQL_*`）、平台管理端库 `bocomadp`（`BOCOMADP_DB_*`，`platform_*` 表），同一实例各自维护。SDK 1.3.1 的 `DATETIME(6) DEFAULT (now())` 在 OceanBase 4.4 非法，由 `src/bocomadp/adapters/bocomagent/oceanbase_ddl.py` 在 `infra.boot` 前注册 DDL 兼容（不改 whl）。配置以 `runtime/micro_config/.env.sit`（测试）/ `.env.prd`（生产）为真实源，按 `ENV` 自动选择；不再提供 local 配置，本地手册旧段落不作为依据。
 - 范围外：TTS、渠道 Channel、行内真实基础设施与微应用通道联调。
 
 ## 本仓库的迁移红线
 
 - 目标 SDK 以 whl 形式消费；不改 whl 内路由、中间件、装配时序，不改框架运行态与 6 张管理态表结构。
-- 企业能力通过 `agent_configs/`、`models/*.yaml`、`.env.local`、`src/tools/*.py`、`src/plugins/`、`src/middlewares/` 等允许扩展点接入。
+- 企业能力通过 `agent_configs/`、`models/*.yaml`、`runtime/micro_config/.env.sit|.env.prd`、`src/tools/*.py`、`src/plugins/`、`src/middlewares/` 等允许扩展点接入。
 - 任何脱离 `app.main` 的自定义装配必须先调用 `patch_toolkit()`，并断言 `agent_factories > 0`。
 - SDK 固定 1.3.1 基线；升级用 `deploy/Dockerfile.sdk-update` 替换 whl，升级后回归 `src/bocomadp/adapters/bocomagent` 与 `tests/test_sdk_boundary.py`。
 - 发布分支已完成 MCP 2.x 改造，禁止重复实施。
