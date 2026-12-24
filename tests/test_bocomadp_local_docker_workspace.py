@@ -128,6 +128,7 @@ def _manager(pool_size: int = 2, *, docker=None, scope: str = "bocomadp"):
     docker = docker or _FakeDocker()
     manager = _TestManager(
         docker_client=docker,
+        image="test-workspace:local",
         max_active_pods=pool_size,
         pool_idle_ttl=7200,
         scope=scope,
@@ -463,7 +464,10 @@ class BackendSelectionTests(unittest.TestCase):
 
     def test_manager_for_config_selects_local_docker(self) -> None:
         created = MagicMock()
-        with patch.dict(os.environ, {"WORKSPACE_BACKEND": "local_docker"}), patch(
+        with patch.dict(
+            os.environ,
+            {"WORKSPACE_BACKEND": "local_docker", "ADP_LOCAL_DOCKER_IMAGE": "test-workspace:local"},
+        ), patch(
             "bocomadp.adapters.bocomagent.workspace.local_docker_workspace.LocalDockerPoolManager",
             return_value=created,
         ):
