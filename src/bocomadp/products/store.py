@@ -47,6 +47,7 @@ TABLES: dict[str, str] = {
     "session_targets": "platform_session_targets",
     "usage_records": "platform_usage_records",
     "uploads": "platform_uploads",
+    "system_prompts": "platform_system_prompts",
 }
 
 # 各表实际列（由本模块 _DDL 幂等建表，历史 MySQL init 脚本已移除）。
@@ -110,6 +111,7 @@ _COLUMNS: dict[str, tuple[str, ...]] = {
     ),
     "usage_records": ("id", "user_id", "agent_code", "created_at", "updated_at", "payload"),
     "uploads": ("id", "user_id", "created_at", "updated_at", "payload"),
+    "system_prompts": ("id", "agent_code", "created_at", "updated_at", "payload"),
 }
 
 
@@ -574,6 +576,11 @@ CREATE TABLE IF NOT EXISTS platform_uploads (
     id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
     created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
     payload JSON NOT NULL, PRIMARY KEY (id)
+);
+CREATE TABLE IF NOT EXISTS platform_system_prompts (
+    id VARCHAR(255) NOT NULL, agent_code VARCHAR(255) NOT NULL,
+    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
+    payload JSON NOT NULL, PRIMARY KEY (id), UNIQUE KEY uq_psp_agent (agent_code)
 );
 """
 

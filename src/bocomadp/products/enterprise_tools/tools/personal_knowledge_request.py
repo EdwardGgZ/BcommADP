@@ -33,7 +33,7 @@
 - ``knowledge_query``：按 ``psnlCategoryIdList``（custom_params 的
   ``tools_param.personalKnowledgeSearch``）分页查询个人知识库文档列表，
   多分类自动聚合；分类列表缺失时返回错误提示（挂载不依赖参数齐备，
-  可用性由 ``usableTools`` 过滤控制）；
+  可用性由智能体的 ``local_tools`` 绑定控制）；
 - ``knowledge_file_link``：按 ``fileId`` 获取文件分享链接，默认将文件
   下载到当前会话 uploads 目录（``download_files=True``）。
 """
@@ -87,7 +87,7 @@ DEFAULT_API_PATHS: dict[str, str] = {
 def _get_knowledge_params() -> tuple[str | None, Any]:
     """从 custom_params 读取用户编码与个人知识分类列表。
 
-    挂载不再要求参数齐备（无条件构建，可用性由 ``usableTools`` 控制），
+    挂载不再要求参数齐备（无条件构建，可用性由智能体 ``local_tools`` 绑定控制），
     取值链做 None 防御：结构缺失时对应返回 ``None``，由调用方前置校验
     给出明确错误。
     """

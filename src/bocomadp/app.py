@@ -12,6 +12,7 @@ from .products.market import router as market_router
 from .products.operations import router as operations_router
 from .products.schedules import router as schedules_router
 from .products.skillhub import router as skillhub_router
+from .products.system_prompts import router as system_prompts_router
 from .products.orchestration import router as orchestration_router
 from .products.tools import router as tools_router
 from .products.tts import router as tts_router
@@ -39,6 +40,7 @@ def create_platform_app() -> FastAPI:
     app.include_router(schedules_router)
     app.include_router(operations_router)
     app.include_router(skillhub_router)
+    app.include_router(system_prompts_router)
     app.include_router(orchestration_router)
     app.include_router(usage_router)
     app.include_router(tts_router)

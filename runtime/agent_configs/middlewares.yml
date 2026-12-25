@@ -16,6 +16,11 @@ version: 1
 # 件运行期抛异常的处理责任在件自己
 
 middlewares:
+  - use: prompt_context
+    order: 1
+    scope: all
+    params: {}
+
   - use: private_skills
     order: 5
     scope: all
@@ -44,6 +49,11 @@ middlewares:
       org_cache_ttl: 300
       # GUWP 查询失败时的策略：deny（保守，默认）/ allow（旁路降级放行）
       on_org_error: deny
+
+  - use: tool_call_repair
+    order: 20
+    scope: all
+    params: {}
 
   - use: trace_log
     order: 100

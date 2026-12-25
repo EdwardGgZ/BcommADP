@@ -34,8 +34,6 @@ LEGACY_TOOL_ALIASES: dict[str, str] = {
     "get_current_time": "get_current_time",
     "回显": "echo",
     "echo": "echo",
-    "图片解析": "view_image_tool",
-    "view_image_tool": "view_image_tool",
 }
 
 
