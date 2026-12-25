@@ -64,9 +64,13 @@ class ManageClient:
         params: dict[str, Any] | None = None,
         payload: dict[str, Any] | None = None,
         operator: str | None = None,
+        extra_headers: dict[str, str] | None = None,
     ) -> Any:
+        headers = self._headers(operator)
+        if extra_headers:
+            headers.update(extra_headers)
         kwargs: dict[str, Any] = {
-            "headers": self._headers(operator),
+            "headers": headers,
             "params": params,
         }
         if payload is not None:
@@ -317,10 +321,15 @@ class ManageClient:
         *,
         params: dict[str, Any] | None = None,
         payload: dict[str, Any] | None = None,
+        extra_headers: dict[str, str] | None = None,
     ) -> Any:
         """调用 SDK 公开 API；path 以 / 开头，自动附加 api_prefix。"""
         return await self._request(
-            method, f"{self.settings.api_prefix}{path}", params=params, payload=payload
+            method,
+            f"{self.settings.api_prefix}{path}",
+            params=params,
+            payload=payload,
+            extra_headers=extra_headers,
         )
 
     async def list_config_skills(self, status_filter: str | None = None) -> Any:
@@ -339,15 +348,48 @@ class ManageClient:
     async def get_config_mcp_tool(self, tool_name: str) -> Any:
         return await self.sdk_request("GET", f"/config/mcp-tools/{tool_name}")
 
-    async def list_skill_hub(self, payload: dict[str, Any]) -> Any:
+    @staticmethod
+    def _skill_hub_headers(
+        login_name: str = "", channel: str = ""
+    ) -> dict[str, str]:
+        """SkillHub 请求使用当前用户 OA 登录；未传时由 SDK 回落环境默认账号。"""
+        headers: dict[str, str] = {}
+        if login_name:
+            headers["X-Skill-Login-Name"] = login_name
+        if channel:
+            headers["X-Skill-Channel"] = channel
+        return headers
+
+    async def list_skill_hub(
+        self, payload: dict[str, Any], *, login_name: str = "", channel: str = ""
+    ) -> Any:
         """交心 SkillHub 分页列表。"""
-        return await self.sdk_request("POST", "/skill/jiaoxin/list", payload=payload)
+        return await self.sdk_request(
+            "POST",
+            "/skill/jiaoxin/list",
+            payload=payload,
+            extra_headers=self._skill_hub_headers(login_name, channel),
+        )
 
-    async def get_skill_hub_content(self, payload: dict[str, Any]) -> Any:
-        return await self.sdk_request("POST", "/skill/jiaoxin/content", payload=payload)
+    async def get_skill_hub_content(
+        self, payload: dict[str, Any], *, login_name: str = "", channel: str = ""
+    ) -> Any:
+        return await self.sdk_request(
+            "POST",
+            "/skill/jiaoxin/content",
+            payload=payload,
+            extra_headers=self._skill_hub_headers(login_name, channel),
+        )
 
-    async def download_skill_hub(self, payload: dict[str, Any]) -> Any:
-        return await self.sdk_request("POST", "/skill/jiaoxin/download", payload=payload)
+    async def download_skill_hub(
+        self, payload: dict[str, Any], *, login_name: str = "", channel: str = ""
+    ) -> Any:
+        return await self.sdk_request(
+            "POST",
+            "/skill/jiaoxin/download",
+            payload=payload,
+            extra_headers=self._skill_hub_headers(login_name, channel),
+        )
 
     async def install_skill_from_hub(self, payload: dict[str, Any]) -> Any:
         """把技能市场卡片安装为 SDK skill_config（database 模式生效）。"""

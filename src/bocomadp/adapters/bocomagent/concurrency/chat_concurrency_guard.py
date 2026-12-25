@@ -1,31 +1,26 @@
-"""会话入口并发闸机与目标绑定（平台适配层 ASGI 中间件，不改 SDK whl）。
+"""会话入口守卫与目标绑定（平台适配层 ASGI 中间件，不改 SDK whl）。
 
 三类入口由同一中间件处理：
 
 - ``POST /api/sessions``：按请求头 ``X-Adp-Orchestration-Id``（编排会话优先）
   或请求体 ``agentCode`` 把「会话 → 运行目标」绑定写入平台真源
-  ``session_targets``；不占并发名额。
+  ``session_targets``；请求头 ``X-Adp-Session-Mode: debug`` 标识调试会话
+  （运行智能体列表的配置版本，走调试池并校验所有者/审核员身份），缺省为
+  正式会话（仅市场发布版本可调用并走业务池）。
 - ``DELETE /api/sessions/{id}``：会话删除成功后清理目标绑定。
-- ``POST /api/sessions/{id}/messages``：只做单用户对话防刷占位
-  （``per_user_sessions``，0=不限）；容器并发上限由 SlotPool 按 owner 配额
-  与实际占用闸门承担，全局总上限由保存期预算校验与启动全预热保证。
-  Redis ZSET 租约原子判用户上限/过期清理，请求期间续租，响应/后台 run
-  结束释放；Redis 异常 fail-open。
+- ``POST /api/sessions/{id}/messages``：校验调试态智能体调用权限，并将编排
+  目标写入 ContextVar，供 workspace 适配层把该会话归属到编排目标键，使同一
+  编排内所有子智能体共享一个 workspace 与容器。
 
-编排目标通过服务端会话绑定解析，不依赖客户端重复携带请求头；同时写入
-ContextVar，供 workspace 适配层把该会话归属到编排目标键，使同一编排内
-所有子智能体共享一个 workspace 与容器。
+容器数由 SlotPool 按 owner 配额与单容器会话数上限（``per_user_sessions``，
+默认 3，0=不限）分配：同一用户同智能体会话满上限后分配到新的容器，不再在
+消息入口做用户级并发限流。全局总上限由保存期预算校验与启动全预热保证。
 """
 from __future__ import annotations
 
-import asyncio
-import contextlib
 import json
 import logging
 import re
-import time
-import uuid
-from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
 from . import session_targets
@@ -37,7 +32,11 @@ from .concurrency_target import (
     normalize_target,
     owner_key,
     reset_current_orchestration,
-    user_running_key,
+)
+from ..scene_code import (
+    bind_current_scene_code,
+    reset_current_scene_code,
+    resolve_target_scene_code,
 )
 
 logger = logging.getLogger("bocomadp.chat_concurrency_guard")
@@ -52,269 +51,49 @@ SESSION_CREATE_RE = re.compile(r"/api/sessions/?$")
 SESSION_ACTION_RE = re.compile(r"/api/sessions/([^/]+)/action/?$")
 CHAT_PATH_RE = re.compile(r"/api/sessions/([^/]+)/messages/?$")
 ORCHESTRATION_HEADER = "x-adp-orchestration-id"
-SESSION_LOCK_KEY = "bocom:chat:session_lock:{session_id}"
-
-DEFAULT_LEASE_SECONDS = 600.0
-DEFAULT_REFRESH_INTERVAL = 180.0
-DEFAULT_RELEASE_POLL_INTERVAL = 2.0
-DEFAULT_MAX_HOLD_SECONDS = 7200.0
-
-# 单用户对话防刷：并发上限（容器数）由 SlotPool 按 owner 配额承担，
-# 全局总上限由保存期预算校验与启动全预热保证；闸机只保留用户维度。
-# 0 表示不限，跳过占位。
-_ACQUIRE_LUA = """
-local now = tonumber(ARGV[1])
-local lease = tonumber(ARGV[2])
-local member = ARGV[3]
-local limit = tonumber(ARGV[4])
-if limit > 0 then
-    redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
-    if redis.call('ZCARD', KEYS[1]) >= limit then
-        return 'user'
-    end
-    redis.call('ZADD', KEYS[1], now + lease, member)
-    redis.call('PEXPIRE', KEYS[1], math.max(lease * 1000, 60000))
-end
-return ''
-"""
-
-_REFRESH_LUA = """
-local now = tonumber(ARGV[1])
-local lease = tonumber(ARGV[2])
-local member = ARGV[3]
-if redis.call('ZSCORE', KEYS[1], member) then
-    redis.call('ZADD', KEYS[1], now + lease, member)
-    redis.call('PEXPIRE', KEYS[1], math.max(lease * 1000, 60000))
-end
-return 1
-"""
-
-_RELEASE_LUA = """
-redis.call('ZREM', KEYS[1], ARGV[1])
-if redis.call('ZCARD', KEYS[1]) == 0 then
-    redis.call('DEL', KEYS[1])
-end
-return 1
-"""
-
-REASON_USER = "user"
-
-_MESSAGES = {
-    REASON_USER: "您同时进行的对话已达上限，请稍后再试",
-}
+SESSION_MODE_HEADER = "x-adp-session-mode"
+SESSION_MODE_DEBUG = "debug"
+SESSION_MODE_SERVICE = "service"
 
 
-def _record_throttled(scope: str) -> None:
-    """并发被拒信号（达到并发上限）；采集层 fail-open，不影响主流程。"""
-    try:
-        from ....alerting import signals
-
-        signals.emit_counter(signals.KIND_CONCURRENCY_THROTTLED, scope=scope)
-    except Exception:  # noqa: BLE001 - 预警采集永不影响对话
-        logger.debug("chat guard: emit throttled signal failed", exc_info=True)
-
-
-def _record_fail_open(stage: str) -> None:
-    """闸机异常导致限流失效放行信号（限流实际失效，必须可被发现）。"""
-    try:
-        from ....alerting import signals
-
-        signals.emit_counter(
-            signals.KIND_CONCURRENCY_FAIL_OPEN, scope=f"global:{stage}"
-        )
-    except Exception:  # noqa: BLE001
-        logger.debug("chat guard: emit fail-open signal failed", exc_info=True)
-
-
-@dataclass(frozen=True)
-class ConcurrencySlot:
-    """一次聊天请求的用户级防刷名额。
-
-    容器并发上限由 SlotPool 按 owner 配额承担，这里只限制单用户同时对话数。
-    """
-
-    key: str
-    limit: int
-    member: str
+def _session_mode(scope: Scope) -> str:
+    """读取会话模式：``debug`` 为调试窗口配置版本，其余为正式对外版本。"""
+    return (
+        SESSION_MODE_DEBUG
+        if _header(scope, SESSION_MODE_HEADER).lower() == SESSION_MODE_DEBUG
+        else SESSION_MODE_SERVICE
+    )
 
 
 async def resolve_pool_affinity(
-    target_type: str, target_code: str, user_id: str
+    target_type: str,
+    target_code: str,
+    user_id: str,
+    session_mode: str = SESSION_MODE_SERVICE,
 ) -> tuple[str, str]:
     """判定会话目标的池归属，返回 ``(pool_class, pool_owner)``。
 
-    编排与已发布智能体走业务池；未发布智能体走用户级固定调试池。
-    发布状态在此判定一次并落会话绑定，workspace 侧直接读取，避免热路径
-    重复查询市场状态。查询异常按业务池兜底，不改变既有行为。
+    智能体与编排规则一致：调试会话运行配置版本，固定走用户级调试池；正式会话
+    仅市场发布版本走业务池（owner 为 ``agent_code`` / ``orchestration:{intent}``），
+    未发布兜底走调试池（正式入口已由调用权限校验拦截）。判定在会话创建时落绑定。
     """
-    if target_type == TARGET_ORCHESTRATION:
-        return (
-            session_targets.POOL_CLASS_BUSINESS,
-            owner_key(TARGET_ORCHESTRATION, target_code),
-        )
+    if session_mode == SESSION_MODE_DEBUG:
+        return session_targets.POOL_CLASS_DEBUG, debug_pool_owner(user_id)
     try:
-        from . import concurrency_config
+        from ....products.market import is_target_published
 
-        approved = await concurrency_config.is_agent_approved(target_code)
+        approved = await is_target_published(target_type, target_code)
     except Exception:  # noqa: BLE001 - 判定失败按业务池兜底
         logger.warning(
-            "chat guard: pool affinity check failed (agent=%s)",
-            target_code, exc_info=True,
+            "chat guard: pool affinity check failed (type=%s, code=%s)",
+            target_type, target_code, exc_info=True,
         )
         approved = True
     if approved:
-        return session_targets.POOL_CLASS_BUSINESS, target_code
-    return session_targets.POOL_CLASS_DEBUG, debug_pool_owner(user_id)
-
-
-class ChatConcurrencyGuard:
-    """单用户对话防刷名额的 Redis 租约实现。
-
-    容器并发上限由 SlotPool 按 owner 配额承担，全局总上限由保存期预算校验
-    与启动全预热保证；本闸机只防止单个用户同时开过多对话。
-    """
-
-    def __init__(
-        self,
-        *,
-        redis_provider: Callable[[], Awaitable[Any | None]] | None = None,
-        limit_provider: Callable[[], Awaitable[int]] | None = None,
-        lease_seconds: float = DEFAULT_LEASE_SECONDS,
-        refresh_interval: float = DEFAULT_REFRESH_INTERVAL,
-    ) -> None:
-        self._redis_provider = redis_provider
-        self._limit_provider = limit_provider
-        self._lease_seconds = lease_seconds
-        self._refresh_interval = refresh_interval
-
-    async def _redis(self) -> Any | None:
-        if self._redis_provider is not None:
-            return await self._redis_provider()
-        from . import concurrency_config
-
-        return await concurrency_config.redis_client()
-
-    async def _user_limit(self) -> int:
-        if self._limit_provider is not None:
-            return await self._limit_provider()
-        from . import concurrency_config
-
-        try:
-            limits = await concurrency_config.runtime_global_limits()
-            return limits[concurrency_config.FIELD_PER_USER_SESSIONS]
-        except Exception:  # noqa: BLE001 - 热层/配置异常回退 0（不限）
-            logger.warning(
-                "chat guard: read per-user limit failed, fail-open",
-                exc_info=True,
-            )
-            _record_fail_open("read_limit")
-            return 0
-
-    async def resolve(self, user_id: str, member: str) -> ConcurrencySlot:
-        return ConcurrencySlot(
-            key=user_running_key(user_id),
-            limit=await self._user_limit(),
-            member=member,
+        return session_targets.POOL_CLASS_BUSINESS, owner_key(
+            target_type, target_code
         )
-
-    async def acquire(self, slot: ConcurrencySlot) -> str | None:
-        """原子占位；返回 'user' 表示超限，None 表示放行（异常 fail-open）。"""
-        client = await self._redis()
-        if client is None:
-            # Redis 不可用 = 限流实际失效，必须留信号（否则静默放行无人知晓）。
-            _record_fail_open("redis_unavailable")
-            return None
-        try:
-            result = await client.eval(
-                _ACQUIRE_LUA,
-                1,
-                slot.key,
-                time.time(),
-                self._lease_seconds,
-                slot.member,
-                slot.limit,
-            )
-            if result is None or result == "" or result == 0:
-                return None
-            return str(result)
-        except Exception:  # noqa: BLE001 - 闸机异常 fail-open
-            logger.warning(
-                "chat guard: acquire failed, fail-open", exc_info=True
-            )
-            _record_fail_open("acquire")
-            return None
-
-    async def refresh(self, slot: ConcurrencySlot) -> None:
-        client = await self._redis()
-        if client is None:
-            return
-        try:
-            await client.eval(
-                _REFRESH_LUA,
-                1,
-                slot.key,
-                time.time(),
-                self._lease_seconds,
-                slot.member,
-            )
-        except Exception:  # noqa: BLE001
-            logger.debug("chat guard: refresh failed", exc_info=True)
-
-    async def release(self, slot: ConcurrencySlot) -> None:
-        client = await self._redis()
-        if client is None:
-            return
-        try:
-            await client.eval(
-                _RELEASE_LUA,
-                1,
-                slot.key,
-                slot.member,
-            )
-        except Exception:  # noqa: BLE001
-            logger.warning("chat guard: release failed", exc_info=True)
-
-    async def run_active(self, session_id: str) -> bool:
-        """观察 SDK 会话锁是否仍在：用于 redis 流模式判断后台 run 结束。"""
-        client = await self._redis()
-        if client is None:
-            return False
-        try:
-            exists = await client.exists(
-                SESSION_LOCK_KEY.format(session_id=session_id)
-            )
-            return bool(exists)
-        except Exception:  # noqa: BLE001 - 无法观察即保守释放
-            return False
-
-    async def hold_lease_loop(self, slot: ConcurrencySlot) -> None:
-        """请求/响应期间周期续租，直到被取消。"""
-        while True:
-            await asyncio.sleep(self._refresh_interval)
-            await self.refresh(slot)
-
-    async def watch_run_and_release(
-        self,
-        *,
-        session_id: str,
-        slot: ConcurrencySlot,
-        poll_interval: float = DEFAULT_RELEASE_POLL_INTERVAL,
-        max_hold_seconds: float = DEFAULT_MAX_HOLD_SECONDS,
-    ) -> None:
-        """redis 流模式：观察会话锁结束（或超时）后释放名额并续租。"""
-        deadline = time.monotonic() + max_hold_seconds
-        try:
-            while time.monotonic() < deadline:
-                await asyncio.sleep(poll_interval)
-                await self.refresh(slot)
-                if not await self.run_active(session_id):
-                    return
-            logger.warning(
-                "chat guard: run release watch timed out (session=%s)",
-                session_id,
-            )
-        finally:
-            await self.release(slot)
+    return session_targets.POOL_CLASS_DEBUG, debug_pool_owner(user_id)
 
 
 def _header(scope: Scope, name: str) -> str:
@@ -354,14 +133,108 @@ def extract_target(
         return None
 
 
-def _throttled_body(reason: str) -> bytes:
-    payload = {
-        "status": "throttled",
-        "session_id": "",
-        "reason": reason,
-        "message": _MESSAGES[reason],
-    }
-    return json.dumps(payload, ensure_ascii=False).encode("utf-8")
+async def _scope_operator(scope: Scope) -> str:
+    """从可信主体解析操作人：guwpToken 主体优先，?User= 为管理直连入口。
+
+    入口守卫位于 SDK AuthMiddleware 外层，此时 request.state.user 尚未写入；
+    因此这里直接用 SDK 同一套 GUWP 校验解析 token 头，再回退 ?User=。
+    """
+    from fastapi import HTTPException
+    from starlette.requests import Request
+
+    from ....products.identity import require_authenticated
+
+    for header_name in ("guwp-token", "guwptoken"):
+        token = _header(scope, header_name)
+        if not token:
+            continue
+        try:
+            from bocomagent.gateway.auth_middleware import _authenticate_guwp
+
+            principal = await _authenticate_guwp(token)
+        except Exception:  # noqa: BLE001 - token 无效/异常时回退直连入口
+            principal = None
+        user_id = str(getattr(principal, "user_id", "") or "").strip()
+        if user_id:
+            return user_id
+        break
+    try:
+        return require_authenticated(Request(scope))
+    except HTTPException:
+        return ""
+
+
+async def _allow_debug_access(
+    scope: Scope, target_type: str, target_code: str
+) -> bool:
+    """调试态目标访问校验（未发布 / 开发态与正式版本不一致）。
+
+    无可信身份（无 guwpToken / ?User=）一律拒绝，避免调试窗口中的未发布
+    目标被外部直接调用。平台内置工作台助手未发布到市场，但属于平台统一
+    能力，任意已登录用户可在调试窗口使用；普通草稿智能体/编排仅 owner 或
+    审核员/管理员可访问。
+    """
+    from ....config import SdkAdapterSettings
+    from ....ids import is_builtin_agent
+    from ....products.identity import is_reviewer
+    from ....products.ownership import agent_owner
+    from ....sdk.manage_client import ManageClient
+    from ....services.agent_service import AgentService
+
+    operator = await _scope_operator(scope)
+    if not operator:
+        return False
+    if target_type == TARGET_AGENT and is_builtin_agent(target_code):
+        return True
+    try:
+        if await is_reviewer(operator):
+            return True
+        client = ManageClient(SdkAdapterSettings.from_env())
+        if target_type == TARGET_ORCHESTRATION:
+            from ....products.orchestration import OrchestrationService
+
+            return await OrchestrationService(
+                client, AgentService(client)
+            ).owner_of(target_code) == operator
+        agent = await AgentService(client).get_agent(target_code)
+        return agent_owner(agent) == operator
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "chat guard: debug access check failed (type=%s, code=%s)",
+            target_type, target_code, exc_info=True,
+        )
+        return False
+
+
+def _debug_forbidden_body() -> bytes:
+    return json.dumps(
+        {
+            "detail": "该智能体处于调试态或尚未发布，仅智能体所有者与审核员可在调试窗口调用",
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+
+
+async def _require_callable_target(
+    scope: Scope,
+    target_type: str,
+    target_code: str,
+    session_mode: str = SESSION_MODE_SERVICE,
+) -> bool:
+    """调试会话按所有者/审核员校验；正式会话仅允许市场发布版本直接调用。"""
+    if session_mode == SESSION_MODE_DEBUG:
+        return await _allow_debug_access(scope, target_type, target_code)
+    from ....products.market import is_target_published
+
+    try:
+        if await is_target_published(target_type, target_code):
+            return True
+    except Exception:  # noqa: BLE001 - 查询异常按不可调用处理
+        logger.warning(
+            "chat guard: publish state lookup failed (type=%s, code=%s)",
+            target_type, target_code, exc_info=True,
+        )
+    return await _allow_debug_access(scope, target_type, target_code)
 
 
 async def _send_json(send: Send, body: bytes, status: int = 200) -> None:
@@ -442,21 +315,10 @@ async def _forward_capture_json(
 
 
 class ChatConcurrencyGuardMiddleware:
-    """ASGI 入口并发闸机与会话目标绑定中间件。"""
+    """ASGI 入口守卫：会话目标绑定、编排上下文与调试态外部调用隔离。"""
 
-    def __init__(
-        self,
-        app: ASGIApp,
-        *,
-        guard: ChatConcurrencyGuard | None = None,
-        release_poll_interval: float = DEFAULT_RELEASE_POLL_INTERVAL,
-        max_hold_seconds: float = DEFAULT_MAX_HOLD_SECONDS,
-    ) -> None:
+    def __init__(self, app: ASGIApp) -> None:
         self.app = app
-        self.guard = guard or ChatConcurrencyGuard()
-        self._release_poll_interval = release_poll_interval
-        self._max_hold_seconds = max_hold_seconds
-        self._watchers: set[asyncio.Task] = set()
 
     async def __call__(
         self, scope: Scope, receive: Receive, send: Send
@@ -515,6 +377,12 @@ class ChatConcurrencyGuardMiddleware:
         if target is None:
             await self.app(scope, replay, send)
             return
+        session_mode = _session_mode(scope)
+        if not await _require_callable_target(
+            scope, target[0], target[1], session_mode
+        ):
+            await _send_json(send, _debug_forbidden_body(), status=403)
+            return
         status, response_body = await _forward_capture_json(
             self.app, scope, replay, send
         )
@@ -529,7 +397,7 @@ class ChatConcurrencyGuardMiddleware:
         user_id = _header(scope, "x-user-id")
         try:
             pool_class, pool_owner = await resolve_pool_affinity(
-                target[0], target[1], user_id
+                target[0], target[1], user_id, session_mode=session_mode
             )
             await session_targets.bind_session_target(
                 user_id=user_id,
@@ -659,87 +527,40 @@ class ChatConcurrencyGuardMiddleware:
             if isinstance(body.get("orchestration"), dict):
                 logger.warning(
                     "chat guard: orchestration request has no bound "
-                    "orchestration target; skip concurrency limit "
-                    "(session=%s)",
+                    "orchestration target (session=%s)",
                     session_id,
                 )
             await self.app(scope, replay, send)
             return
 
         target_type, target_code = target
+        bound_class = await session_targets.resolve_pool_class(session_id)
+        chat_mode = (
+            SESSION_MODE_DEBUG
+            if bound_class == session_targets.POOL_CLASS_DEBUG
+            else SESSION_MODE_SERVICE
+        )
+        if not await _require_callable_target(
+            scope, target_type, target_code, chat_mode
+        ):
+            await _send_json(send, _debug_forbidden_body(), status=403)
+            return
         token = None
         if target_type == TARGET_ORCHESTRATION:
             token = bind_current_orchestration(target_code)
-
-        member = f"{session_id}:{uuid.uuid4().hex}"
-        slot = await self.guard.resolve(
-            _header(scope, "x-user-id") or "anonymous",
-            member,
-        )
-        held = False
-        refresh_task: asyncio.Task | None = None
+        scene_token = None
         try:
-            reason = await self.guard.acquire(slot)
-            if reason is not None:
-                logger.warning(
-                    "chat throttled: reason=%s target=%s/%s session=%s user=%s",
-                    reason,
-                    target_type,
-                    target_code,
-                    session_id,
-                    _header(scope, "x-user-id") or "-",
-                )
-                _record_throttled(
-                    f"user:{_header(scope, 'x-user-id') or 'anonymous'}"
-                )
-                await _send_json(send, _throttled_body(reason))
-                return
-
-            held = True
-            refresh_task = asyncio.create_task(
-                self.guard.hold_lease_loop(slot)
+            scene_code = await resolve_target_scene_code(
+                target_type, target_code
             )
-            status = {"code": 200}
-
-            async def send_wrapper(message: Message) -> None:
-                if message["type"] == "http.response.start":
-                    status["code"] = int(message.get("status", 200))
-                await send(message)
-
-            await self.app(scope, replay, send_wrapper)
-            await self._cancel_task(refresh_task)
-            refresh_task = None
-
-            if status["code"] == 202:
-                watcher = asyncio.create_task(
-                    self.guard.watch_run_and_release(
-                        session_id=session_id,
-                        slot=slot,
-                        poll_interval=self._release_poll_interval,
-                        max_hold_seconds=self._max_hold_seconds,
-                    )
-                )
-                self._watchers.add(watcher)
-                watcher.add_done_callback(self._watchers.discard)
-                held = False
-            else:
-                await self.guard.release(slot)
-                held = False
+            if scene_code:
+                scene_token = bind_current_scene_code(scene_code)
+            await self.app(scope, replay, send)
         finally:
-            if refresh_task is not None:
-                await self._cancel_task(refresh_task)
-            if held:
-                await self.guard.release(slot)
+            if scene_token is not None:
+                reset_current_scene_code(scene_token)
             if token is not None:
                 reset_current_orchestration(token)
-
-    @staticmethod
-    async def _cancel_task(task: asyncio.Task | None) -> None:
-        if task is None:
-            return
-        task.cancel()
-        with contextlib.suppress(asyncio.CancelledError, Exception):
-            await task
 
 
 def install_chat_concurrency_guard(app: Any) -> None:
@@ -751,8 +572,6 @@ def install_chat_concurrency_guard(app: Any) -> None:
 
 
 __all__ = [
-    "ConcurrencySlot",
-    "ChatConcurrencyGuard",
     "ChatConcurrencyGuardMiddleware",
     "extract_target",
     "install_chat_concurrency_guard",

@@ -42,7 +42,7 @@ class RuleModelTests(unittest.TestCase):
     def test_builtin_rules_cover_requirements(self) -> None:
         rules = rules_mod.validate_rules(rules_mod.builtin_rules())
         by_id = {rule["rule_id"]: rule for rule in rules}
-        self.assertEqual(len(rules), 9)
+        self.assertEqual(len(rules), 8)
         # 预警（warning）
         self.assertEqual(by_id["concurrency_near_limit"]["severity"], "warning")
         self.assertEqual(by_id["concurrency_near_limit"]["threshold"], 0.8)
@@ -119,16 +119,6 @@ class RuleModelTests(unittest.TestCase):
             rules_mod.validate_rule(
                 {
                     "rule_id": "x",
-                    "scope": "agent",
-                    "agent_code": "a1",
-                    "metric": "concurrency_fail_open",
-                    "threshold": 1,
-                }
-            )
-        with self.assertRaises(rules_mod.RuleError):
-            rules_mod.validate_rule(
-                {
-                    "rule_id": "x",
                     "metric": "tool_call_failed",
                     "threshold": -1,
                 }
@@ -180,6 +170,7 @@ class RuleModelTests(unittest.TestCase):
         self.assertEqual(agent_code_of("a1"), "a1")
         self.assertEqual(agent_code_of("user:u1"), "")
         self.assertEqual(agent_code_of("global"), "")
+        self.assertEqual(agent_code_of("debug"), "")
         self.assertEqual(agent_code_of("orchestration:INTENT"), "")
 
 
@@ -376,6 +367,20 @@ class MetricsTests(_Base):
             4200.0,
         )
         self.assertEqual(snapshot["thresholds"]["concurrency_warn_ratio"], 0.8)
+
+    def test_collect_marks_unavailable_when_collector_fails(self) -> None:
+        async def boom():
+            raise RuntimeError("slot snapshot boom")
+
+        with patch.object(
+            metrics_mod.signals,
+            "redis_available",
+            new=AsyncMock(return_value=True),
+        ), patch.object(
+            metrics_mod, "_slot_concurrency_samples", new=boom
+        ):
+            snapshot = asyncio.run(metrics_mod.collect())
+        self.assertFalse(snapshot["data_available"])
 
 
 # ── 告警状态 ──────────────────────────────────────────────────────

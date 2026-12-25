@@ -1,9 +1,11 @@
 """bocom-starter 环境配置装配。
 
-唯一职责 = 决定「用哪一份 .env」，加载交给 bocomagent.app.config：
+唯一职责 = 按 ``ENV`` 选择环境配置文件，加载交给 bocomagent.app.config：
 
-- 部署态（显式注入 ``ENV=sit/uat/prd``）→ ``.env.{env}``
-- 本地开发（未注入 ``ENV``）        → ``.env.local``
+- ``ENV=prd`` → ``.env.prd``
+- ``ENV=sit``（默认）→ ``.env.sit``
+
+不再提供 local 配置文件；环境差异由 ``ENV`` 与部署参数注入。
 
 解析、类型校验、注入 os.environ 全部在 SDK 配置层
 （``bocomagent.app.config.init_settings``），本模块不再直接读文件。
@@ -42,17 +44,25 @@ def _resolve_env_name(env: str | None = None) -> tuple[str, str]:
     """返回 ``(raw, env_name)``：raw 为空 = 本地开发，env_name 用于选微应用配置。"""
     raw = (env if env is not None else os.getenv("ENV", "")).strip().lower()
     env_name = raw or _DEFAULT_ENV
-    if env_name not in _MICROAPP_MODULES:
-        raise ValueError(f"Unknown environment: {env_name}")
+    if env_name not in _MICROAPP_MODULES or env_name not in _ENV_FILES:
+        raise ValueError(f"Unknown environment: {env_name}（仅支持 sit/prd）")
     return raw, env_name
 
 
+_ENV_FILES: dict[str, str] = {
+    "sit": ".env.sit",
+    "prd": ".env.prd",
+}
+
+
 def _env_file_for(raw: str, env_name: str) -> Path:
-    """ENV 显式注入（部署）→ .env.{env}；未设置（本地）→ .env.local。"""
-    env_file = _HERE / (f".env.{env_name}" if raw else ".env.local")
+    """按 ENV 选择 ``.env.sit`` / ``.env.prd``（不再支持 local 配置）。"""
+    if env_name not in _ENV_FILES:
+        raise ValueError(f"ENV 仅支持 sit/prd，当前为: {raw or env_name}")
+    env_file = _HERE / _ENV_FILES[env_name]
     if not env_file.is_file():
         # fail-fast：宁可启动失败，不能静默连到别的环境的库
-        raise FileNotFoundError(f"ENV={raw or '未设置(本地)'} 但缺少环境配置文件: {env_file}")
+        raise FileNotFoundError(f"ENV={env_name} 但缺少环境配置文件: {env_file}")
     return env_file
 
 

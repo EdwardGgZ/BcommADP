@@ -198,7 +198,8 @@ class OrchestrationService:
             if str(row.get("intent_type") or "")
         }
 
-    async def _owner_of(self, intent_type: str) -> str:
+    async def owner_of(self, intent_type: str) -> str:
+        """编排创建者；无归属记录返回空串。"""
         rows = await self._repo().list(
             "orchestration_owners", filters={"intent_type": intent_type}
         )
@@ -251,7 +252,7 @@ class OrchestrationService:
     ) -> None:
         if operator is None or include_all:
             return
-        owner = await self._owner_of(intent_type)
+        owner = await self.owner_of(intent_type)
         if owner != operator:
             raise OrchestrationError(
                 f"当前用户无权访问编排：{intent_type}", status_code=403
@@ -800,9 +801,13 @@ async def list_orchestrations(
     operator, all_access = await request_scope(request)
     owner = None if all_access else operator
     try:
-        return await _service().list_orchestrations(keyword=keyword, owner=owner)
+        result = await _service().list_orchestrations(keyword=keyword, owner=owner)
     except (OrchestrationError, ManageClientError) as exc:
         raise _detail_or_raise(exc) from exc
+    from .market import attach_orchestration_publish_state
+
+    await attach_orchestration_publish_state(result.get("items") or [])
+    return result
 
 
 @router.get("/{intent_type}")
@@ -811,11 +816,15 @@ async def get_orchestration(
 ) -> dict[str, Any]:
     operator, all_access = await request_scope(request)
     try:
-        return await _service().get_orchestration(
+        result = await _service().get_orchestration(
             intent_type, operator=operator, include_all=all_access
         )
     except (OrchestrationError, ManageClientError) as exc:
         raise _detail_or_raise(exc) from exc
+    from .market import attach_orchestration_publish_state
+
+    await attach_orchestration_publish_state([result])
+    return result
 
 
 @router.post("", status_code=201)
@@ -858,3 +867,6 @@ async def delete_orchestration(
         )
     except (OrchestrationError, ManageClientError) as exc:
         raise _detail_or_raise(exc) from exc
+    from .market import purge_orchestration_records
+
+    await purge_orchestration_records(intent_type)

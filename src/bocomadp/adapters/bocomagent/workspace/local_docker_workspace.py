@@ -57,7 +57,6 @@ logger = logging.getLogger("bocomadp.adapters.local_docker")
 CONTAINER_ROOT = "/workspace"
 GATEWAY_HOME = "/root/.agentscope"
 GATEWAY_PORT = 5600
-DEFAULT_IMAGE = "bocomadp-k8s-workspace:local"
 DEFAULT_SCOPE = "bocomadp"
 
 AGENT_ID_LABEL = "agentscope.agent_id"
@@ -78,7 +77,7 @@ def _env(name: str, default: str = "") -> str:
 
 @dataclass(frozen=True)
 class LocalDockerConfig:
-    image: str = DEFAULT_IMAGE
+    image: str
     gateway_port: int = GATEWAY_PORT
     max_active_pods: int = 1
     pool_idle_ttl: float = 7200.0
@@ -90,7 +89,7 @@ class LocalDockerConfig:
     @classmethod
     def from_env(cls) -> "LocalDockerConfig":
         return cls(
-            image=_env("IMAGE", DEFAULT_IMAGE) or DEFAULT_IMAGE,
+            image=_env("IMAGE"),
             gateway_port=int(_env("GATEWAY_PORT", str(GATEWAY_PORT))),
             max_active_pods=int(_env("MAX_ACTIVE_PODS", "1") or "1"),
             pool_idle_ttl=float(_env("POOL_IDLE_TTL", "7200")),
@@ -253,7 +252,7 @@ class LocalDockerPoolManager:
     def __init__(
         self,
         *,
-        image: str = DEFAULT_IMAGE,
+        image: str,
         gateway_port: int = GATEWAY_PORT,
         max_active_pods: int = 1,
         pool_idle_ttl: float = 7200.0,

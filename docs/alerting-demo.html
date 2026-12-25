@@ -108,6 +108,7 @@ code{background:#0a1224;border:1px solid var(--line);border-radius:4px;padding:1
     <div class="conn hidden" id="connBar">
       <input id="baseUrl" value="http://127.0.0.1:8012" placeholder="后端 Base URL">
       <input id="token" class="token" placeholder="guwpToken">
+      <input id="userCode" class="token" placeholder="本地直连 User（如 admin）" title="本地/排障直连可用 ?User=admin（生产用 guwpToken）">
       <button class="btn sm" id="btnConnect">连接测试</button>
     </div>
   </div>
@@ -179,11 +180,21 @@ code{background:#0a1224;border:1px solid var(--line);border-radius:4px;padding:1
           <span class="badge global" id="ruleVersion">v0</span>
           <span class="hint" id="ruleSource"></span>
           <button class="btn sm primary" id="btnNewRule">+ 新增规则</button>
+          <button class="btn sm" id="btnTestRules">试跑</button>
           <button class="btn sm warnbtn" id="btnResetRules">恢复内置默认</button>
         </div>
       </div>
       <div class="hint" style="margin-bottom:10px">版本 CAS：每次写入 version +1，写请求携带 <code>expected_version</code>，冲突返回 409；<code>scope=agent</code> 例外规则整条替换同 <code>rule_id</code> 的全局规则；身份字段（rule_id / scope / agent_code / metric）创建后不可修改。</div>
       <div id="rulesTable"></div>
+    </div>
+
+    <div class="card hidden" id="testCard">
+      <div class="card-hd">
+        <h2>规则试跑结果 <span class="sub">POST /api/alerts/rules/test · 不写状态、不发通知</span></h2>
+        <button class="btn sm" id="btnCloseTest">收起</button>
+      </div>
+      <div class="hint" id="testSummary" style="margin-bottom:8px"></div>
+      <pre id="testJson" style="background:#0a1224;border:1px solid var(--line);border-radius:8px;padding:12px;font-family:var(--mono);font-size:12px;overflow:auto;max-height:300px;white-space:pre-wrap;word-break:break-word;margin:0"></pre>
     </div>
   </section>
 </div>
@@ -197,15 +208,14 @@ code{background:#0a1224;border:1px solid var(--line);border-radius:4px;padding:1
  * ============================================================ */
 const CATALOG = {
   concurrency_utilization: {type:"gauge", unit:"ratio", description:"并发水位（占用÷上限）；上限为 0（不限）时不计算"},
-  concurrency_throttled:   {type:"counter", unit:"count", description:"窗口内被并发闸机或槽位配额拒绝的次数"},
-  concurrency_fail_open:   {type:"counter", unit:"count", description:"闸机异常导致限流失效放行（fail-open）的次数"},
+  concurrency_throttled:   {type:"counter", unit:"count", description:"窗口内被槽位容器配额/容量拒绝的次数"},
   loop_utilization:        {type:"gauge", unit:"ratio", description:"窗口内最大 loop 进度（cur_iter÷max_iters）"},
   loop_exceeded:           {type:"counter", unit:"count", description:"达到最大 loop 次数（ReAct 循环被截断）的次数"},
   first_token_latency_ms:  {type:"gauge", unit:"ms", description:"窗口内最大首 token 延迟（毫秒）"},
   tool_call_failed:        {type:"counter", unit:"count", description:"工具调用失败次数"},
   knowledge_search_failed: {type:"counter", unit:"count", description:"知识库/FAQ/联网检索失败次数"}
 };
-const GLOBAL_ONLY = new Set(["concurrency_fail_open"]);
+const GLOBAL_ONLY = new Set();
 const RULE_FIELDS = ["rule_id","name","scope","agent_code","metric","op","threshold","severity","enabled","description"];
 const IDENTITY_FIELDS = ["rule_id","scope","agent_code","metric"];
 const OPS = [">=", ">", "<=", "<", "=="];
@@ -226,8 +236,7 @@ function builtinRules(){
   return [
     base("concurrency_near_limit","即将达到并发上限","concurrency_utilization",">=",0.8,"warning","并发水位达到上限的预警比例（默认 80%）"),
     base("concurrency_reached_limit","已达到并发上限","concurrency_utilization",">=",1.0,"critical","并发水位达到 100%，新会话将被拒绝"),
-    base("concurrency_throttled","并发闸机拒绝请求","concurrency_throttled",">=",1,"critical","窗口内出现并发超限拒绝（用户已受影响）"),
-    base("concurrency_fail_open","并发闸机限流失效","concurrency_fail_open",">=",1,"critical","闸机异常导致 fail-open 放行，限流实际失效"),
+    base("concurrency_throttled","槽位配额拒绝请求","concurrency_throttled",">=",1,"critical","窗口内出现槽位配额/容量拒绝（用户已受影响）"),
     base("loop_near_limit","即将达到最大 loop 次数","loop_utilization",">=",0.8,"warning","ReAct 循环进度达到最大次数的预警比例（默认 80%）"),
     base("loop_max_reached","已达到最大 loop 次数","loop_exceeded",">=",1,"critical","推理-行动循环被最大次数截断，回答可能不完整"),
     base("first_token_slow","首 token 延迟过高","first_token_latency_ms",">=",3000,"warning","首 token 延迟超过阈值（默认 3000ms）"),
@@ -267,8 +276,8 @@ class MockBackend {
          "首 token 延迟过高：目标 agent:agent-1 首 token 延迟 4200ms（阈值 3000ms）",{resolved_at:t}),
       ev("tool_call_failed","工具调用失败","tool_call_failed","agent:agent-2:tool:query_bill","critical","resolved",2,1,
          "工具调用失败：目标 agent:agent-2:tool:query_bill 指标 tool_call_failed 当前值 2（条件 >= 1）",{resolved_at:t}),
-      ev("concurrency_throttled","并发闸机拒绝请求","concurrency_throttled","global:slot_quota","critical","resolved",2,1,
-         "并发闸机拒绝请求：指标已回落：自动恢复",{resolved_at:t}),
+      ev("concurrency_throttled","槽位配额拒绝请求","concurrency_throttled","global:slot_quota","critical","resolved",2,1,
+         "槽位配额拒绝请求：指标已回落：自动恢复",{resolved_at:t}),
       ev("knowledge_search_failed","知识库检索失败","knowledge_search_failed","global:knowledge:timeout","critical","resolved",1,1,
          "知识库检索失败：目标 global:knowledge:timeout 指标 knowledge_search_failed 当前值 1（条件 >= 1）",{resolved_at:t})
     ];
@@ -363,6 +372,16 @@ class MockBackend {
       }
       if(method==="GET" && p==="/api/alerts/rules")
         return ok(envelope({version:this.version,source:this.source,rules:this.rules,available_metrics:CATALOG}));
+      if(method==="POST" && p==="/api/alerts/rules/test"){
+        const active = this.events.filter(e=>e.status==="active");
+        return ok(envelope({
+          dry_run:true, rules_version:this.version, data_available:true,
+          evaluated: active.map(e=>e.fingerprint),
+          fired: active.map(e=>({...e, status:"active"})),
+          resolved: [],
+          generated_at: nowIso().slice(0,19)+"+0800"
+        }));
+      }
       if(method==="PUT" && p==="/api/alerts/rules"){
         const exp = expectedVersion();
         if(exp===null) return fail(422,"必须提供 expected_version");
@@ -412,7 +431,7 @@ class MockBackend {
  * 应用状态与 API 分派
  * ============================================================ */
 const app = {
-  mode:"demo", baseUrl:"http://127.0.0.1:8012", token:"",
+  mode:"demo", baseUrl:"http://127.0.0.1:8012", token:"", user:"",
   histLimit:20, histOffset:0,
   filters:{agent_code:"", agent_name:"", metric:"", severity:"", status:"", rule_id:""},
   mock:new MockBackend()
@@ -434,15 +453,18 @@ async function api(method, path, body){
   }else{
     const headers = {"Content-Type":"application/json"};
     if(app.token.trim()) headers["guwpToken"] = app.token.trim();
+    let url = app.baseUrl.replace(/\/+$/,"")+path;
+    if(app.user.trim() && !/[?&]User=/.test(url))
+      url += (url.includes("?") ? "&" : "?") + "User=" + encodeURIComponent(app.user.trim());
     try{
-      const r = await fetch(app.baseUrl.replace(/\/+$/,"")+path,{
+      const r = await fetch(url,{
         method, headers, body: body!==undefined ? JSON.stringify(body) : undefined
       });
       let data; try{ data = await r.json(); }catch{ data = {detail: await r.text()}; }
       res = {status:r.status, body:data};
     }catch(e){ res = {status:0, body:{detail:`无法连接后端：${e.message}`}}; }
   }
-  if(res.status>=400) toast(`HTTP ${res.status} · ${res.body?.detail || "请求失败"}`, "err");
+  if(res.status===0 || res.status>=400) toast(`HTTP ${res.status} · ${res.body?.detail || "请求失败"}`, "err");
   return res;
 }
 
@@ -611,11 +633,12 @@ $("modeSwitch").addEventListener("click", async e=>{
   document.querySelectorAll("#modeSwitch button").forEach(x=>x.classList.toggle("on", x===b));
   $("connBar").classList.toggle("hidden", app.mode!=="live");
   await refreshAll();
-  toast(app.mode==="demo" ? "已切换到演示模式" : "已切换到真实后端，请填写 guwpToken 后连接测试", "ok");
+  toast(app.mode==="demo" ? "已切换到演示模式" : "已切换到真实后端：填 guwpToken（或本地直连填 User=admin）后点连接测试", "ok");
 });
 $("btnConnect").onclick = async ()=>{
   app.baseUrl = $("baseUrl").value.trim();
   app.token = $("token").value.trim();
+  app.user = ($("userCode")?.value || "").trim();
   const res = await api("GET", "/api/alerts/config");
   if(res.status===200){ toast("连接成功，已加载真实后端数据", "ok"); await refreshAll(); }
 };
@@ -671,8 +694,21 @@ $("btnNewRule").onclick = async ()=>{
   const res = await api("GET", "/api/alerts/rules");
   if(res.status<400) ruleForm(null, true, res.body?.data?.version ?? rulesVer);
 };
+$("btnTestRules").onclick = async ()=>{
+  const res = await api("POST", "/api/alerts/rules/test");
+  if(res.status>=400) return;
+  const d = res.body?.data || {};
+  $("testCard").classList.remove("hidden");
+  $("testSummary").textContent =
+    `rules_version=${d.rules_version ?? "-"} · data_available=${d.data_available}` +
+    ` · evaluated=${(d.evaluated||[]).length} · fired=${(d.fired||[]).length}` +
+    ` · resolved=${(d.resolved||[]).length} · generated_at=${d.generated_at || "-"}`;
+  $("testJson").textContent = JSON.stringify(d, null, 2);
+  toast(`试跑完成：命中 ${(d.fired||[]).length} 条，恢复 ${(d.resolved||[]).length} 条`, "ok");
+};
+$("btnCloseTest").onclick = ()=> $("testCard").classList.add("hidden");
 $("btnResetRules").onclick = async ()=>{
-  if(!confirm("恢复内置默认 9 条规则？当前自定义规则将被覆盖。")) return;
+  if(!confirm("恢复内置默认 8 条规则？当前自定义规则将被覆盖。")) return;
   const res = await api("POST", `/api/alerts/rules/reset?expected_version=${rulesVer}`);
   if(res.status<400){ toast("已恢复内置默认规则","ok"); await refreshAll(); }
 };

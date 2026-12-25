@@ -29,13 +29,13 @@ openspec/
 
 - SDK：固定基线 `bocomagent==1.3.1`、`agentscope==2.0.11`（`BocomAgentFramework` tag `v1.3.1`）；`wheels/` 内的 whl 随仓库提交并需与基线 tag 一致，或通过 `BOCOM_WHEEL_INDEX` 注入私有源。升级 SDK 需单独变更并回归 `adapters/bocomagent`。
 - 实施顺序：环境 → 契约 → 能力 → 割接；按条目推进，进度以 `tasks.md` 勾选为准。
-- 存储：与 SDK 一致使用 OceanBase（MySQL 模式，本地 `quay.io/oceanbase/oceanbase-ce:4.4.2-lts` / 2881），生产切换只改连接配置；Redis 6379 + `mock/start.sh --all`。SDK 运行态库 `bocomagent`（`OB_MYSQL_*`）、平台管理端库 `bocomadp`（`BOCOMADP_DB_*`，`platform_*` 表），同一实例各自维护。SDK 1.3.1 的 `DATETIME(6) DEFAULT (now())` 在 OceanBase 4.4 非法，由 `src/bocomadp/adapters/bocomagent/oceanbase_ddl.py` 在 `infra.boot` 前注册 DDL 兼容（不改 whl）。配置以 `bocom-starter/src/micro_config/.env.local` 为准，本地手册旧段落不作为依据。
+- 存储：与 SDK 一致使用 OceanBase（MySQL 模式，本地 `quay.io/oceanbase/oceanbase-ce:4.4.2-lts` / 2881），生产切换只改连接配置；Redis 6379 + `mock/start.sh --all`。SDK 运行态库 `bocomagent`（`OB_MYSQL_*`）、平台管理端库 `bocomadp`（`BOCOMADP_DB_*`，`platform_*` 表），同一实例各自维护。SDK 1.3.1 的 `DATETIME(6) DEFAULT (now())` 在 OceanBase 4.4 非法，由 `src/bocomadp/adapters/bocomagent/oceanbase_ddl.py` 在 `infra.boot` 前注册 DDL 兼容（不改 whl）。配置以 `runtime/micro_config/.env.sit`（测试）/ `.env.prd`（生产）为真实源，按 `ENV` 自动选择；不再提供 local 配置，本地手册旧段落不作为依据。
 - 范围外：TTS、渠道 Channel、行内真实基础设施与微应用通道联调。
 
 ## 本仓库的迁移红线
 
 - 目标 SDK 以 whl 形式消费；不改 whl 内路由、中间件、装配时序，不改框架运行态与 6 张管理态表结构。
-- 企业能力通过 `agent_configs/`、`models/*.yaml`、`.env.local`、`src/tools/*.py`、`src/plugins/`、`src/middlewares/` 等允许扩展点接入。
+- 企业能力通过 `agent_configs/`、`models/*.yaml`、`runtime/micro_config/.env.sit|.env.prd`、`src/tools/*.py`、`src/plugins/`、`src/middlewares/` 等允许扩展点接入。
 - 任何脱离 `app.main` 的自定义装配必须先调用 `patch_toolkit()`，并断言 `agent_factories > 0`。
 - SDK 固定 1.3.1 基线；升级用 `deploy/Dockerfile.sdk-update` 替换 whl，升级后回归 `src/bocomadp/adapters/bocomagent` 与 `tests/test_sdk_boundary.py`。
 - 发布分支已完成 MCP 2.x 改造，禁止重复实施。
@@ -48,33 +48,34 @@ openspec/
 - 生产服务以运行已发布智能体为主：工作台仍用同一个内置 `_agent-creator`，但后端按部署参数把它注册为「流程介绍助手」，只介绍平台流程并引导用户去测试环境「智能体开发」，不创建智能体；调试池只供审核员偶发调试。正式业务流量全部走已发布智能体的业务池。
 - 工作台助手由部署参数 `ENV=prd` 在后端换配置实现，前端页面不变，代码内不拆第二套环境逻辑。
 
-### 两类沙箱池（按发布状态分流，非按环境分流）
-- 会话创建时判定一次目标池归属并写入 `session_targets`：已发布智能体/启用编排 → 业务池（配置 owner = `agent_code` 或 `orchestration:{intent_type}`）；未发布智能体的开发调试 → 用户级固定调试池（配置 owner = `debug:{user}`）。该 owner 是**配置归属键**（不含用户维度），供审核员按目标配置并发与运行时热层读取。
+### 两类沙箱池（按会话模式与市场发布状态分流，非按环境分流）
+- 会话创建时判定一次目标池归属并写入 `session_targets`，智能体与编排规则一致：调试会话（请求头 `X-Adp-Session-Mode: debug`，运行开发列表当前配置版本）→ 用户级固定调试池（配置 owner = `debug:{user}`），仅所有者与审核员/管理员可调用，即使目标已发布也不占业务池；正式会话仅在市场发布版本（审批通过即写入 `status=published` 市场行）经对话/接口调用时 → 业务池（配置 owner = `agent_code` 或 `orchestration:{intent_type}`），未发布目标返回 403。智能体列表的「版本」列始终只是配置版本，与真实发布对外无关。该 owner 是**配置归属键**（不含用户维度），供审核员按目标配置并发与运行时热层读取。
 - 生产环境平台常驻引导助手关闭 workspace（`config.workspace=null`），直接在后端容器的智能体池运行，不创建沙箱/池容器，也不占调试池；测试环境的智能体工厂仍需要 workspace。
 - 业务池物理沙箱按 `user::owner` 隔离（对齐原平台 `hash(user::agent)`）：同一用户同一 agent/编排的会话落到各自的 PVC 与池 Pod，不同用户同智能体物理隔离；同用户同目标的多会话按 `session_id` 哈希复用池内 Pod，一个容器可同时服务该用户的多个会话。智能体级 skills/.mcp 仍按裸 `agent_id` 跨用户共享。删除智能体/编排按裸 owner 标签清理该目标下所有用户的池资源。
 - `max_active_pods` 是「单用户单目标池」的容器数上限（非全目标全局共享数），由审核员/管理员在并发配置中控制，审批通过后生效。未审核智能体不占业务池，统一走调试池。
 - 业务池有总容器配额（默认 15，`ADP_BUSINESS_POOL_MAX_ACTIVE_PODS` / 运维管理 `business_pool_max_active_pods`），作为**审核期预算**：已配置业务目标的 `max_active_pods` 之和不得超过总上限，超额时拒绝保存并发配置/发布审批；运行时池按需创建、空闲回收，不因达到预算而硬拒绝用户会话；剩余容量作为空闲预留等待新场景审批分配，不预先启动空容器。
 - 调试池大小与对话并发在运维管理配置（`debug_pool_max_active_pods` / `debug_pool_max_running`，环境变量为默认回退），不随开发者创建的智能体数量增长；同一用户调试会话共享池、目录级隔离，不同用户强隔离；测试环境可按需调大调试池，生产环境保持较小用于审核员偶发调试。
-- 并发闸机为用户→目标→全局三维原子占位，单用户上限不得大于全局上限，0 表示不限。
+- 单容器会话上限（`per_user_sessions` / `ADP_PER_USER_SESSIONS`，默认 3，0 表示不限）：同一用户同一智能体在单个容器内的会话数上限，满上限后新会话跳过粘滞复用、分配到另一个容器（受该智能体 `containers` 容器配额约束）；消息入口不做用户级并发限流；前端暂不开放调整该参数。
 
 ### 职责角色（platform_roles 为真源）
 - 身份只有管理员、审核员、普通用户三类，每个用户只选一个身份；普通用户无角色记录。
-- `admin`：分配/回收角色（含增删审核员），隐含全部权限（含审核员权限）；末位 admin 受保护。
+- `admin`：分配/回收角色（含增删审核员），隐含全部权限（含审核员权限）；默认账号 `admin` 始终为管理员、不可降级或删除，其余管理员可调整，最终只需保留 `admin`。
 - `reviewer`：发布/删除审批，可查看他人智能体用于审核；同时具备运维（并发配置、限额、池容量）、精品上架与模板收录权限。
 - 权限管理页：列表只展示已分配特殊角色（管理员/审核员）的用户并支持账号/登录名/姓名搜索；行内身份管理员/审核员二选一；“添加用户”由服务端按账号/登录名/姓名搜索已登记普通用户（限制返回条数，不拉取全量用户）并提升为管理员或审核员；清空角色恢复普通用户并从列表移除；普通用户首次登录自动登记，因此可被搜索添加。
 - 测试环境普通用户与开发者能力一致（都可创建/调试自己的智能体）；生产环境不露出开发类菜单，开发统一回测试环境完成，差异由部署参数控制。
 - 权限口径：模板收录与配置包导入仅审核员/管理员可用（模板“使用”对所有登录用户开放）；配置导出按智能体 owner 校验，普通用户可导出本人智能体，审核员/管理员可导出任意智能体。
 
 ### 身份认证与用户登记
-- 平台请求身份只认 SDK AuthMiddleware 从 `guwpToken` 解析并写入 `request.state.user` 的可信主体；无 token/过期/无效返回 401，前端提示刷新重新获取令牌；不再信任 `X-User-ID`，`?User=` 不再作为登录方式。
+- 平台请求身份优先取 SDK AuthMiddleware 从 `guwpToken` 解析并写入 `request.state.user` 的可信主体；不再信任 `X-User-ID`。SDK 对 `?User=` 仍按匿名处理；`require_authenticated` 在无令牌时允许 `?User=<userCode>` 直连登录（如 `?User=admin`，测试与生产均保留该管理入口，有效 guwpToken 始终优先）；两者都无则返回 401，前端提示刷新重新获取令牌。
 - 首次用有效 `guwpToken` 登录（前端启动调用 `my-role`）自动登记 `platform_users`，并从 GUWP `queryUserInfo` 补全真实 `userName`（失败才回退 loginName）；普通用户即可在权限管理页被搜索并分配身份。
-- 冷启动引导管理员由部署参数 `BOCOMADP_BOOTSTRAP_ADMIN` 指定真实 GUWP userCode（本地默认 `zhenggong`），不再硬编码不可登录的 `admin`。
+- 冷启动除默认 `admin` 外，另按部署参数 `BOCOMADP_BOOTSTRAP_ADMIN` 种入真实 GUWP userCode 作为引导管理员（本地默认 `zhenggong`），保证可用令牌登录后即有管理员权限。
 
 ### 智能体上线流程（测试开发 → 生产上架）
 1. 测试服务：开发者创建并调试智能体，开发完成后导出配置。
 2. 导出包内容 = SDK 原生配置（agent_config + skills/tools 绑定，经 SDK `/api/manage/agents/export`）+ 平台侧发布档案 + 并发配置；SDK 配置原样透传，平台信息由平台层附加。
 3. 生产服务：审核员一键导入配置包 → SDK 配置落库、平台信息入待发布草稿态；**导入不等于上架**。
-4. 审核员在审核页批准发布审批后，智能体才进入 `published`、进入市场/工作台，并落默认并发配置；导入后的并发/池配置在批准时生效。
+4. 审核员在审核页批准发布审批后，智能体才进入 `published`、进入市场/工作台，并落默认并发配置；导入后的并发/池配置在批准时生效。审批通过同时追加一个新版本并标记为正式对外版本，历史版本记录全部保留。
+5. 版本双轨：智能体开发列表的「版本」列可切换开发态版本（只影响调试窗口，不碰正式版本指针）；运维管理「版本管理」控制市场/外部接口正式对外版本。未发布或开发态与正式版本不一致时，该智能体处于调试态，仅所有者与审核员/管理员可在调试窗口调用，外部接口直接调用返回 403。
 5. 审核员可再从已发布智能体中挑选上架「平台精品」，供公开使用。
 
 ### 容量与扩容

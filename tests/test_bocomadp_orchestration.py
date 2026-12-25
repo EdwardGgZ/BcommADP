@@ -394,16 +394,7 @@ class TestAgentFactory(unittest.TestCase):
                     client, repository=self.repo
                 ),
             ),
-            patch.object(agent_factory, "record_first_version", return_value=None),
         ]
-
-        async def record_version(code: str) -> None:
-            return None
-
-        self.record_version = record_version
-        self._patches[-1] = patch.object(
-            agent_factory, "record_first_version", side_effect=record_version
-        )
         for item in self._patches:
             item.start()
 

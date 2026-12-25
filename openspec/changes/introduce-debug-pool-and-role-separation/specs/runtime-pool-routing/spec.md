@@ -2,8 +2,8 @@
 
 ## ADDED Requirements
 
-### Requirement: 会话目标按发布状态绑定池归属
-系统 MUST 在创建会话时判定运行目标的池归属类别，并把结果持久化到会话绑定，供后续 workspace 解析使用。
+### Requirement: 会话目标按会话模式与市场发布状态绑定池归属
+系统 MUST 在创建会话时判定运行目标的池归属类别，并把结果持久化到会话绑定，供后续 workspace 解析使用。仅市场发布版本经正式对话或接口调用可占业务池；调试窗口运行智能体列表的配置版本，始终占调试池。
 
 #### Scenario: 未发布智能体的调试会话绑定调试池
 - GIVEN 智能体 `demo` 未通过发布审批
@@ -11,10 +11,16 @@
 - THEN 会话绑定记录 `pool_class=debug`、`pool_owner=debug:{创建者}`
 - AND 该用户所有未发布智能体的调试会话共享同一 pool_owner
 
-#### Scenario: 已发布智能体绑定业务池
-- GIVEN 智能体 `prod_agent` 已在市场 published
-- WHEN 创建以 `prod_agent` 为目标的会话
+#### Scenario: 已发布智能体经正式对话或接口绑定业务池
+- GIVEN 智能体 `prod_agent` 已在市场 published，且当前配置与正式版本一致
+- WHEN 创建以 `prod_agent` 为目标的正式会话（无 `X-Adp-Session-Mode: debug` 请求头）
 - THEN 会话绑定记录 `pool_class=business`、`pool_owner=prod_agent`
+
+#### Scenario: 已发布智能体从开发列表点击调试绑定调试池
+- GIVEN 智能体 `prod_agent` 已在市场 published
+- WHEN 开发列表「调试」入口创建携带 `X-Adp-Session-Mode: debug` 请求头的会话
+- THEN 仅智能体所有者与审核员/管理员可创建该会话
+- AND 会话绑定记录 `pool_class=debug`、`pool_owner=debug:{创建者}`，不占业务池
 
 #### Scenario: 生产环境引导助手不创建沙箱容器
 - GIVEN 生产环境工作台内置助手 `_agent-creator` 配置为 `config.workspace=null`
@@ -22,10 +28,16 @@
 - THEN 会话不创建沙箱/池容器，智能体在后端容器运行
 - AND 会话绑定不落入用户级调试池
 
-#### Scenario: 编排会话绑定编排业务池
-- GIVEN 编排 `TASK.DECOMPOSE` 处于启用状态
-- WHEN 创建携带该编排目标的会话
+#### Scenario: 已发布编排经正式对话或接口绑定编排业务池
+- GIVEN 编排 `TASK.DECOMPOSE` 发布审批通过并已在市场 published
+- WHEN 创建携带该编排目标的正式会话（无 `X-Adp-Session-Mode: debug` 请求头）
 - THEN 会话绑定 `pool_class=business`、`pool_owner=orchestration:TASK.DECOMPOSE`
+
+#### Scenario: 已发布编排从调试入口绑定调试池
+- GIVEN 编排 `TASK.DECOMPOSE` 已在市场 published
+- WHEN 编排编辑页调试窗口创建携带 `X-Adp-Session-Mode: debug` 请求头的会话
+- THEN 仅编排所有者与审核员/管理员可创建该会话
+- AND 会话绑定 `pool_class=debug`、`pool_owner=debug:{创建者}`，不占业务池
 
 ### Requirement: workspace 池归属解析读会话绑定
 系统 MUST 在解析 workspace 池/PVC 归属键时，优先使用会话绑定中的 `pool_owner`；无绑定或绑定无 pool_owner 时回退现有 owner 推导逻辑。

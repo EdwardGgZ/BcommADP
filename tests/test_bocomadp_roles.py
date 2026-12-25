@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -79,6 +80,22 @@ class RoleModelTests(unittest.TestCase):
             return await identity.user_roles("nobody")
 
         self.assertEqual(_run(scenario), ["user"])
+
+    def test_default_admin_and_bootstrap_admin_are_seeded(self) -> None:
+        async def scenario():
+            with patch.dict(os.environ, {"BOCOMADP_BOOTSTRAP_ADMIN": "zhenggong"}):
+                await identity.ensure_default_roles()
+                await identity.ensure_default_roles()
+                return (
+                    await identity.user_roles("admin"),
+                    await identity.user_roles("zhenggong"),
+                    await identity._stored_roles("admin"),
+                )
+
+        admin_roles, bootstrap_roles, stored = _run(scenario)
+        self.assertEqual(admin_roles, list(identity.ALL_ROLES))
+        self.assertEqual(bootstrap_roles, list(identity.ALL_ROLES))
+        self.assertIn(identity.ROLE_ADMIN, stored)
 
 
 class RoleApiTests(unittest.TestCase):
@@ -184,6 +201,62 @@ class RoleApiTests(unittest.TestCase):
                 json={"roles": []},
             )
             self.assertEqual(cleared.status_code, 409)
+
+        self._run(scenario)
+
+    def test_only_admin_is_retained_and_other_admins_are_removable(self) -> None:
+        async def scenario(client, repo):
+            headers = {"X-User-ID": "admin"}
+            promoted = await client.put(
+                "/api/agent/roles/zhenggong",
+                headers=headers,
+                json={"roles": ["admin"]},
+            )
+            self.assertEqual(promoted.status_code, 200)
+
+            demoted = await client.put(
+                "/api/agent/roles/admin",
+                headers=headers,
+                json={"roles": ["reviewer"]},
+            )
+            self.assertEqual(demoted.status_code, 409)
+
+            removed = await client.delete(
+                "/api/agent/roles/zhenggong", headers=headers
+            )
+            self.assertEqual(removed.status_code, 200)
+            self.assertEqual(
+                await identity.user_roles("admin"), list(identity.ALL_ROLES)
+            )
+            self.assertEqual(await identity.user_roles("zhenggong"), ["user"])
+
+        self._run(scenario)
+
+    def test_query_user_login_kept_in_production(self) -> None:
+        async def scenario(client, repo):
+            roles = await client.get("/api/agent/roles?User=admin")
+            self.assertEqual(roles.status_code, 200)
+            self.assertIn(
+                "admin", {row["user_code"] for row in roles.json()["items"]}
+            )
+            mine = await client.get("/api/agent/market/my-role?User=admin")
+            self.assertEqual(mine.status_code, 200)
+            self.assertEqual(mine.json()["userCode"], "admin")
+            self.assertIn("admin", mine.json()["roles"])
+
+            with patch.dict(os.environ, {"ENV": "prd"}):
+                in_prd = await client.get("/api/agent/market/my-role?User=admin")
+                self.assertEqual(in_prd.status_code, 200)
+                self.assertEqual(in_prd.json()["userCode"], "admin")
+                # guwpToken 解析出的可信主体优先于 ?User=
+                trusted = await client.get(
+                    "/api/agent/market/my-role?User=admin",
+                    headers={"X-User-ID": "zhenggong"},
+                )
+                self.assertEqual(trusted.json()["userCode"], "zhenggong")
+
+            unauthenticated = await client.get("/api/agent/market/my-role")
+            self.assertEqual(unauthenticated.status_code, 401)
 
         self._run(scenario)
 

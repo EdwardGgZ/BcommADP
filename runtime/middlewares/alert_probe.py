@@ -108,16 +108,19 @@ class AlertProbeMiddleware(MiddlewareBase):
             return
         self._gauge(module.KIND_LOOP_UTILIZATION, cur_iter / max_iters)
 
-    def _inspect_event(self, item: Any) -> bool:
-        """检查事件：返回是否为"内容事件"；命中超限则记一次告警信号。"""
+    def _inspect_event(self, item: Any) -> tuple[bool, bool]:
+        """检查事件：返回 ``(是否为内容事件, 是否触及最大 loop 次数)``。
+
+        SDK 超限时会同时发出 ``ExceedMaxItersEvent`` 与 ``ReplyEndEvent``，
+        由 :meth:`on_reply` 按 reply 去重，保证一次超限只计一次。
+        """
         event_type = str(getattr(item, "type", "") or "")
         reason = getattr(item, "finished_reason", "")
         reason_text = str(getattr(reason, "value", reason) or "")
-        if reason_text == _EXCEED_MAX_ITERS or event_type == "EXCEED_MAX_ITERS":
-            module = _signals()
-            if module is not None:
-                self._counter(module.KIND_LOOP_EXCEEDED)
-        return event_type in _CONTENT_EVENT_TYPES
+        exceeded = (
+            reason_text == _EXCEED_MAX_ITERS or event_type == "EXCEED_MAX_ITERS"
+        )
+        return event_type in _CONTENT_EVENT_TYPES, exceeded
 
     # ── 钩子 ───────────────────────────────────────────────────
     async def on_reply(
@@ -128,9 +131,17 @@ class AlertProbeMiddleware(MiddlewareBase):
     ) -> AsyncGenerator:
         started = time.monotonic()
         first_token_done = False
+        loop_exceeded_reported = False
+        # 每个 reply 只上报一次 loop 进度，避免流式增量逐事件打 Redis
+        self._emit_loop_progress(agent)
         try:
             async for item in next_handler(**input_kwargs):
-                is_content = self._inspect_event(item)
+                is_content, is_exceeded = self._inspect_event(item)
+                if is_exceeded and not loop_exceeded_reported:
+                    loop_exceeded_reported = True
+                    module = _signals()
+                    if module is not None:
+                        self._counter(module.KIND_LOOP_EXCEEDED)
                 if is_content and not first_token_done:
                     first_token_done = True
                     module = _signals()
@@ -139,7 +150,6 @@ class AlertProbeMiddleware(MiddlewareBase):
                             module.KIND_FIRST_TOKEN_LATENCY_MS,
                             (time.monotonic() - started) * 1000.0,
                         )
-                self._emit_loop_progress(agent)
                 yield item
         except Exception:  # noqa: BLE001 - 观测件不吞业务异常
             raise

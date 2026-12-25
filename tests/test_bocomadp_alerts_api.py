@@ -72,7 +72,7 @@ class AlertsApiTests(unittest.TestCase):
         data = resp.json()["data"]
         self.assertEqual(data["version"], 1)
         self.assertIn("concurrency_utilization", data["available_metrics"])
-        self.assertEqual(len(data["rules"]), 9)
+        self.assertEqual(len(data["rules"]), 8)
 
     def test_create_rule_201_then_duplicate_409(self) -> None:
         payload = {
@@ -170,7 +170,7 @@ class AlertsApiTests(unittest.TestCase):
             params={"expected_version": deleted.json()["data"]["version"]},
         )
         self.assertEqual(reset.status_code, 200)
-        self.assertEqual(len(reset.json()["data"]["rules"]), 9)
+        self.assertEqual(len(reset.json()["data"]["rules"]), 8)
 
     def test_rules_test_is_dry_run(self) -> None:
         resp = _call("POST", "/api/alerts/rules/test")

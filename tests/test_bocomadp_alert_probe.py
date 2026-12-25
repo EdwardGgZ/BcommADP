@@ -109,6 +109,54 @@ class AlertProbeTests(unittest.TestCase):
             ("loop_exceeded", "agent:agent-1"), self.signals.counters
         )
 
+    def test_on_reply_counts_exceed_max_iters_once(self) -> None:
+        """SDK 同时发 ExceedMaxItersEvent 与 ReplyEndEvent，一次超限只计一次。"""
+        events = [
+            SimpleNamespace(type="EXCEED_MAX_ITERS"),
+            SimpleNamespace(type="REPLY_END", finished_reason="exceed_max_iters"),
+        ]
+
+        async def next_handler(**_kwargs):
+            for event in events:
+                yield event
+
+        async def run():
+            return [
+                item
+                async for item in self.middleware.on_reply(_agent(), {}, next_handler)
+            ]
+
+        asyncio.run(run())
+        exceeded = [
+            item for item in self.signals.counters if item[0] == "loop_exceeded"
+        ]
+        self.assertEqual(len(exceeded), 1)
+
+    def test_loop_progress_emitted_once_per_reply(self) -> None:
+        """流式增量不逐事件上报 loop 进度，每个 reply 只上报一次。"""
+        events = [
+            SimpleNamespace(type="TEXT_BLOCK_DELTA"),
+            SimpleNamespace(type="TEXT_BLOCK_DELTA"),
+            SimpleNamespace(type="TEXT_BLOCK_DELTA"),
+            SimpleNamespace(type="REPLY_END", finished_reason="completed"),
+        ]
+
+        async def next_handler(**_kwargs):
+            for event in events:
+                yield event
+
+        async def run():
+            return [
+                item
+                async for item in self.middleware.on_reply(_agent(), {}, next_handler)
+            ]
+
+        asyncio.run(run())
+        progress = [
+            item for item in self.signals.gauges if item[0] == "loop_utilization"
+        ]
+        self.assertEqual(len(progress), 1)
+
     def test_on_acting_records_tool_failure_and_reraises(self) -> None:
         async def next_handler(**_kwargs):
             raise RuntimeError("tool boom")

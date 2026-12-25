@@ -4,10 +4,11 @@
 
 ### 判定点与数据模型
 - 会话创建中间件 `ChatConcurrencyGuard._handle_session_create` 是唯一收口：请求头 `X-Adp-Orchestration-Id` 或 body `agentCode` 解析目标后，在转发成功、写入 `session_targets` 时判定一次 `pool_class`。
-- 判定规则：
-  - 编排目标（`orchestration`）→ `pool_class=business`，`pool_owner=owner_key(orchestration, code)`；
-  - 智能体目标且 `is_agent_published(code)` 为真 → `pool_class=business`，`pool_owner=code`；
-  - 智能体目标未发布 → `pool_class=debug`，`pool_owner=debug:{user_id}`（user 来自请求头，空则 anonymous）。
+- 会话模式由请求头 `X-Adp-Session-Mode: debug` 显式标识（开发列表「调试」/编辑页传入），运行开发列表当前配置版本；缺省为正式会话，仅市场发布版本可调用。智能体与编排规则一致，智能体列表的「版本」列只是配置版本，与正式对外发布无关。
+- 判定规则（智能体与编排统一走 `is_target_published(target_type, code)`，审批通过即写市场 `status=published` 行，不另建版本模型）：
+  - 会话模式为 `debug` → `pool_class=debug`，`pool_owner=debug:{user_id}`（按所有者/审核员校验身份，即使已发布也不占业务池）；
+  - 正式会话且 `is_target_published(target_type, code)` 为真 → `pool_class=business`，`pool_owner=owner_key(target_type, code)`；
+  - 正式会话未发布 → 403（仅所有者/审核员可在调试窗口调用）。
 - 结果写入 `session_targets` 行的 `payload`（`pool_class` / `pool_owner`），不改表结构（payload 是 JSON 列）。新增 `session_targets.resolve_pool_owner(session_id)` 读取，带 30s 进程缓存；读取失败回退 `None`，由调用方按业务 owner 处理。
 
 ### workspace 归属：配置键与物理键分离

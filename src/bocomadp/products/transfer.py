@@ -140,6 +140,13 @@ async def import_config(package: Any, *, operator: str) -> dict[str, Any]:
         for key, value in data.items()
         if key not in ("format", "version", PLATFORM_KEY)
     }
+    from .tool_names import normalize_tool_name
+
+    for item in sdk_package.get("agents") or []:
+        if isinstance(item, dict) and isinstance(item.get("local_tools"), list):
+            item["local_tools"] = [
+                normalize_tool_name(name) for name in item["local_tools"]
+            ]
     segment = data.get(PLATFORM_KEY) or {}
 
     import_result = await _manage_client().import_agents(

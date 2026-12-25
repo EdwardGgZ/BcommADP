@@ -72,17 +72,28 @@ class _FakeManageClient:
 class _FakeHub:
     def __init__(self, raw: bytes) -> None:
         self.raw = raw
+        self.login_names: list[str] = []
 
     async def download_archive(
-        self, name: str, *, namespace_slug="Global", channel="", version=None
+        self,
+        name: str,
+        *,
+        namespace_slug="Global",
+        channel="",
+        version=None,
+        login_name="",
     ) -> tuple[str, bytes]:
+        self.login_names.append(login_name)
         return "zip", self.raw
 
 
-def _session(user_id: str):
+def _session(user_id: str, login_name: str | None = None):
     class _Ctx:
         def user_id(self) -> str:
             return user_id
+
+        def login_name(self) -> str:
+            return user_id if login_name is None else login_name
 
     return _Ctx()
 
@@ -99,7 +110,9 @@ class SkillToolsTests(unittest.TestCase):
         self._patches = [
             patch.object(skill_tools, "_service", return_value=self.service),
             patch.object(
-                skill_tools, "get_session_context", return_value=_session("alice")
+                skill_tools,
+                "get_session_context",
+                return_value=_session("alice", "oa_alice"),
             ),
         ]
         for item in self._patches:
@@ -189,6 +202,7 @@ class SkillToolsTests(unittest.TestCase):
         self.assertTrue(installed["success"])
         self.assertTrue(installed["skill"]["private"])
         self.assertEqual(self.client.created, [])
+        self.assertEqual(self.service._hub.login_names, ["oa_alice"])
         records = asyncio.run(
             self.repo.list("skills", filters={"user_id": "alice", "name": "hub-skill"})
         )

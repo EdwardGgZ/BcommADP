@@ -25,6 +25,8 @@ _NON_AGENT_PREFIXES = (
     "slot:",
 )
 _OWNER_THROTTLE_SUFFIXES = (":quota", ":capacity")
+#: 精确匹配的非智能体 scope（调试池 owner 恰为 ``debug``，不是智能体标识）
+_NON_AGENT_SCOPES = frozenset({"global", "debug"})
 
 
 def agent_code_of(scope: str) -> str:
@@ -38,7 +40,7 @@ def agent_code_of(scope: str) -> str:
         if ":tool:" in rest:
             rest = rest.split(":tool:", 1)[0]
         return rest
-    if text.startswith(_NON_AGENT_PREFIXES):
+    if text in _NON_AGENT_SCOPES or text.startswith(_NON_AGENT_PREFIXES):
         return ""
     # 槽位拒绝 scope 形如 {owner}:quota / {owner}:capacity
     for suffix in _OWNER_THROTTLE_SUFFIXES:

@@ -174,6 +174,14 @@ async def resolve_session_target(
     return (binding[0], binding[1])
 
 
+def cached_pool_owner(session_id: str) -> str:
+    """仅读进程内缓存的池归属键；不触发真源查询，供消息热路径使用。"""
+    cached = _cache.get(str(session_id or "").strip())
+    if cached is not None and cached[0] > time.monotonic() and cached[1]:
+        return cached[1][3]
+    return ""
+
+
 async def resolve_pool_owner(session_id: str) -> str:
     """读取会话绑定的池归属键；无绑定或无 pool_owner 时返回空串。"""
     binding = await _resolve_binding(session_id)

@@ -54,8 +54,8 @@
     MOCK_ELLM_TTL_MS / MOCK_ELLM_INVALID_FIRST / MOCK_ELLM_TIMEOUT
     MOCK_ELLM_ALWAYS_EXPIRED（1/true/yes/on 开启）
 
-安全提示：DEFAULT_UPSTREAM_KEY 仅为本地联调内置，共享/生产环境请用
-`--upstream-key` 或 MOCK_ELLM_UPSTREAM_KEY 覆盖，不要提交真实 key。
+安全提示：内部真实模型 key 不内置在源码中，必须通过 `--upstream-key` 或
+MOCK_ELLM_UPSTREAM_KEY 注入，不要提交真实 key。
 
 依赖：fastapi、uvicorn、httpx（后端 requirements 已包含）
 """
@@ -77,9 +77,9 @@ from starlette.datastructures import UploadFile
 
 # 行内平台下发给调用方的 mock api-key（可通过 --key / MOCK_ELLM_KEY 覆盖）
 DEFAULT_KEY = "sk-8059312575e94fe1b701a18112e5a373"
-# internal：真实模型端点与凭证（对外不可见）
+# internal：真实模型端点与凭证（对外不可见；凭证不内置，由环境/参数注入）
 DEFAULT_UPSTREAM = "https://api.deepseek.com"
-DEFAULT_UPSTREAM_KEY = "sk-d951deec7e734178b569aa0b6c34375e"
+DEFAULT_UPSTREAM_KEY = ""
 DEFAULT_UPSTREAM_MODEL = "deepseek-flash"
 DEFAULT_TTL_MS = 1_500_000  # 25 分钟
 DEFAULT_PORT = 9200
@@ -704,6 +704,11 @@ def _parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = _parse_args()
+    if not (args.upstream_key or "").strip():
+        raise SystemExit(
+            "缺少内部真实模型 api-key：请设置 MOCK_ELLM_UPSTREAM_KEY 或传入 "
+            "--upstream-key"
+        )
     cfg.key = args.key
     cfg.upstream = (args.base_url or DEFAULT_UPSTREAM).strip()
     cfg.upstream_key = args.upstream_key

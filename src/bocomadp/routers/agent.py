@@ -81,6 +81,21 @@ def _as_http_error(exc: Exception) -> HTTPException:
     raise exc
 
 
+def _with_skill_display_names(profile: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(profile, dict):
+        return profile
+    from ..products.tool_names import skill_display_name
+
+    skills = []
+    for item in profile.get("skills") or []:
+        if isinstance(item, dict):
+            code = str(item.get("skill_code") or item.get("skillCode") or "")
+            skills.append({**item, "display_name": skill_display_name(code)})
+        else:
+            skills.append(item)
+    return {**profile, "skills": skills}
+
+
 def _scene_code(payload: dict[str, Any]) -> str:
     try:
         return normalize_scene_code(payload.get("scene_code"))
@@ -210,9 +225,10 @@ async def get_agent_profile(agent_code: str, request: Request) -> dict[str, Any]
     """读取 SDK profile：基础配置 + 四块配置 + 技能/工具绑定。"""
     await _require_owner(agent_code, request)
     try:
-        return await _service().get_profile(agent_code)
+        profile = await _service().get_profile(agent_code)
     except (ManageClientError, AgentServiceError) as exc:
         raise _as_http_error(exc) from exc
+    return _with_skill_display_names(profile)
 
 
 @router.put("/{agent_code}/profile")
@@ -220,17 +236,20 @@ async def update_agent_profile(
     agent_code: str, payload: dict[str, Any], request: Request
 ) -> dict[str, Any]:
     """按 SDK profile 语义写配置块、技能或工具绑定。"""
-    await _require_owner(agent_code, request)
+    operator, _ = await _require_owner(agent_code, request)
     try:
-        return await _service().update_profile(agent_code, payload)
+        result = await _service().update_profile(agent_code, payload)
     except (ManageClientError, AgentServiceError) as exc:
         raise _as_http_error(exc) from exc
+    return result
 
 
 @router.get("/{agent_code}/skills")
 async def list_agent_skills(agent_code: str, request: Request) -> dict[str, Any]:
     operator, _ = await _require_owner(agent_code, request)
-    profile = await _service().get_profile(agent_code)
+    profile = _with_skill_display_names(
+        await _service().get_profile(agent_code)
+    )
     private_items = await _skill_service().list_bound_private(
         operator, agent_code
     )
@@ -287,6 +306,9 @@ async def bind_agent_tool(
     if not tool_code:
         raise HTTPException(status_code=400, detail="tool_code is required")
     await _require_owner(agent_code, request)
+    from ..products.tool_names import normalize_tool_name
+
+    tool_code = normalize_tool_name(tool_code)
     try:
         await _tool_service().bind(agent_code, tool_code, tool_filter=payload.get("tool_filter"))
     except ManageClientError as exc:
@@ -299,8 +321,10 @@ async def unbind_agent_tool(
     agent_code: str, tool_code: str, request: Request
 ) -> None:
     await _require_owner(agent_code, request)
+    from ..products.tool_names import normalize_tool_name
+
     try:
-        await _tool_service().unbind(agent_code, tool_code)
+        await _tool_service().unbind(agent_code, normalize_tool_name(tool_code))
     except ManageClientError as exc:
         raise _as_http_error(exc) from exc
 
@@ -319,15 +343,12 @@ async def get_agent_scene(agent_code: str, request: Request) -> dict[str, str]:
 async def _after_create(
     agent_code: str, scene_code: str, operator: str
 ) -> None:
-    """创建/复制成功后的平台侧收尾：场景凭证绑定与首版本记录。"""
+    """创建/复制成功后的平台侧收尾：场景凭证绑定。
+
+    未发布智能体处于调试阶段，版本号由发布审批通过时首次产生。
+    """
     if scene_code != UNSCOPED_SCENE:
         await bind_scene(agent_code, scene_code, user_id=operator)
-    try:
-        await _version_service().record_sdk_state(
-            agent_code, scene_code=scene_code
-        )
-    except AgentVersionServiceError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @router.post("")
@@ -418,30 +439,31 @@ async def update_agent(
                 await unbind_scene(agent_code)
             else:
                 await bind_scene(agent_code, scene_code, user_id=operator)
-            await _version_service().record_sdk_state(
-                agent_code, scene_code=scene_code
-            )
         return result
     except (ManageClientError, AgentServiceError, AgentVersionServiceError) as exc:
         raise _as_http_error(exc) from exc
 
 
-@router.post("/{agent_code}/version/record")
-async def record_agent_version(agent_code: str, request: Request) -> dict[str, Any]:
-    """配置更新后按归属场景码记录版本；未绑定 ELLM 凭证则归公开作用域。"""
+@router.get("/{agent_code}/versions")
+async def list_agent_versions(agent_code: str, request: Request) -> dict[str, Any]:
+    """单智能体版本列表与调试态标志，供智能体开发列表与管理页使用。
+
+    版本号只由发布审批通过产生；若当前 SDK 配置与最新正式版本快照不一致，
+    则处于调试态（``debug=True``），不对外提供正式服务。
+    """
     code = _agent_code(agent_code)
     await _require_owner(code, request)
-    agent_code = code
-    scene_code = await resolve_agent_scene_code(agent_code)
-    try:
-        version = await _version_service().record_sdk_state(
-            agent_code, scene_code=scene_code
-        )
-    except AgentVersionServiceError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    service = _version_service()
+    scene_code = await resolve_agent_scene_code(code)
+    published_no = await service.published_version_no(code)
+    active_no = await service.active_version_no(code, scene_code=scene_code)
     return {
-        "recorded": True,
-        "version_no": version["version_no"] if version else None,
+        "agent_code": code,
+        "scene_code": scene_code,
+        "active_version_no": active_no,
+        "published_version_no": published_no,
+        "debug": await service.is_debug_state(code),
+        "items": await service.list_versions(code),
     }
 
 

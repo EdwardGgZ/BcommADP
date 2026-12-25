@@ -7,7 +7,7 @@
 - ``scope=agent`` **整条替换**同 ``rule_id`` 的全局规则，不做字段级合并
   （"阈值用 agent 的、渠道用全局的"这种半合并最容易出 bug）；
 - 例外规则 ``enabled=false`` → 该智能体对该规则显式关闭；
-- 全局维度指标（``concurrency_fail_open``）只能 ``scope=global``。
+- 全局维度指标（``GLOBAL_ONLY_METRICS``，当前为空）只能 ``scope=global``。
 
 存储：平台仓储 ``alert_rules`` 域单行（``id="platform"``），payload 为
 ``{"version": N, "rules": [...]}``。每次写入版本 +1，读取不涨；写入必须带
@@ -72,7 +72,7 @@ class RuleNotFound(RuntimeError):
 
 
 def builtin_rules(settings: AlertingSettings | None = None) -> list[dict[str, Any]]:
-    """内置默认规则：覆盖本期 3 条预警 + 4 条告警（外加闸机被拒与 fail-open）。"""
+    """内置默认规则：覆盖本期 3 条预警 + 5 条告警。"""
     cfg = settings or AlertingSettings.from_env()
     return [
         {
@@ -101,7 +101,7 @@ def builtin_rules(settings: AlertingSettings | None = None) -> list[dict[str, An
         },
         {
             "rule_id": "concurrency_throttled",
-            "name": "并发闸机拒绝请求",
+            "name": "槽位配额拒绝请求",
             "scope": SCOPE_GLOBAL,
             "agent_code": "",
             "metric": "concurrency_throttled",
@@ -109,19 +109,7 @@ def builtin_rules(settings: AlertingSettings | None = None) -> list[dict[str, An
             "threshold": 1,
             "severity": "critical",
             "enabled": True,
-            "description": "窗口内出现并发超限拒绝（用户已受影响）",
-        },
-        {
-            "rule_id": "concurrency_fail_open",
-            "name": "并发闸机限流失效",
-            "scope": SCOPE_GLOBAL,
-            "agent_code": "",
-            "metric": "concurrency_fail_open",
-            "op": ">=",
-            "threshold": 1,
-            "severity": "critical",
-            "enabled": True,
-            "description": "闸机异常导致 fail-open 放行，限流实际失效",
+            "description": "窗口内出现槽位配额/容量拒绝（用户已受影响）",
         },
         {
             "rule_id": "loop_near_limit",

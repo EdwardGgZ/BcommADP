@@ -32,7 +32,6 @@ _BACKGROUND_TASKS: set[asyncio.Task] = set()
 
 # ── 信号种类（采集侧与指标侧共用，避免字符串漂移）────────────────────
 KIND_CONCURRENCY_THROTTLED = "concurrency_throttled"
-KIND_CONCURRENCY_FAIL_OPEN = "concurrency_fail_open"
 KIND_TOOL_CALL_FAILED = "tool_call_failed"
 KIND_KNOWLEDGE_SEARCH_FAILED = "knowledge_search_failed"
 KIND_LOOP_EXCEEDED = "loop_exceeded"
@@ -286,7 +285,6 @@ def reset_local() -> None:
 
 
 __all__ = [
-    "KIND_CONCURRENCY_FAIL_OPEN",
     "KIND_CONCURRENCY_THROTTLED",
     "KIND_FIRST_TOKEN_LATENCY_MS",
     "KIND_KNOWLEDGE_SEARCH_FAILED",

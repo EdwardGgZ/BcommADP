@@ -10,12 +10,18 @@
 
 from __future__ import annotations
 
+import json
+import logging
 from pathlib import Path
 from typing import Any
 
+import httpx
 from fastapi import File, Form, HTTPException, Request, UploadFile
 
 from ..services.search_service import SearchService
+from .enterprise_tools.config.knowledge_space_config import (
+    get_knowledge_space_config,
+)
 from .identity import current_user, platform_router
 from .ownership import (
     OwnershipError,
@@ -25,6 +31,7 @@ from .ownership import (
 from .store import get_product_repository, new_id, now_iso
 
 router = platform_router(prefix="/api/knowledge_bases", tags=["platform-knowledge"])
+logger = logging.getLogger("bocomadp.knowledge")
 
 KB = "knowledge_bases"
 DOC = "knowledge_documents"
@@ -68,6 +75,205 @@ async def supported_types() -> dict[str, Any]:
         "media_types": ["text/plain", "text/markdown", "application/pdf"],
         "extensions": [".txt", ".md", ".pdf", ".docx"],
     }
+
+
+def _gateway_headers(request: Request, user_code: str) -> dict[str, str]:
+    headers = {
+        "Accept": "*/*",
+        "userCode": user_code,
+        "Jumpcloud-Env": "BASE",
+    }
+    state = getattr(request, "state", None)
+    token = str(getattr(state, "guwp_token", "") or "")
+    if not token:
+        token = str(
+            request.headers.get("guwp-token")
+            or request.headers.get("guwptoken")
+            or ""
+        )
+    if token:
+        headers["guwpToken"] = token
+    return headers
+
+
+def _gateway_success(payload: Any, service_name: str) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=502, detail=f"{service_name}返回格式异常")
+    head = payload.get("RSP_HEAD")
+    if isinstance(head, dict) and head:
+        if str(head.get("TRAN_SUCCESS") or "") != "1":
+            detail = str(
+                head.get("TRAN_MSG")
+                or payload.get("RSP_BODY", {}).get("error")
+                or f"{service_name}处理失败"
+            )
+            raise HTTPException(status_code=502, detail=detail)
+    body = payload.get("RSP_BODY")
+    result = body.get("result") if isinstance(body, dict) else None
+    if not isinstance(result, dict):
+        raise HTTPException(status_code=502, detail=f"{service_name}返回格式异常")
+    return result
+
+
+async def _gateway_post(
+    url: str,
+    message: dict[str, Any],
+    *,
+    timeout: float,
+    headers: dict[str, str],
+    service_name: str,
+) -> dict[str, Any]:
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.post(
+                url,
+                headers=headers,
+                files={
+                    "REQ_MESSAGE": (
+                        None,
+                        json.dumps(message, ensure_ascii=False),
+                    )
+                },
+            )
+            response.raise_for_status()
+            payload = response.json()
+    except httpx.HTTPError as exc:
+        logger.warning(
+            "知识空间目录调用失败 url=%s: %s: %s",
+            url,
+            type(exc).__name__,
+            exc,
+        )
+        raise HTTPException(
+            status_code=502, detail=f"{service_name}不可用，请稍后重试"
+        ) from exc
+    except ValueError as exc:
+        logger.warning("知识空间目录响应非 JSON url=%s: %s", url, exc)
+        raise HTTPException(
+            status_code=502, detail=f"{service_name}返回格式异常"
+        ) from exc
+    return _gateway_success(payload, service_name)
+
+
+def _space_view(info: dict[str, Any], category: int | None) -> dict[str, Any]:
+    space_id = str(info.get("spaceId") or info.get("id") or "").strip()
+    raw_category = info.get("spaceCategory")
+    try:
+        category_value = int(raw_category) if raw_category is not None else int(category or 0)
+    except (TypeError, ValueError):
+        category_value = 0
+    return {
+        "spaceId": space_id,
+        "spaceName": str(info.get("spaceName") or info.get("name") or space_id),
+        "spaceDes": str(info.get("spaceDes") or info.get("description") or ""),
+        "spaceCategory": category_value,
+        "belongOrgName": str(info.get("belongOrgName") or ""),
+        "createTime": info.get("createTime"),
+        "updateTime": info.get("updateTime"),
+    }
+
+
+@router.get("/spaces")
+async def list_knowledge_spaces(
+    request: Request,
+    category: int | None = None,
+    page: int = 1,
+    size: int = 20,
+) -> dict[str, Any]:
+    """代理原平台知识空间目录接口（queryPageKnSpace.do）。"""
+    user_code = current_user(request)
+    config = get_knowledge_space_config()
+    if not config.api_url:
+        raise HTTPException(status_code=503, detail="知识空间目录服务未配置")
+    param: dict[str, Any] = {
+        "userCode": user_code,
+        "pageNum": max(page, 1),
+        "pageSize": max(size, 1),
+        "offSet": 0,
+    }
+    if category is not None:
+        param["spaceCategory"] = category
+    message = {
+        "REQ_HEAD": {"TRAN_PROCESS": "", "TRAN_ID": ""},
+        "REQ_BODY": {"param": param},
+    }
+    result = await _gateway_post(
+        config.api_url,
+        message,
+        timeout=config.timeout,
+        headers=_gateway_headers(request, user_code),
+        service_name="知识空间目录服务",
+    )
+    raw_items = result.get("data") if isinstance(result.get("data"), list) else []
+    items: list[dict[str, Any]] = []
+    for entry in raw_items:
+        info = entry.get("spaceInfo") if isinstance(entry, dict) else None
+        if not isinstance(info, dict):
+            continue
+        view = _space_view(info, category)
+        if view["spaceId"]:
+            items.append(view)
+    try:
+        total = int(result.get("total") or len(items))
+    except (TypeError, ValueError):
+        total = len(items)
+    return {"items": items, "total": total}
+
+
+@router.get("/personal-categories")
+async def list_personal_categories(
+    request: Request,
+    page: int = 1,
+    size: int = 20,
+) -> dict[str, Any]:
+    """代理原平台个人知识分类目录接口（queryCategorysByPage.do）。"""
+    user_code = current_user(request)
+    config = get_knowledge_space_config()
+    if not config.personal_category_api_url:
+        raise HTTPException(status_code=503, detail="个人知识分类目录服务未配置")
+    message = {
+        "REQ_HEAD": {"TRAN_PROCESS": "", "TRAN_ID": ""},
+        "REQ_BODY": {
+            "param": {
+                "userCode": user_code,
+                "pageNum": max(page, 1),
+                "pageSize": max(size, 1),
+                "sourceSystem": "1010",
+                "categoryType": 1,
+            }
+        },
+    }
+    result = await _gateway_post(
+        config.personal_category_api_url,
+        message,
+        timeout=config.timeout,
+        headers=_gateway_headers(request, user_code),
+        service_name="个人知识分类目录服务",
+    )
+    raw_items = result.get("infos") if isinstance(result.get("infos"), list) else []
+    items: list[dict[str, Any]] = []
+    for entry in raw_items:
+        if not isinstance(entry, dict):
+            continue
+        item_id = str(entry.get("id") or entry.get("spaceId") or "").strip()
+        if not item_id:
+            continue
+        items.append(
+            {
+                "spaceId": item_id,
+                "spaceName": str(entry.get("name") or item_id),
+                "spaceDes": str(entry.get("description") or ""),
+                "spaceCategory": 1,
+                "belongOrgName": "",
+                "createTime": entry.get("createTime"),
+                "updateTime": entry.get("updateTime"),
+            }
+        )
+    try:
+        total = int(result.get("total") or len(items))
+    except (TypeError, ValueError):
+        total = len(items)
+    return {"items": items, "total": total}
 
 
 @router.post("/", status_code=201)

@@ -41,7 +41,6 @@ DEBUG_OWNER_PREFIX = f"{DEBUG_OWNER}:"
 CHAT_CONCURRENCY_PREFIX = "agentscope:chat_concurrency:"
 POOL_PREFIX = "agentscope:pool:"
 RUNNING_SLOT_PREFIX = "agentscope:chat_running:"
-USER_RUNNING_PREFIX = "agentscope:chat_running:user:"
 GLOBAL_RUNNING_KEY = "agentscope:chat_running:global"
 
 
@@ -93,10 +92,6 @@ def pool_key(target_type: str, target_code: str) -> str:
 
 def running_slot_key(target_type: str, target_code: str) -> str:
     return f"{RUNNING_SLOT_PREFIX}{owner_key(target_type, target_code)}"
-
-
-def user_running_key(user_id: str) -> str:
-    return f"{USER_RUNNING_PREFIX}{str(user_id or 'anonymous').strip()}"
 
 
 def global_running_key() -> str:
@@ -151,7 +146,6 @@ __all__ = [
     "chat_concurrency_key",
     "pool_key",
     "running_slot_key",
-    "user_running_key",
     "global_running_key",
     "bind_current_orchestration",
     "reset_current_orchestration",

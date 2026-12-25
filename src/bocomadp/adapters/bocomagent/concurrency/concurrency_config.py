@@ -7,7 +7,7 @@
   ``agent_code`` 或编排 ``intent_type``），``payload`` 只有 ``containers``
   （该场景独占容器配额），未配置回退默认 1。
 - 全局真源 ``concurrency_settings`` 单行：``debug_containers``（调试池配额）、
-  ``per_user_sessions``（单用户对话防刷，0=不限）。容器总上限
+  ``per_user_sessions``（单用户单容器会话数上限，0=不限）。容器总上限
   ``max_containers`` 是服务启动时的物理容器数（``ADP_MAX_CONTAINERS``），
   只读，不从平台仓储读取，也不允许平台修改。
 - 唯一容量约束：``debug_containers + Σ场景containers ≤ max_containers``。
@@ -46,7 +46,7 @@ SETTINGS_DOMAIN = "concurrency_settings"
 SETTINGS_ID = "platform"
 # 场景级：一个场景 = 一个并发目标，containers 即该场景独占容器配额。
 FIELD_CONTAINERS = "containers"
-# 全局级：容器总上限 = 物理容器数；调试池配额；单用户对话防刷（0=不限）。
+# 全局级：容器总上限 = 物理容器数；调试池配额；单用户单容器会话上限（0=不限）。
 FIELD_MAX_CONTAINERS = "max_containers"
 FIELD_DEBUG_CONTAINERS = "debug_containers"
 FIELD_PER_USER_SESSIONS = "per_user_sessions"
@@ -170,7 +170,7 @@ async def sync_global_runtime() -> bool:
 async def save_global_limits(
     payload: dict[str, Any], *, operator: str
 ) -> dict[str, Any]:
-    """写平台级可编辑并发配置（调试池配额/单用户对话上限）。
+    """写平台级可编辑并发配置（调试池配额/单容器会话上限）。
 
     容器总上限是服务启动时的物理容器数（``ADP_MAX_CONTAINERS``），
     不接受平台修改，请求携带该字段直接拒绝。
@@ -252,10 +252,16 @@ def debug_containers() -> int:
 
 
 def per_user_sessions() -> int:
-    """单用户同时对话数上限（防刷，0=不限），与容器配额正交。"""
+    """单用户单目标（单容器）会话数上限（0=不限），与容器配额正交。"""
     from ....config import PlatformSettings
 
     return PlatformSettings.from_env().per_user_sessions
+
+
+async def session_limit_per_container() -> int:
+    """读取单用户单容器会话数上限（运行时热层优先，回退配置默认）。"""
+    limits = await runtime_global_limits()
+    return int(limits.get(FIELD_PER_USER_SESSIONS, 0))
 
 
 async def scene_containers(owner: str) -> int:

@@ -38,17 +38,8 @@ middlewares:
       # 取不到身份（user_id=anonymous）时的策略：allow / deny / ask
       anonymous_policy: allow
       # 逐工具的用户/机构规则：只约束写在 tools 里的工具，其余工具完全不干涉。
-      # 同一规则内 allow_users 与 allow_org_keywords 是「或」：任一满足即放行；
-      # allow_users 精确匹配 GUWP userCode；allow_org_keywords 匹配 GUWP
-      # queryUserOrgInfoByUserInfo 返回的 branchName（一人多机构时任一命中即可）。
-      # 规则先于 anonymous_policy：匿名用户无工号/机构，带规则的工具一律被拒。
-      tool_rules:
-        # 只有这两个工号能查客户信息
-        - tools: [lookup_customer]
-          allow_users: ["7654321", "7654322"]
-        # 只有归属支行（branchName 含"支行"）的人能查余票
-        - tools: [query_train_ticket]
-          allow_org_keywords: ["支行"]
+      # 平台不再预置演示自定义工具，规则列表清空；需要时按工具名追加。
+      tool_rules: []
       # GUWP 归属部门查询结果缓存秒数（0 = 不缓存；跨请求复用，对齐认证层口径）
       org_cache_ttl: 300
       # GUWP 查询失败时的策略：deny（保守，默认）/ allow（旁路降级放行）

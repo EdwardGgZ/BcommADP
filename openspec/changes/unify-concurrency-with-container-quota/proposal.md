@@ -16,7 +16,7 @@
 - `max_containers`：全局物理容器总数（生产 80），**启动时一次性全预热**；
 - `debug_containers`：调试池容器配额；
 - 场景 `containers`：每个业务场景（智能体/编排）独占的容器配额；
-- `per_user_sessions`：单用户同时对话数（防刷，独立保留）。
+- `per_user_sessions`：同一用户同一智能体单容器会话数上限（默认 3，满上限分配到新容器）。
 
 唯一容量约束：`debug_containers + Σ场景containers ≤ max_containers`。用途配额和场景配额都可随时调整，调整只改逻辑归属，不重建/重启容器。新增场景只能使用空闲配额，不能抢占其他场景，除非先调小其他场景。
 

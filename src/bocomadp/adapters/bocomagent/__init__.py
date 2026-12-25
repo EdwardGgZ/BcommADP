@@ -36,6 +36,7 @@ __all__ = [
     "get_skill_hub",
     "get_user_org",
     "get_workspace_files",
+    "register_session_auth_provider",
 ]
 
 
@@ -107,3 +108,9 @@ def get_skill_hub() -> SkillHubPort:
     from .ports.skill_hub import BocomAgentSkillHub
 
     return BocomAgentSkillHub()
+
+
+def register_session_auth_provider() -> None:
+    from .ports.session_context import register_session_auth_provider as _register
+
+    _register()

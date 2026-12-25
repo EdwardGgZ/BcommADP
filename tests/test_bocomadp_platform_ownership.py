@@ -19,6 +19,7 @@ from bocomadp.products import (
     credentials as product_credentials,
     identity as product_identity,
     knowledge as product_knowledge,
+    market as product_market,
     operations as product_operations,
     orchestration as product_orchestration,
     schedules as product_schedules,
@@ -63,12 +64,16 @@ class IdentityHeaderTests(unittest.TestCase):
             state=SimpleNamespace(user=SimpleNamespace(user_id="张三"))
         )
         self.assertEqual(product_identity.current_user(request), "张三")
-        request_without_user = SimpleNamespace(state=SimpleNamespace())
+        request_without_user = SimpleNamespace(
+            state=SimpleNamespace(), query_params={}
+        )
         with self.assertRaises(Exception) as ctx:
             product_identity.current_user(request_without_user)
         self.assertEqual(ctx.exception.status_code, 401)
         spoofed = SimpleNamespace(
-            headers={"X-User-ID": "admin"}, state=SimpleNamespace()
+            headers={"X-User-ID": "admin"},
+            state=SimpleNamespace(),
+            query_params={},
         )
         with self.assertRaises(Exception):
             product_identity.current_user(spoofed)
@@ -405,6 +410,11 @@ class OrchestrationOwnershipTests(_BaseCase):
                 "get_product_repository",
                 return_value=self.repo,
             ),
+            patch.object(
+                product_market,
+                "get_product_repository",
+                return_value=self.repo,
+            ),
         ):
             alice = self._call(
                 app, "GET", "/platform/orchestrations", user="alice"
@@ -509,6 +519,113 @@ class KnowledgeOwnershipTests(_BaseCase):
         self.assertEqual(bob_delete.status_code, 403)
         self.assertEqual(alice_search.status_code, 200)
         self.assertEqual(admin_get.status_code, 200)
+
+
+class KnowledgeSpaceGatewayTests(_BaseCase):
+    def _app(self) -> FastAPI:
+        app = FastAPI()
+        install_test_identity(app)
+        app.include_router(product_knowledge.router)
+        return app
+
+    def test_space_catalog_and_personal_categories_proxy(self) -> None:
+        config = SimpleNamespace(
+            api_url="http://gw/queryPageKnSpace.do",
+            personal_category_api_url="http://gw/queryCategorysByPage.do",
+            timeout=20.0,
+        )
+        calls: list[tuple[str, dict[str, Any], dict[str, str]]] = []
+
+        async def fake_gateway_post(
+            url, message, *, timeout, headers, service_name
+        ):
+            calls.append((url, message, headers))
+            if url.endswith("queryPageKnSpace.do"):
+                return {
+                    "total": 1,
+                    "data": [
+                        {
+                            "spaceInfo": {
+                                "spaceId": "SP00000011",
+                                "spaceName": "制度知识库",
+                                "spaceDes": "行内制度",
+                                "spaceCategory": 2,
+                                "belongOrgName": "总行",
+                            }
+                        }
+                    ],
+                }
+            return {
+                "total": 1,
+                "infos": [
+                    {
+                        "id": "CAT-1",
+                        "name": "我的个人分类",
+                        "createTime": "2026-01-01",
+                    }
+                ],
+            }
+
+        with (
+            patch.object(
+                product_knowledge,
+                "get_knowledge_space_config",
+                return_value=config,
+            ),
+            patch.object(
+                product_knowledge, "_gateway_post", new=fake_gateway_post
+            ),
+        ):
+            spaces = self._call(
+                self._app(),
+                "GET",
+                "/api/knowledge_bases/spaces?category=2&page=1&size=20",
+                user="alice",
+            )
+            all_spaces = self._call(
+                self._app(),
+                "GET",
+                "/api/knowledge_bases/spaces",
+                user="alice",
+            )
+            personal = self._call(
+                self._app(),
+                "GET",
+                "/api/knowledge_bases/personal-categories?page=1&size=20",
+                user="alice",
+            )
+        self.assertEqual(spaces.status_code, 200)
+        self.assertEqual(spaces.json()["total"], 1)
+        self.assertEqual(
+            spaces.json()["items"],
+            [
+                {
+                    "spaceId": "SP00000011",
+                    "spaceName": "制度知识库",
+                    "spaceDes": "行内制度",
+                    "spaceCategory": 2,
+                    "belongOrgName": "总行",
+                    "createTime": None,
+                    "updateTime": None,
+                }
+            ],
+        )
+        self.assertEqual(all_spaces.status_code, 200)
+        self.assertEqual(personal.status_code, 200)
+        self.assertEqual(
+            personal.json()["items"][0]["spaceId"], "CAT-1"
+        )
+        self.assertEqual(
+            personal.json()["items"][0]["spaceName"], "我的个人分类"
+        )
+        first_param = calls[0][1]["REQ_BODY"]["param"]
+        self.assertEqual(first_param["userCode"], "alice")
+        self.assertEqual(first_param["spaceCategory"], 2)
+        self.assertEqual(calls[0][2]["userCode"], "alice")
+        self.assertNotIn("spaceCategory", calls[1][1]["REQ_BODY"]["param"])
+        personal_param = calls[2][1]["REQ_BODY"]["param"]
+        self.assertEqual(personal_param["sourceSystem"], "1010")
+        self.assertEqual(personal_param["categoryType"], 1)
 
 
 class ScheduleOwnershipTests(_BaseCase):
@@ -715,11 +832,6 @@ class CredentialOwnershipTests(_BaseCase):
             ),
             patch.object(
                 product_credentials, "AgentService", return_value=_Agents()
-            ),
-            patch.object(
-                product_credentials,
-                "record_first_version",
-                new=AsyncMock(return_value=None),
             ),
         ):
             credential_id = self._call(

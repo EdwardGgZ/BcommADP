@@ -1,4 +1,4 @@
-"""入口并发闸机测试：目标识别、会话绑定、占位释放、节流响应、编排上下文。"""
+"""会话入口守卫测试：目标识别、会话绑定、编排上下文、调试态调用隔离。"""
 
 from __future__ import annotations
 
@@ -9,46 +9,17 @@ from unittest.mock import AsyncMock, patch
 
 from bocomadp.adapters.bocomagent.concurrency import session_targets
 from bocomadp.adapters.bocomagent.concurrency.chat_concurrency_guard import (
-    ChatConcurrencyGuard,
     ChatConcurrencyGuardMiddleware,
-    ConcurrencySlot,
     extract_target,
 )
 from bocomadp.adapters.bocomagent.concurrency.concurrency_target import (
     current_orchestration_target,
     workspace_owner_key,
 )
-
-
-class _FakeGuard(ChatConcurrencyGuard):
-    def __init__(self, *, allow: bool = True, run_active: list[bool] | None = None):
-        super().__init__()
-        self.allow = allow
-        self.acquired: list[tuple[str, str]] = []
-        self.released: list[tuple[str, str]] = []
-        self.refreshed: list[tuple[str, str]] = []
-        self.run_active_seq = list(run_active or [False])
-        self.release_event = asyncio.Event()
-
-    async def acquire(self, slot: ConcurrencySlot):
-        self.acquired.append((slot.key, slot.member))
-        return None if self.allow else "user"
-
-    async def refresh(self, slot: ConcurrencySlot):
-        self.refreshed.append((slot.key, slot.member))
-
-    async def release(self, slot: ConcurrencySlot):
-        self.released.append((slot.key, slot.member))
-        self.release_event.set()
-
-    async def run_active(self, session_id):
-        if self.run_active_seq:
-            return self.run_active_seq.pop(0)
-        return False
+from bocomadp.adapters.bocomagent.scene_code import current_scene_code
 
 
 def _make_app(
-    guard: _FakeGuard,
     *,
     captured: list[dict] | None = None,
     status: int = 200,
@@ -90,6 +61,7 @@ def _make_app(
                 "payload": payload,
                 "owner": workspace_owner_key("sub-agent", "main-agent"),
                 "orchestration": current_orchestration_target(),
+                "scene_code": current_scene_code(),
             }
         )
         if status == 202:
@@ -107,12 +79,7 @@ def _make_app(
 
         return StreamingResponse(stream(), media_type="text/event-stream")
 
-    app.add_middleware(
-        ChatConcurrencyGuardMiddleware,
-        guard=guard,
-        release_poll_interval=0.01,
-        max_hold_seconds=1.0,
-    )
+    app.add_middleware(ChatConcurrencyGuardMiddleware)
     return app
 
 
@@ -168,9 +135,7 @@ class TargetExtractionTests(unittest.TestCase):
     def test_orchestration_target_requires_header(self) -> None:
         body = {"orchestration": {"patternType": "DEBATE"}}
         self.assertIsNone(extract_target(body, {"headers": []}))
-        scope = {
-            "headers": [(b"x-adp-orchestration-id", b"INTENT.DEAL")]
-        }
+        scope = {"headers": [(b"x-adp-orchestration-id", b"INTENT.DEAL")]}
         self.assertEqual(
             extract_target(body, scope), ("orchestration", "INTENT.DEAL")
         )
@@ -180,46 +145,32 @@ class TargetExtractionTests(unittest.TestCase):
 
 
 class GuardMiddlewareTests(unittest.TestCase):
-    def test_agent_request_acquires_and_releases(self) -> None:
-        guard = _FakeGuard()
+    def setUp(self) -> None:
+        self._publish_patch = patch(
+            "bocomadp.products.market.is_target_published",
+            new=AsyncMock(return_value=True),
+        )
+        self._publish_patch.start()
+
+    def tearDown(self) -> None:
+        self._publish_patch.stop()
+
+    def test_agent_request_passes_through(self) -> None:
         captured: list[dict] = []
         resp = _request(
-            _make_app(guard, captured=captured),
+            _make_app(captured=captured),
             "POST",
             "/api/sessions/s1/messages",
             body={"agent": "agent-1", "content": "hi"},
         )
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual(len(guard.acquired), 1)
-        self.assertEqual(guard.acquired[0][0], "agentscope:chat_running:user:anonymous")
-        self.assertEqual(len(guard.released), 1)
-        self.assertEqual(guard.acquired[0][1], guard.released[0][1])
         self.assertEqual(captured[0]["owner"], "main-agent")
 
-    def test_throttled_returns_200_json_and_skips_downstream(self) -> None:
-        guard = _FakeGuard(allow=False)
-        captured: list[dict] = []
-        resp = _request(
-            _make_app(guard, captured=captured),
-            "POST",
-            "/api/sessions/s1/messages",
-            body={"agent": "agent-1", "content": "hi"},
-        )
-        self.assertEqual(resp.status_code, 200)
-        payload = resp.json()
-        self.assertEqual(payload["status"], "throttled")
-        self.assertEqual(payload["reason"], "user")
-        self.assertIn("对话", payload["message"])
-        self.assertIn("上限", payload["message"])
-        self.assertEqual(captured, [])
-        self.assertEqual(guard.released, [])
-
     def test_orchestration_header_binds_and_sets_workspace_owner(self) -> None:
-        guard = _FakeGuard()
         captured: list[dict] = []
         bind_mock = AsyncMock()
         resp = _request(
-            _make_app(guard, captured=captured),
+            _make_app(captured=captured),
             "POST",
             "/api/sessions/s1/messages",
             body={"orchestration": {"patternType": "DEBATE"}},
@@ -227,7 +178,6 @@ class GuardMiddlewareTests(unittest.TestCase):
             bind_mock=bind_mock,
         )
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual(len(guard.acquired), 1)
         bind_mock.assert_awaited_once_with(
             user_id="",
             session_id="s1",
@@ -236,47 +186,55 @@ class GuardMiddlewareTests(unittest.TestCase):
             pool_class="business",
             pool_owner="orchestration:INTENT.DEAL",
         )
-        self.assertEqual(
-            captured[0]["owner"], "orchestration:INTENT.DEAL"
-        )
+        self.assertEqual(captured[0]["owner"], "orchestration:INTENT.DEAL")
         self.assertEqual(captured[0]["orchestration"], "INTENT.DEAL")
         self.assertEqual(current_orchestration_target(), "")
 
     def test_orchestration_without_header_uses_session_binding(self) -> None:
-        guard = _FakeGuard()
         captured: list[dict] = []
         resp = _request(
-            _make_app(guard, captured=captured),
+            _make_app(captured=captured),
             "POST",
             "/api/sessions/s1/messages",
             body={"orchestration": {"patternType": "DEBATE"}},
             bound=("orchestration", "INTENT.BOUND"),
         )
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual(len(guard.acquired), 1)
-        self.assertEqual(
-            captured[0]["owner"], "orchestration:INTENT.BOUND"
-        )
+        self.assertEqual(captured[0]["owner"], "orchestration:INTENT.BOUND")
 
     def test_orchestration_without_header_or_binding_passes_unguarded(self) -> None:
-        guard = _FakeGuard()
         captured: list[dict] = []
         resp = _request(
-            _make_app(guard, captured=captured),
+            _make_app(captured=captured),
             "POST",
             "/api/sessions/s1/messages",
             body={"orchestration": {"patternType": "DEBATE"}},
             bound=None,
         )
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual(guard.acquired, [])
         self.assertEqual(len(captured), 1)
 
+    def test_chat_binds_target_scene_code_for_request(self) -> None:
+        captured: list[dict] = []
+        with patch(
+            "bocomadp.adapters.bocomagent.concurrency.chat_concurrency_guard."
+            "resolve_target_scene_code",
+            new=AsyncMock(return_value="P_AGENT"),
+        ):
+            resp = _request(
+                _make_app(captured=captured),
+                "POST",
+                "/api/sessions/s1/messages",
+                body={"agent": "agent-1", "content": "hi"},
+            )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(captured[0]["scene_code"], "P_AGENT")
+        self.assertEqual(current_scene_code(), "")
+
     def test_session_create_binds_orchestration_target(self) -> None:
-        guard = _FakeGuard()
         bind_mock = AsyncMock()
         resp = _request(
-            _make_app(guard),
+            _make_app(),
             "POST",
             "/api/sessions",
             body={"title": "t", "agentCode": "main-agent"},
@@ -295,17 +253,15 @@ class GuardMiddlewareTests(unittest.TestCase):
             pool_class="business",
             pool_owner="orchestration:INTENT.DEAL",
         )
-        self.assertEqual(guard.acquired, [])
 
     def test_session_create_binds_agent_target(self) -> None:
         from bocomadp.adapters.bocomagent.concurrency import chat_concurrency_guard as guard_mod
 
-        guard = _FakeGuard()
         bind_mock = AsyncMock()
         affinity = AsyncMock(return_value=("business", "agent-1"))
         with patch.object(guard_mod, "resolve_pool_affinity", new=affinity):
             resp = _request(
-                _make_app(guard),
+                _make_app(),
                 "POST",
                 "/api/sessions",
                 body={"title": "t", "agentCode": "agent-1"},
@@ -322,11 +278,91 @@ class GuardMiddlewareTests(unittest.TestCase):
             pool_owner="agent-1",
         )
 
+    def test_debug_session_create_uses_debug_pool_for_published_agent(self) -> None:
+        bind_mock = AsyncMock()
+        with patch(
+            "bocomadp.products.identity.is_reviewer",
+            new=AsyncMock(return_value=False),
+        ), patch(
+            "bocomadp.services.agent_service.AgentService.get_agent",
+            new=AsyncMock(return_value={"agent_code": "agent-1", "created_by": "alice"}),
+        ):
+            resp = _request(
+                _make_app(),
+                "POST",
+                "/api/sessions?User=alice",
+                body={"title": "t", "agentCode": "agent-1"},
+                headers={
+                    "X-User-ID": "alice",
+                    "X-Adp-Session-Mode": "debug",
+                },
+                bind_mock=bind_mock,
+            )
+        self.assertEqual(resp.status_code, 201)
+        bind_mock.assert_awaited_once_with(
+            user_id="alice",
+            session_id="sess-new",
+            target_type="agent",
+            target_code="agent-1",
+            pool_class="debug",
+            pool_owner="debug",
+        )
+
+    def test_debug_session_create_requires_owner(self) -> None:
+        bind_mock = AsyncMock()
+        with patch(
+            "bocomadp.services.agent_service.AgentService.get_agent",
+            new=AsyncMock(return_value={"agent_code": "agent-1", "created_by": "bob"}),
+        ):
+            resp = _request(
+                _make_app(),
+                "POST",
+                "/api/sessions?User=alice",
+                body={"title": "t", "agentCode": "agent-1"},
+                headers={
+                    "X-User-ID": "alice",
+                    "X-Adp-Session-Mode": "debug",
+                },
+                bind_mock=bind_mock,
+            )
+        self.assertEqual(resp.status_code, 403)
+        bind_mock.assert_not_awaited()
+
+    def test_debug_orchestration_create_uses_debug_pool(self) -> None:
+        bind_mock = AsyncMock()
+        with patch(
+            "bocomadp.products.identity.is_reviewer",
+            new=AsyncMock(return_value=False),
+        ), patch(
+            "bocomadp.products.orchestration.OrchestrationService.owner_of",
+            new=AsyncMock(return_value="alice"),
+        ):
+            resp = _request(
+                _make_app(),
+                "POST",
+                "/api/sessions?User=alice",
+                body={"orchestration": {"patternType": "TODO_LIST"}},
+                headers={
+                    "X-Adp-Orchestration-Id": "TASK.DECOMPOSE",
+                    "X-Adp-Session-Mode": "debug",
+                    "X-User-ID": "alice",
+                },
+                bind_mock=bind_mock,
+            )
+        self.assertEqual(resp.status_code, 201)
+        bind_mock.assert_awaited_once_with(
+            user_id="alice",
+            session_id="sess-new",
+            target_type="orchestration",
+            target_code="TASK.DECOMPOSE",
+            pool_class="debug",
+            pool_owner="debug",
+        )
+
     def test_session_delete_action_clears_target_binding(self) -> None:
-        guard = _FakeGuard()
         clear_mock = AsyncMock()
         resp = _request(
-            _make_app(guard),
+            _make_app(),
             "POST",
             "/api/sessions/s1/action",
             body={"action": "delete"},
@@ -336,10 +372,9 @@ class GuardMiddlewareTests(unittest.TestCase):
         clear_mock.assert_awaited_once_with("s1")
 
     def test_session_update_action_keeps_target_binding(self) -> None:
-        guard = _FakeGuard()
         clear_mock = AsyncMock()
         resp = _request(
-            _make_app(guard),
+            _make_app(),
             "POST",
             "/api/sessions/s1/action",
             body={"action": "update", "title": "new"},
@@ -349,9 +384,8 @@ class GuardMiddlewareTests(unittest.TestCase):
         clear_mock.assert_not_awaited()
 
     def test_streaming_response_not_cancelled_by_replay_receive(self) -> None:
-        guard = _FakeGuard()
         resp = _request(
-            _make_app(guard, multi_chunk=True),
+            _make_app(multi_chunk=True),
             "POST",
             "/api/sessions/s1/messages",
             body={"agent": "agent-1", "content": "hi"},
@@ -360,192 +394,63 @@ class GuardMiddlewareTests(unittest.TestCase):
         self.assertIn("data: first", resp.text)
         self.assertIn("data: second", resp.text)
 
-    def test_downstream_error_releases_slot(self) -> None:
-        guard = _FakeGuard()
-        resp = _request(
-            _make_app(guard, status=500),
-            "POST",
-            "/api/sessions/s1/messages",
-            body={"agent": "agent-1", "content": "hi"},
-        )
-        self.assertEqual(resp.status_code, 500)
-        self.assertEqual(len(guard.released), 1)
-
-    def test_redis_mode_202_keeps_slot_until_run_ends(self) -> None:
-        guard = _FakeGuard(run_active=[True, True, False])
-        import httpx
-
-        async def run():
-            app = _make_app(guard, status=202)
-            transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(
-                transport=transport, base_url="http://test"
-            ) as client:
-                resp = await client.post(
-                    "/api/sessions/s1/messages",
-                    json={"agent": "agent-1", "content": "hi"},
-                )
-                self.assertEqual(resp.status_code, 202)
-                self.assertEqual(guard.released, [])
-                await asyncio.wait_for(guard.release_event.wait(), timeout=2.0)
-                self.assertEqual(len(guard.released), 1)
-
-        with patch.object(
-            session_targets,
-            "resolve_session_target",
-            new=AsyncMock(return_value=None),
-        ), patch.object(
-            session_targets, "bind_session_target", new=AsyncMock()
-        ):
-            asyncio.run(run())
-
     def test_non_chat_path_untouched(self) -> None:
-        guard = _FakeGuard()
         resp = _request(
-            _make_app(guard),
+            _make_app(),
             "POST",
             "/api/sessions/s1/stream/cancel",
             body={"agent": "agent-1"},
         )
         self.assertEqual(resp.status_code, 404)
-        self.assertEqual(guard.acquired, [])
-
-
-class _FakeRedis:
-    def __init__(self, *, hashes: dict | None = None, eval_result="") -> None:
-        self.hashes = hashes or {}
-        self.eval_result = eval_result
-        self.eval_calls: list[tuple] = []
-
-    async def hget(self, key: str, field: str):
-        return self.hashes.get(key, {}).get(field)
-
-    async def eval(self, script: str, numkeys: int, *args):
-        self.eval_calls.append((script, numkeys, args))
-        return self.eval_result
-
-    async def exists(self, key: str) -> int:
-        return 0
-
-
-def _slot(limit=3) -> ConcurrencySlot:
-    return ConcurrencySlot(
-        key="agentscope:chat_running:user:alice",
-        limit=limit,
-        member="m1",
-    )
-
-
-class GuardCoreTests(unittest.TestCase):
-    def test_user_limit_reads_global_hot_layer(self) -> None:
-        from bocomadp.adapters.bocomagent.concurrency import concurrency_config
-
-        global_hash = {
-            concurrency_config.FIELD_MAX_CONTAINERS: "80",
-            concurrency_config.FIELD_DEBUG_CONTAINERS: "2",
-            concurrency_config.FIELD_PER_USER_SESSIONS: "5",
-        }
-        redis = _FakeRedis(hashes={concurrency_config.GLOBAL_RUNTIME_KEY: global_hash})
-
-        async def run():
-            with patch.object(concurrency_config, "_redis", return_value=redis):
-                guard = ChatConcurrencyGuard()
-                return await guard.resolve("alice", "m1")
-
-        slot = asyncio.run(run())
-        self.assertEqual(slot.key, "agentscope:chat_running:user:alice")
-        self.assertEqual(slot.limit, 5)
-
-    def test_user_limit_fail_open_when_hot_layer_missing(self) -> None:
-        async def run():
-            guard = ChatConcurrencyGuard(redis_provider=lambda: _async(_FakeRedis()))
-            return await guard.resolve("alice", "m1")
-
-        # 热层缺失时 _default_global_values 回退配置默认（per_user=0 不限）
-        slot = asyncio.run(run())
-        self.assertIsInstance(slot.limit, int)
-
-    def test_acquire_uses_single_dimension_lua(self) -> None:
-        redis = _FakeRedis()
-        slot = _slot()
-
-        async def run():
-            guard = ChatConcurrencyGuard(redis_provider=lambda: _async(redis))
-            allowed = await guard.acquire(slot)
-            redis.eval_result = "user"
-            denied = await guard.acquire(slot)
-            return allowed, denied
-
-        allowed, denied = asyncio.run(run())
-        self.assertIsNone(allowed)
-        self.assertEqual(denied, "user")
-        script, numkeys, args = redis.eval_calls[0]
-        self.assertIn("ZREMRANGEBYSCORE", script)
-        self.assertEqual(numkeys, 1)
-        self.assertEqual(args[0], slot.key)
-        self.assertEqual(args[-1], slot.limit)
-
-    def test_acquire_fail_open_when_redis_unavailable(self) -> None:
-        async def run():
-            guard = ChatConcurrencyGuard(redis_provider=lambda: _async(None))
-            return await guard.acquire(_slot())
-
-        self.assertIsNone(asyncio.run(run()))
-
-    def test_zero_limit_skips_slot_in_lua(self) -> None:
-        redis = _FakeRedis()
-        slot = _slot(limit=0)
-
-        async def run():
-            guard = ChatConcurrencyGuard(redis_provider=lambda: _async(redis))
-            return await guard.acquire(slot)
-
-        self.assertIsNone(asyncio.run(run()))
-        self.assertEqual(redis.eval_calls[0][2][-1], 0)
-
-
-async def _async(value):
-    return value
 
 
 class PoolAffinityTests(unittest.TestCase):
     def test_unpublished_agent_uses_debug_pool(self) -> None:
         from bocomadp.adapters.bocomagent.concurrency import chat_concurrency_guard as guard_mod
-        from bocomadp.adapters.bocomagent.concurrency import concurrency_config
 
-        async def run():
-            with patch.object(
-                concurrency_config,
-                "is_agent_approved",
-                new=AsyncMock(return_value=False),
-            ):
-                return await guard_mod.resolve_pool_affinity(
+        with patch(
+            "bocomadp.products.market.is_target_published",
+            new=AsyncMock(return_value=False),
+        ):
+            pool_class, pool_owner = asyncio.run(
+                guard_mod.resolve_pool_affinity(
                     "agent", "draft-agent", "alice"
                 )
-
-        pool_class, pool_owner = asyncio.run(run())
+            )
         self.assertEqual(pool_class, "debug")
         self.assertEqual(pool_owner, "debug")
 
     def test_published_agent_uses_business_pool(self) -> None:
         from bocomadp.adapters.bocomagent.concurrency import chat_concurrency_guard as guard_mod
-        from bocomadp.adapters.bocomagent.concurrency import concurrency_config
 
-        async def run():
-            with patch.object(
-                concurrency_config,
-                "is_agent_approved",
-                new=AsyncMock(return_value=True),
-            ):
-                return await guard_mod.resolve_pool_affinity(
+        with patch(
+            "bocomadp.products.market.is_target_published",
+            new=AsyncMock(return_value=True),
+        ):
+            pool_class, pool_owner = asyncio.run(
+                guard_mod.resolve_pool_affinity(
                     "agent", "prod-agent", "alice"
                 )
-
-        pool_class, pool_owner = asyncio.run(run())
+            )
         self.assertEqual(pool_class, "business")
         self.assertEqual(pool_owner, "prod-agent")
 
-    def test_production_workbench_uses_business_pool(self) -> None:
+    def test_debug_session_always_uses_debug_pool(self) -> None:
+        from bocomadp.adapters.bocomagent.concurrency import chat_concurrency_guard as guard_mod
+
+        with patch(
+            "bocomadp.products.market.is_target_published",
+            new=AsyncMock(return_value=True),
+        ):
+            pool_class, pool_owner = asyncio.run(
+                guard_mod.resolve_pool_affinity(
+                    "agent", "prod-agent", "alice", session_mode="debug"
+                )
+            )
+        self.assertEqual(pool_class, "debug")
+        self.assertEqual(pool_owner, "debug")
+
+    def test_workbench_uses_debug_pool(self) -> None:
         from bocomadp.adapters.bocomagent.concurrency import chat_concurrency_guard as guard_mod
 
         with patch.dict(os.environ, {"ENV": "prd"}):
@@ -554,22 +459,56 @@ class PoolAffinityTests(unittest.TestCase):
                     "agent", "_agent-creator", "alice"
                 )
             )
-        self.assertEqual(pool_class, "business")
-        self.assertEqual(pool_owner, "_agent-creator")
+        self.assertEqual(pool_class, "debug")
+        self.assertEqual(pool_owner, "debug")
 
-    def test_orchestration_uses_business_pool(self) -> None:
+    def test_published_orchestration_uses_business_pool(self) -> None:
         from bocomadp.adapters.bocomagent.concurrency import chat_concurrency_guard as guard_mod
 
-        pool_class, pool_owner = asyncio.run(
-            guard_mod.resolve_pool_affinity(
-                "orchestration", "TASK.DECOMPOSE", "alice"
+        with patch(
+            "bocomadp.products.market.is_target_published",
+            new=AsyncMock(return_value=True),
+        ):
+            pool_class, pool_owner = asyncio.run(
+                guard_mod.resolve_pool_affinity(
+                    "orchestration", "TASK.DECOMPOSE", "alice"
+                )
             )
-        )
         self.assertEqual(pool_class, "business")
         self.assertEqual(pool_owner, "orchestration:TASK.DECOMPOSE")
 
+    def test_unpublished_orchestration_uses_debug_pool(self) -> None:
+        from bocomadp.adapters.bocomagent.concurrency import chat_concurrency_guard as guard_mod
+
+        with patch(
+            "bocomadp.products.market.is_target_published",
+            new=AsyncMock(return_value=False),
+        ):
+            pool_class, pool_owner = asyncio.run(
+                guard_mod.resolve_pool_affinity(
+                    "orchestration", "TASK.DECOMPOSE", "alice"
+                )
+            )
+        self.assertEqual(pool_class, "debug")
+        self.assertEqual(pool_owner, "debug")
+
+    def test_debug_orchestration_uses_debug_pool(self) -> None:
+        from bocomadp.adapters.bocomagent.concurrency import chat_concurrency_guard as guard_mod
+
+        with patch(
+            "bocomadp.products.market.is_target_published",
+            new=AsyncMock(return_value=True),
+        ):
+            pool_class, pool_owner = asyncio.run(
+                guard_mod.resolve_pool_affinity(
+                    "orchestration", "TASK.DECOMPOSE", "alice",
+                    session_mode="debug",
+                )
+            )
+        self.assertEqual(pool_class, "debug")
+        self.assertEqual(pool_owner, "debug")
+
     def test_debug_pool_owner_is_global_shared(self) -> None:
-        # 调试池 owner 不随用户变化，全局共享一个配额分组。
         from bocomadp.adapters.bocomagent.concurrency.concurrency_target import (
             debug_pool_owner,
         )
@@ -578,5 +517,126 @@ class PoolAffinityTests(unittest.TestCase):
         self.assertEqual(debug_pool_owner("bob"), "debug")
 
 
-if __name__ == "__main__":
-    unittest.main()
+class DebugAccessTests(unittest.TestCase):
+    """调试态智能体不能被外部接口直接调用。"""
+
+    def setUp(self) -> None:
+        self._patches = [
+            patch(
+                "bocomadp.products.market.is_target_published",
+                new=AsyncMock(return_value=False),
+            ),
+            patch(
+                "bocomadp.products.identity.is_reviewer",
+                new=AsyncMock(side_effect=lambda user: user in ("admin", "reviewer")),
+            ),
+            patch(
+                "bocomadp.services.agent_service.AgentService.get_agent",
+                new=AsyncMock(return_value={"agent_code": "dev_agent", "created_by": "owner"}),
+            ),
+        ]
+        for item in self._patches:
+            item.start()
+
+    def tearDown(self) -> None:
+        for item in self._patches:
+            item.stop()
+
+    def test_builtin_agent_requires_authenticated_debug_access(self) -> None:
+        captured: list[dict] = []
+        resp = _request(
+            _make_app(captured=captured),
+            "POST",
+            "/api/sessions",
+            body={"agentCode": "_agent-creator"},
+        )
+        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(captured, [])
+
+    def test_builtin_agent_authenticated_user_uses_debug_pool(self) -> None:
+        captured: list[dict] = []
+        bind_mock = AsyncMock()
+        resp = _request(
+            _make_app(captured=captured),
+            "POST",
+            "/api/sessions?User=alice",
+            body={"agentCode": "_agent-creator"},
+            bind_mock=bind_mock,
+        )
+        self.assertEqual(resp.status_code, 201)
+        bind_mock.assert_awaited_once_with(
+            user_id="",
+            session_id="sess-new",
+            target_type="agent",
+            target_code="_agent-creator",
+            pool_class="debug",
+            pool_owner="debug",
+        )
+
+    def test_external_session_create_rejected(self) -> None:
+        captured: list[dict] = []
+        resp = _request(
+            _make_app(captured=captured),
+            "POST",
+            "/api/sessions",
+            body={"agentCode": "dev_agent"},
+        )
+        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(captured, [])
+
+    def test_external_message_rejected(self) -> None:
+        captured: list[dict] = []
+        resp = _request(
+            _make_app(captured=captured),
+            "POST",
+            "/api/sessions/s1/messages",
+            body={"agent": "dev_agent", "content": "hi"},
+        )
+        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(captured, [])
+
+    def test_owner_debug_window_allowed(self) -> None:
+        captured: list[dict] = []
+        resp = _request(
+            _make_app(captured=captured),
+            "POST",
+            "/api/sessions/s1/messages?User=owner",
+            body={"agent": "dev_agent", "content": "hi"},
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(len(captured), 1)
+
+    def test_admin_debug_window_allowed(self) -> None:
+        resp = _request(
+            _make_app(),
+            "POST",
+            "/api/sessions?User=admin",
+            body={"agentCode": "dev_agent"},
+        )
+        self.assertEqual(resp.status_code, 201)
+
+    def test_other_authenticated_user_rejected(self) -> None:
+        resp = _request(
+            _make_app(),
+            "POST",
+            "/api/sessions/s1/messages?User=other",
+            body={"agent": "dev_agent", "content": "hi"},
+        )
+        self.assertEqual(resp.status_code, 403)
+
+    def test_debug_bound_session_keeps_owner_check_after_publish(self) -> None:
+        with patch(
+            "bocomadp.products.market.is_target_published",
+            new=AsyncMock(return_value=True),
+        ), patch.object(
+            session_targets,
+            "resolve_pool_class",
+            new=AsyncMock(return_value="debug"),
+        ):
+            resp = _request(
+                _make_app(),
+                "POST",
+                "/api/sessions/s1/messages?User=other",
+                body={"agent": "dev_agent", "content": "hi"},
+            )
+        self.assertEqual(resp.status_code, 403)
