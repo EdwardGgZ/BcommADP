@@ -11,9 +11,11 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 from fastapi import HTTPException, Request
+from pydantic import BaseModel, Field
 
 from ..capabilities import get_backend
 from ..config import SdkAdapterSettings
@@ -25,7 +27,7 @@ from ..services.skill_service import (
     SkillService,
     SkillServiceError,
 )
-from .identity import current_login_name, current_user, platform_router
+from .identity import current_login_name, current_user, platform_router, require_reviewer
 from .ownership import (
     OwnershipError,
     owner_filters,
@@ -128,6 +130,73 @@ def _platform_mcp_view(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+# ── MCP 服务上传（标准 mcpServers 契约 → SDK tool_config） ────────
+
+_MCP_CODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+_HTTP_TYPES = frozenset({"streamableHttp", "streamable_http", "sse"})
+
+
+class McpServersPayload(BaseModel):
+    """上传的 MCP 配置：标准 ``mcpServers`` 单服务 bundle。"""
+
+    model_config = {"extra": "forbid"}
+    mcpServers: dict[str, dict[str, Any]] = Field(..., min_length=1, max_length=1)
+
+
+def _mcp_server_row(code: str, server: dict[str, Any]) -> dict[str, Any]:
+    """校验并把标准 MCP server 配置归一为 SDK ``tool_config`` 行。"""
+    if not _MCP_CODE_RE.match(code):
+        raise HTTPException(
+            status_code=400,
+            detail=f"MCP 服务名非法（仅允许字母、数字、_.-，且以字母数字开头）：{code}",
+        )
+
+    is_stdio = "command" in server
+    config = dict(server)
+
+    if is_stdio:
+        command = server.get("command")
+        if not isinstance(command, str) or not command.strip():
+            raise HTTPException(status_code=400, detail=f"{code}: 缺少 command")
+        args = server.get("args", [])
+        if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+            raise HTTPException(status_code=400, detail=f"{code}: args 必须是字符串数组")
+        env = server.get("env", {})
+        if not isinstance(env, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in env.items()
+        ):
+            raise HTTPException(status_code=400, detail=f"{code}: env 必须是字符串字典")
+    else:
+        base_url = server.get("baseUrl")
+        if not isinstance(base_url, str) or not base_url.startswith(("http://", "https://")):
+            raise HTTPException(status_code=400, detail=f"{code}: 缺少合法的 baseUrl")
+        transport = str(server.get("type") or "streamableHttp")
+        if transport not in _HTTP_TYPES:
+            raise HTTPException(status_code=400, detail=f"{code}: 不支持的 type：{transport}")
+        config["type"] = transport
+        headers = server.get("headers", {})
+        if not isinstance(headers, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in headers.items()
+        ):
+            raise HTTPException(status_code=400, detail=f"{code}: headers 必须是字符串字典")
+
+    timeout = server.get("timeout")
+    if timeout is not None and (
+        isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0
+    ):
+        raise HTTPException(status_code=400, detail=f"{code}: timeout 必须为正数")
+
+    enabled = server.get("isActive") is not False and not bool(server.get("disabled"))
+    return {
+        "tool_code": code,
+        "tool_name": str(server.get("name") or code),
+        "tool_type": "mcp_stdio" if is_stdio else "mcp_http",
+        "description": str(server.get("description") or ""),
+        "status": 1 if enabled else 0,
+        "tool_config": config,
+    }
+
+
 # ── Skill 管理 ──────────────────────────────────────────────────
 
 @router.get("/skill")
@@ -197,6 +266,34 @@ async def _require_mcp(mcp_id: str, request: Request) -> tuple[str, dict[str, An
     return operator, record
 
 
+@router.post("/mcps")
+async def create_mcp(
+    payload: McpServersPayload, request: Request
+) -> dict[str, Any]:
+    """上传标准 ``mcpServers`` 配置新建 MCP 服务（写入 SDK tool_config 并热加载）。"""
+    await require_reviewer(request)
+    if get_backend("mcp") != "sdk":
+        raise HTTPException(status_code=405, detail="仅 SDK 配置模式支持新建 MCP 服务")
+
+    code, server = next(iter(payload.mcpServers.items()))
+    row = _mcp_server_row(code, server)
+    client = _client()
+    try:
+        await client.get_resource("tools", code)
+    except ManageClientError as exc:
+        if exc.status_code != 404:
+            raise _as_http_error(exc) from exc
+    else:
+        raise HTTPException(status_code=409, detail=f"MCP 服务已存在：{code}")
+
+    try:
+        created = await client.create_resource("tools", row)
+    except ManageClientError as exc:
+        raise _as_http_error(exc) from exc
+    item = created.get("item") if isinstance(created, dict) else created
+    return _sdk_mcp_view(item or row)
+
+
 @router.get("/mcps")
 async def list_mcps(request: Request) -> dict[str, Any]:
     if get_backend("mcp") == "sdk":
@@ -233,6 +330,7 @@ async def update_mcp(
     mcp_id: str, payload: dict[str, Any], request: Request
 ) -> dict[str, Any]:
     if get_backend("mcp") == "sdk":
+        await require_reviewer(request)
         try:
             item = await _client().update_resource("tools", mcp_id, payload=payload)
         except ManageClientError as exc:
@@ -249,6 +347,7 @@ async def update_mcp(
 @router.delete("/mcp/{mcp_id}", status_code=204)
 async def delete_mcp(mcp_id: str, request: Request) -> None:
     if get_backend("mcp") == "sdk":
+        await require_reviewer(request)
         try:
             await _client().delete_resource("tools", mcp_id)
         except ManageClientError as exc:
