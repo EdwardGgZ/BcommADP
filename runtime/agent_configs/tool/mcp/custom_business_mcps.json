@@ -1,0 +1,35 @@
+{
+  "mcpServers": {
+    "mobile-bank": {
+      "type": "streamableHttp",
+      "name": "手机银行",
+      "description": "手机银行 MCP 服务（无状态 HTTP）",
+      "isActive": true,
+      "baseUrl": "http://53.92.28.254:8200/mcp"
+    },
+    "nfds-aiscene": {
+      "type": "streamableHttp",
+      "name": "智能场景",
+      "description": "智能场景 MCP 服务（无状态 HTTP）",
+      "isActive": true,
+      "baseUrl": "http://fds-chn-slb-7012.bocomm.com:4000/NFDS.NFDS-AISCENE.V-1.0/mcp"
+    },
+    "nfds-aiscene-pam": {
+      "type": "streamableHttp",
+      "name": "智能场景 PAM",
+      "description": "智能场景 PAM MCP 服务（与 nfds-aiscene 同服务的 /pam/mcp 入口）",
+      "isActive": true,
+      "baseUrl": "http://fds-chn-slb-7012.bocomm.com:4000/NFDS.NFDS-AISCENE.V-1.0/pam/mcp"
+    },
+    "tpss-bmps": {
+      "type": "streamableHttp",
+      "name": "信托产品档案",
+      "description": "信托产品档案 MCP 服务（无状态 HTTP，内网网关需 Jumpcloud-Env 头）",
+      "isActive": true,
+      "baseUrl": "http://tpbs-chn-slb-7083.bocomm.com:8096/TPSS.TPSS-BMPS.V-1.0/mcp",
+      "headers": {
+        "Jumpcloud-Env": "BASE"
+      }
+    }
+  }
+}

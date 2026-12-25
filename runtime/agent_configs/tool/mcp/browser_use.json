@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "browser-use": {
+      "command": "npx",
+      "args": ["@playwright/mcp@latest"],
+      "name": "浏览器操作",
+      "description": "Playwright 浏览器 MCP（stdio，有状态）；需在部署镜像安装 Node.js/npx 后启用",
+      "isActive": false
+    }
+  }
+}

@@ -187,6 +187,9 @@ mcp_service/
 # 运行时生成日志
 runtime/logs/
 
+# 启动期按部署参数渲染的 MCP 配置（真源为 .env.sit/.env.prd）
+runtime/agent_configs/tool/mcp/_env_mcps.json
+
 # 本地 K8s 联调产物与脚本（不提交，生产配置见 deploy/.env.prd）
 deploy/k8s/kubeconfig/
 deploy/k8s/local/

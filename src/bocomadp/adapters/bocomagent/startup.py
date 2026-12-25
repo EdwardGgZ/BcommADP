@@ -48,6 +48,22 @@ class OceanBaseDdlCompatStartup(StartupStep):
         install_oceanbase_ddl_compat()
 
 
+class EnvMcpConfigStartup(StartupStep):
+    """按部署参数渲染环境相关 MCP 配置（euvd-memory / amap）。"""
+
+    name = "bocomadp.env_mcp_config"
+    description = "把 .env.sit/.env.prd 中的 MCP 地址与凭证渲染为 SDK MCP 配置"
+
+    def order(self) -> int:
+        # manage.tables=200 会按文件灌库，渲染必须早于它
+        return 150
+
+    async def init(self, ctx: StartupContext) -> None:
+        from .mcp_env_config import render_env_mcps
+
+        render_env_mcps()
+
+
 class BuiltinAgentsStartup(StartupStep):
     """在配置快照装载前注册平台内置智能体。"""
 
