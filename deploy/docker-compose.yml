@@ -21,13 +21,10 @@ services:
       TZ: Asia/Shanghai
     ports:
       - "2881:2881"
-    # 包装镜像入口：启动前按当前容器 IP 纠正 obd 固化配置，消除重建后的 IP 漂移。
-    entrypoint: ["bash", "/root/boot/entrypoint.sh"]
     volumes:
       - oceanbase_data:/root/ob
       - oceanbase_obd:/root/.obd
       - ./oceanbase/init:/root/boot/init.d:ro
-      - ./oceanbase/entrypoint.sh:/root/boot/entrypoint.sh:ro
     healthcheck:
       test: ["CMD-SHELL", "obclient -h127.1 -uroot@$$OB_TENANT_NAME -p$$OB_TENANT_PASSWORD -P2881 -e 'SELECT 1' >/dev/null 2>&1"]
       interval: 10s
