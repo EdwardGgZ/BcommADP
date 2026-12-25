@@ -573,6 +573,49 @@ class DebugAccessTests(unittest.TestCase):
             pool_owner="debug",
         )
 
+    def test_ops_assistant_regular_user_rejected(self) -> None:
+        captured: list[dict] = []
+        resp = _request(
+            _make_app(captured=captured),
+            "POST",
+            "/api/sessions?User=alice",
+            body={"agentCode": "_ops-assistant"},
+        )
+        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(captured, [])
+
+    def test_ops_assistant_reviewer_allowed(self) -> None:
+        captured: list[dict] = []
+        bind_mock = AsyncMock()
+        resp = _request(
+            _make_app(captured=captured),
+            "POST",
+            "/api/sessions?User=reviewer",
+            body={"agentCode": "_ops-assistant"},
+            bind_mock=bind_mock,
+        )
+        self.assertEqual(resp.status_code, 201)
+        self.assertEqual(len(captured), 1)
+        bind_mock.assert_awaited_once_with(
+            user_id="",
+            session_id="sess-new",
+            target_type="agent",
+            target_code="_ops-assistant",
+            pool_class="debug",
+            pool_owner="debug",
+        )
+
+    def test_ops_assistant_regular_user_message_rejected(self) -> None:
+        captured: list[dict] = []
+        resp = _request(
+            _make_app(captured=captured),
+            "POST",
+            "/api/sessions/s1/messages?User=alice",
+            body={"agent": "_ops-assistant", "content": "智能体超时"},
+        )
+        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(captured, [])
+
     def test_external_session_create_rejected(self) -> None:
         captured: list[dict] = []
         resp = _request(

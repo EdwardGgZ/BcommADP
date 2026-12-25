@@ -104,12 +104,14 @@ class TestAgentService(unittest.TestCase):
         def handler(_: httpx.Request) -> httpx.Response:
             # 真实 SDK /api/manage/agents 返回驼峰字段并附带 id/appId 等内部列。
             return httpx.Response(200, json={
-                "total": 3,
+                "total": 4,
                 "items": [
                     {"id": 1, "appId": "default", "agentCode": "a-1",
                      "agentName": "助手一", "agentId": "id-a1"},
                     {"id": 8, "appId": "default", "agentCode": "_agent-creator",
                      "agentName": "智能体工厂", "agentId": "id-creator"},
+                    {"id": 9, "appId": "default", "agentCode": "_ops-assistant",
+                     "agentName": "使用问题排障助手", "agentId": "id-ops"},
                     {"id": 2, "appId": "default", "agentCode": "a-2",
                      "agentName": "助手二", "agentId": "id-a2"},
                 ],
@@ -129,6 +131,7 @@ class TestAgentService(unittest.TestCase):
         self.assertEqual([i["agent_code"] for i in first["items"]], ["a-1"])
         self.assertEqual([i["agent_code"] for i in second["items"]], ["a-2"])
         self.assertNotIn("_agent-creator", [i["agent_code"] for i in first["items"] + second["items"]])
+        self.assertNotIn("_ops-assistant", [i["agent_code"] for i in first["items"] + second["items"]])
 
     def test_copy_creates_new_agent_from_source(self) -> None:
         calls: list[tuple[str, dict[str, Any] | None]] = []

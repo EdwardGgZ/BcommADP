@@ -175,7 +175,7 @@ async def _allow_debug_access(
     审核员/管理员可访问。
     """
     from ....config import SdkAdapterSettings
-    from ....ids import is_builtin_agent
+    from ....ids import OPS_ASSISTANT_CODE, is_builtin_agent
     from ....products.identity import is_reviewer
     from ....products.ownership import agent_owner
     from ....sdk.manage_client import ManageClient
@@ -185,6 +185,9 @@ async def _allow_debug_access(
     if not operator:
         return False
     if target_type == TARGET_AGENT and is_builtin_agent(target_code):
+        # 排障助手一期仅对审核员/管理员开放；工作台助手保持所有已登录用户可用。
+        if target_code == OPS_ASSISTANT_CODE:
+            return await is_reviewer(operator)
         return True
     try:
         if await is_reviewer(operator):

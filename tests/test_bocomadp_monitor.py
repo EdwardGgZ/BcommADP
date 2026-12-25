@@ -75,6 +75,7 @@ class MonitorServiceTests(TestCase):
         client.agents = [
             {"agentCode": "active", "status": 1},
             {"agentCode": "_agent-creator", "status": 1},
+            {"agentCode": "_ops-assistant", "status": 1},
         ]
 
         async def scenario() -> dict:

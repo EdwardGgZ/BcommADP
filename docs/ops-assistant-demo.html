@@ -1,0 +1,484 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>使用问题排障助手 · 交互体验控制台</title>
+<style>
+:root{
+  --bg:#0a0f1c;--card:#121c33;--card2:#172440;--line:#233352;
+  --text:#e6edf8;--muted:#8ea1c2;--dim:#5f7398;
+  --accent:#38bdf8;--ok:#22c55e;--warn:#f59e0b;--crit:#ef4444;--purple:#a78bfa;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.55 system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+.hidden{display:none!important}
+header{background:linear-gradient(180deg,#0d1730,#0a1122);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:30;backdrop-filter:blur(8px)}
+.hdr{max-width:1360px;margin:0 auto;padding:13px 22px;display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:12px;margin-right:auto}
+.brand .logo{width:38px;height:38px;border-radius:10px;background:linear-gradient(135deg,var(--accent),#6366f1);display:grid;place-items:center;font-size:19px}
+.brand h1{font-size:16px;margin:0;font-weight:700}
+.brand p{margin:1px 0 0;font-size:11px;color:var(--muted)}
+.mode-switch,.role-switch{display:flex;background:#0a1224;border:1px solid var(--line);border-radius:9px;padding:3px}
+.mode-switch button,.role-switch button{border:0;background:transparent;color:var(--muted);padding:5px 12px;border-radius:7px;font-size:12px;font-weight:600}
+.mode-switch button.on{background:var(--accent);color:#06101f}
+.role-switch button.on{background:var(--purple);color:#06101f}
+.btn{border:1px solid var(--line);background:var(--card2);color:var(--text);border-radius:8px;padding:6px 12px;font-size:12px;font-weight:600;transition:.15s;white-space:nowrap}
+.btn:hover{border-color:var(--accent);background:#1d2e52}
+.btn.primary{background:var(--accent);color:#06101f;border-color:var(--accent)}
+.btn.primary:hover{background:#7dd3fc}
+.btn.sm{padding:4px 9px;font-size:11px;border-radius:6px}
+.wrap{max-width:1360px;margin:0 auto;padding:16px 22px 40px}
+.layout{display:grid;grid-template-columns:320px 1fr;gap:16px;align-items:start}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin-bottom:14px}
+.card h2{margin:0 0 10px;font-size:14px;font-weight:700;display:flex;align-items:center;gap:7px}
+.sub{font-size:11px;color:var(--dim);font-weight:400}
+.hint{font-size:12px;color:var(--muted)}
+.badge{display:inline-flex;align-items:center;padding:2px 8px;border-radius:6px;font-size:11px;font-weight:700;white-space:nowrap}
+.badge.ok{background:#113024;color:#86efac;border:1px solid #1e6346}
+.badge.crit{background:#3d1720;color:#fca5a5;border:1px solid #7f2c3a}
+.badge.warn{background:#3b2a10;color:#fcd34d;border:1px solid #7c5a1e}
+.badge.info{background:#142c47;color:#93c5fd;border:1px solid #26527d}
+.qbtn{display:block;width:100%;text-align:left;background:#0e172b;border:1px solid var(--line);border-radius:9px;padding:9px 11px;margin-bottom:7px;font-size:12.5px;transition:.15s}
+.qbtn:hover{border-color:var(--accent);background:#16233d}
+.qbtn .qtitle{font-weight:700;display:block}
+.qbtn .qdesc{color:var(--muted);font-size:11px;display:block;margin-top:2px}
+.tool-list{list-style:none;padding:0;margin:0;font-size:11.5px}
+.tool-list li{padding:5px 0;border-bottom:1px solid #1a2740;color:var(--muted)}
+.tool-list li:last-child{border-bottom:0}
+.tool-list code{font-family:var(--mono);color:var(--accent);font-size:11px}
+.chat{height:calc(100vh - 150px);min-height:520px;display:flex;flex-direction:column}
+.chat-body{flex:1;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:14px}
+.msg{display:flex;flex-direction:column;gap:6px;max-width:94%}
+.msg.user{align-self:flex-end;align-items:flex-end}
+.msg.assistant{align-self:flex-start;align-items:flex-start}
+.bubble{border-radius:12px;padding:10px 14px;font-size:13px;line-height:1.6}
+.msg.user .bubble{background:#1d4ed8;color:#fff;border-bottom-right-radius:3px}
+.msg.assistant .bubble{background:#0e172b;border:1px solid var(--line);border-bottom-left-radius:3px;width:100%}
+.who{font-size:11px;color:var(--dim);padding:0 4px}
+.steps{margin:8px 0}
+.step{border:1px solid var(--line);border-radius:8px;margin-bottom:6px;background:#0a1224;overflow:hidden}
+.step-hd{padding:7px 10px;display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer;user-select:none}
+.step-hd:hover{background:#13203a}
+.step-hd .dot{width:8px;height:8px;border-radius:50%;flex-shrink:0}
+.dot.ok{background:var(--ok)}.dot.crit{background:var(--crit)}.dot.warn{background:var(--warn)}
+.step-hd code{font-family:var(--mono);color:var(--accent);font-size:11.5px;font-weight:700}
+.step-hd .status{margin-left:auto;font-size:11px;color:var(--dim)}
+.step-body{display:none;padding:8px 10px;border-top:1px solid var(--line);background:#070d1a}
+.step.open .step-body{display:block}
+pre{margin:4px 0 0;padding:8px 10px;background:#0d1426;border:1px solid #1c2a45;border-radius:6px;font:11px/1.5 var(--mono);color:#bcd2f5;overflow-x:auto;white-space:pre-wrap;word-break:break-all}
+.lbl{font-size:10.5px;color:var(--dim);font-weight:700;text-transform:uppercase;letter-spacing:.04em}
+.sec-title{font-weight:700;font-size:13px;margin:10px 0 4px;color:var(--accent)}
+.sec-title.evidence{color:var(--purple)}
+.sec-title.action{color:var(--ok)}
+ul.tips{margin:4px 0;padding-left:18px;font-size:12.5px}
+ul.tips li{margin:3px 0}
+.chat-input{border-top:1px solid var(--line);padding:12px 16px;background:#0d1528}
+.chat-input .row{display:flex;gap:8px}
+.chat-input textarea{flex:1;background:#0a1224;border:1px solid var(--line);border-radius:8px;padding:9px 11px;font-size:13px;resize:none;height:42px;max-height:120px}
+.chat-input textarea:focus{outline:none;border-color:var(--accent)}
+.typing{display:inline-flex;gap:4px;align-items:center;color:var(--muted);font-size:12px}
+.typing i{width:6px;height:6px;background:var(--accent);border-radius:50%;animation:b 1s infinite}
+.typing i:nth-child(2){animation-delay:.2s}.typing i:nth-child(3){animation-delay:.4s}
+@keyframes b{0%,80%,100%{opacity:.2}40%{opacity:1}}
+.conn .field{display:flex;flex-direction:column;gap:3px;margin-bottom:8px}
+.conn label{font-size:11px;color:var(--muted);font-weight:600}
+.conn input{background:#0a1224;border:1px solid var(--line);border-radius:7px;padding:6px 9px;font-size:12px;width:100%}
+.conn .grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.divider{height:1px;background:var(--line);margin:12px 0}
+.probe-result{margin-top:8px;font-size:11.5px}
+.probe-result pre{margin-top:5px}
+@media(max-width:920px){.layout{grid-template-columns:1fr}.chat{height:auto}}
+</style>
+</head>
+<body>
+<header>
+  <div class="hdr">
+    <div class="brand">
+      <div class="logo">🛠️</div>
+      <div>
+        <h1>使用问题排障助手 · 交互体验控制台</h1>
+        <p>内置码 <code style="font-family:var(--mono);color:var(--accent)">_ops-assistant</code> · 只读诊断工具链 · 仅审核员/管理员</p>
+      </div>
+    </div>
+    <div class="role-switch" title="模拟当前登录用户角色">
+      <button id="role-reviewer" class="on" onclick="setRole('reviewer')">审核员 / 管理员</button>
+      <button id="role-user" onclick="setRole('user')">普通用户</button>
+    </div>
+    <div class="mode-switch" title="切换数据来源">
+      <button id="mode-sim" class="on" onclick="setMode('sim')">模拟体验</button>
+      <button id="mode-live" onclick="setMode('live')">探测真实后端</button>
+    </div>
+  </div>
+</header>
+
+<div class="wrap">
+<div class="layout">
+  <!-- 左侧 -->
+  <div>
+    <div class="card" id="sim-panel">
+      <h2>快捷排障场景 <span class="sub">点击模拟</span></h2>
+      <div id="quick-list"></div>
+      <div class="hint" style="margin-top:8px">也可在右侧直接输入问题，例如「智能体超时」「并发上限」「工具调用失败」。</div>
+    </div>
+
+    <div class="card conn hidden" id="live-panel">
+      <h2>真实后端接口探测 <span class="sub">无需 LLM</span></h2>
+      <div class="hint" style="margin-bottom:10px">直接向运行中的后端发 HTTP 请求，验证入口守卫与内置助手注册状态。可先留空 <code style="font-family:var(--mono)">Token</code> 用 <code style="font-family:var(--mono)">?User=</code> 直连入口。</div>
+      <div class="field"><label>后端地址</label><input id="base" value="http://127.0.0.1:8012"></div>
+      <div class="grid">
+        <div class="field"><label>用户 User（?User= 直连）</label><input id="user" value="admin"></div>
+        <div class="field"><label>guwpToken（可选）</label><input id="token" placeholder="留空则用 ?User="></div>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button class="btn primary sm" onclick="probe('create')">探测会话创建守卫</button>
+        <button class="btn sm" onclick="probe('profile')">探测内置助手注册</button>
+        <button class="btn sm" onclick="probe('tools')">探测工具目录</button>
+      </div>
+      <div id="probe-out"></div>
+    </div>
+
+    <div class="card">
+      <h2>注册的只读诊断工具 <span class="sub">6 个</span></h2>
+      <ul class="tool-list">
+        <li><code>platform_ops_list_agents</code> — 定位目标智能体</li>
+        <li><code>platform_ops_get_agent_profile</code> — 配置/模型/发布态</li>
+        <li><code>platform_ops_get_session_errors</code> — 会话错误摘要</li>
+        <li><code>platform_ops_get_agent_alerts</code> — 告警与运行期指标</li>
+        <li><code>platform_ops_get_runtime_status</code> — 并发/池/槽位/Redis</li>
+        <li><code>platform_ops_search_runbook</code> — 内置排障手册</li>
+      </ul>
+      <div class="divider"></div>
+      <div class="hint"><b>权限口径</b>：普通用户创建会话/发消息返回 <span class="badge crit">403</span>；审核员/管理员放行并走内置调试池。所有工具只读，非 operator 返回 <code style="font-family:var(--mono)">success=false</code>。</div>
+    </div>
+  </div>
+
+  <!-- 右侧对话 -->
+  <div class="card chat">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
+      <div><b style="font-size:14px">💬 排障对话</b> <span class="sub" id="chat-sub">模拟模式 · 审核员视角</span></div>
+      <button class="btn sm" onclick="clearChat()">清空</button>
+    </div>
+    <div class="chat-body" id="chat">
+      <div class="msg assistant">
+        <div class="who">使用问题排障助手</div>
+        <div class="bubble">
+          你好，我是平台内置排障助手。请描述使用智能体时遇到的问题（例如「智能体超时」「提示并发上限」「回复失败」），
+          我会按<b>配置 → 告警指标 → 运行态 → 会话错误</b>的顺序查证，并给出<b>结论 / 证据 / 建议 / 下一步</b>。
+          我只读诊断，不会修改任何配置。
+        </div>
+      </div>
+    </div>
+    <div class="chat-input">
+      <div class="row">
+        <textarea id="q" placeholder="输入遇到的问题，例如：智能体超时了…" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();send()}"></textarea>
+        <button class="btn primary" onclick="send()">发送</button>
+      </div>
+    </div>
+  </div>
+</div>
+</div>
+
+<script>
+// 以下为基于真实工具返回结构构造的模拟样例，仅用于体验交互与排查链路。
+const SCENARIOS = [
+  {
+    key:'timeout', title:'智能体超时 / 一直转圈',
+    desc:'首 token 延迟高、并发水位接近上限、会话出现空白回复',
+    match:['超时','转圈','无响应','很慢','卡住','延迟'],
+    agent:'agent_credit_query',
+    calls:[
+      {tool:'platform_ops_list_agents',arg:{keyword:'',limit:50},status:'ok',
+       out:{success:true,total:2,items:[
+         {agent_code:'agent_credit_query',name:'征信查询助手',status:1,model_name:'DeepSeek-V4',created_by:'alice'},
+         {agent_code:'agent_report',name:'报告生成助手',status:1,model_name:'DeepSeek-V4',created_by:'bob'}]}},
+      {tool:'platform_ops_get_agent_profile',arg:{agent_code:'agent_credit_query'},status:'ok',
+       out:{success:true,agent_code:'agent_credit_query',name:'征信查询助手',model_name:'DeepSeek-V4',
+            scene_code:'SCENE_CREDIT',published:true,system_prompt_chars:842,
+            skills:[{skill_code:'doc-processing'}],tools:[{tool_code:'mcp_credit_api'}],
+            config_warnings:['当前未处于市场正式发布态：仅所有者/审核员可在调试窗口调用，外部接口调用返回 403'],
+            concurrency:{target_code:'agent_credit_query',containers:2,configured:true}}},
+      {tool:'platform_ops_get_agent_alerts',arg:{agent_code:'agent_credit_query',hours:24,limit:20},status:'warn',
+       out:{success:true,agent_code:'agent_credit_query',hours:24,matched_total:2,
+            items:[
+              {rule_id:'first_token_slow',metric:'first_token_latency_ms',severity:'warning',status:'active',
+               value:5820,threshold:3000,message:'首 token 延迟 5820ms 超过 3000ms',last_seen_at:'2026-12-25T10:12:00'},
+              {rule_id:'concurrency_near_limit',metric:'concurrency_utilization',severity:'warning',status:'active',
+               value:1.0,threshold:0.8,message:'并发水位达到 100%',last_seen_at:'2026-12-25T10:11:00'}],
+            metrics:{data_available:true,window_minutes:15,samples:[
+              {metric:'first_token_latency_ms',scope:'agent:agent_credit_query',value:5820},
+              {metric:'concurrency_utilization',scope:'agent_credit_query',value:1.0,limit:2,running:2}]}}},
+      {tool:'platform_ops_get_runtime_status',arg:{agent_code:'agent_credit_query'},status:'ok',
+       out:{success:true,max_containers:10,debug_containers:8,per_user_sessions:3,redis_available:true,
+            slots:{enabled:true,total:10,busy:9,idle:1,busy_by_owner:{'agent_credit_query':2,debug:7},agent_busy:2},
+            concurrency:{target_code:'agent_credit_query',containers:2,configured:true},scene_containers:2}},
+      {tool:'platform_ops_get_session_errors',arg:{agent_code:'agent_credit_query',limit:20},status:'warn',
+       out:{success:true,checked_sessions:3,skipped_sessions:0,items:[
+            {session_id:'s-20261225-01',message_id:'m-err1',finished_reason:'error',empty_reply:true,
+             error:'{"type":"connection","message":"E-LLM timeout"}',agent_code:'agent_credit_query'}]}},
+    ],
+    report:{
+      conclusion:['<b>并发打满 + 上游模型慢</b>是最可能的原因：该智能体并发容器 2/2 已占满、全局槽位 9/10 繁忙，同时首 token 延迟 5820ms 远超 3000ms 阈值，且会话中出现 E-LLM timeout 的空白回复。'],
+      evidence:[
+        '「征信查询助手」(agent_credit_query) 已发布，模型 DeepSeek-V4，关联 MCP 工具 mcp_credit_api；',
+        '近 24h 命中 2 条预警：first_token_slow=5820ms、concurrency_utilization=1.0（2/2）；',
+        '槽位占用 9/10，该智能体 agent_busy=2；',
+        '最近会话 s-20261225-01 出现 finished_reason=error、空白回复，错误为 E-LLM timeout。'],
+      actions:[
+        '稍后重试，等待当前会话释放容器；确认为常态后由审核员在「运维管理」调整该智能体容器配额；',
+        '检查模型场景码 SCENE_CREDIT 对应凭证是否有效、E-LLM 网关是否超时；必要时切换可用模型；',
+        '若 mcp_credit_api -chain 耗时过长，可临时缩小调用范围或移除慢工具后再验证。'],
+      next:'若调整后仍超时，提供具体 session_id 以便进一步定位单次请求的错误摘录（当前错误摘要为启发式提取，可能漏报/误报）。'
+    }
+  },
+  {
+    key:'limit', title:'提示并发上限 / 请求被拒绝',
+    desc:'busy_error、throttled_error，并发拒绝计数',
+    match:['并发','上限','拒绝','busy','throttled','太多'],
+    agent:'agent_report',
+    calls:[
+      {tool:'platform_ops_get_agent_profile',arg:{agent_code:'agent_report'},status:'ok',
+       out:{success:true,agent_code:'agent_report',name:'报告生成助手',published:true,
+            config_warnings:[],concurrency:{target_code:'agent_report',containers:1,configured:true}}},
+      {tool:'platform_ops_get_agent_alerts',arg:{agent_code:'agent_report',hours:24},status:'crit',
+       out:{success:true,matched_total:1,items:[
+            {rule_id:'concurrency_throttled',metric:'concurrency_throttled',severity:'critical',status:'active',
+             value:7,threshold:1,message:'窗口内被槽位容器配额拒绝 7 次',last_seen_at:'2026-12-25T10:20:00'}],
+            metrics:{data_available:true,samples:[
+              {metric:'concurrency_throttled',scope:'agent_report:capacity',value:7},
+              {metric:'concurrency_utilization',scope:'agent_report',value:1.0,limit:1,running:1}]}}},
+      {tool:'platform_ops_get_runtime_status',arg:{agent_code:'agent_report'},status:'ok',
+       out:{success:true,max_containers:10,debug_containers:8,redis_available:true,
+            slots:{enabled:true,total:10,busy:10,idle:0,busy_by_owner:{'agent_report':1,debug:9},agent_busy:1},
+            concurrency:{target_code:'agent_report',containers:1,configured:true}}},
+      {tool:'platform_ops_search_runbook',arg:{query:'并发'},status:'ok',
+       out:{success:true,items:[{id:'concurrency-limit',title:'并发到达上限 / 被拒绝'}]}},
+    ],
+    report:{
+      conclusion:['<b>该智能体容器配额仅 1 个且已占满，全局 10/10 全忙</b>，触发了槽位容量拒绝（窗口内 7 次），属于并发资源不足而非配置错误。'],
+      evidence:[
+        '「报告生成助手」(agent_report) 已发布，生效并发配置 containers=1（1/1 占用）；',
+        '近 24h 命中 critical 告警 concurrency_throttled=7（容量拒绝）；',
+        '全局槽位 10/10 全忙，无空闲容器；',
+        '排障手册命中「并发到达上限 / 被拒绝」。'],
+      actions:[
+        '当前无空闲容量，建议等待会话释放或稍后重试；',
+        '由审核员在「运维管理 → 资源监控」提升 agent_report 的容器配额（受业务池总配额约束）；',
+        '若总配额已用尽，需评估扩容 ADP_MAX_CONTAINERS 或回收长期占用的调试池。'],
+      next:'调整配额后再次调用「查看运行状态」确认 agent_busy 与 concurrency_throttled 是否回落。'
+    }
+  },
+  {
+    key:'reply', title:'回复失败 / 模型调用失败',
+    desc:'鉴权、限流、上游错误，模型场景码或凭证问题',
+    match:['回复失败','调用失败','鉴权','凭证','限流','apikey','401','403','429'],
+    agent:'agent_credit_query',
+    calls:[
+      {tool:'platform_ops_get_agent_profile',arg:{agent_code:'agent_credit_query'},status:'ok',
+       out:{success:true,agent_code:'agent_credit_query',model_name:'DeepSeek-V4',scene_code:'SCENE_CREDIT',
+            published:true,config_warnings:['未显式配置模型名，运行期回退默认模型链；模型不可用或限流时可能超时/失败']}},
+      {tool:'platform_ops_get_agent_alerts',arg:{agent_code:'agent_credit_query',hours:24},status:'warn',
+       out:{success:true,matched_total:1,items:[
+            {rule_id:'tool_call_failed',metric:'tool_call_failed',severity:'critical',status:'active',
+             value:3,threshold:1,message:'工具调用失败 3 次',last_seen_at:'2026-12-25T09:40:00'}],
+            metrics:{data_available:true,samples:[]}}},
+      {tool:'platform_ops_get_session_errors',arg:{session_id:'s-20261225-02'},status:'crit',
+       out:{success:true,session_id:'s-20261225-02',scanned_messages:4,items:[
+            {message_id:'m-err2',finished_reason:'error',tool_errors:1,
+             error:'{"type":"authentication","message":"SceneApiKeyError: invalid api key"}',
+             content_excerpt:'tool failed: SceneApiKeyError'}]}},
+      {tool:'platform_ops_search_runbook',arg:{query:'回复失败'},status:'ok',
+       out:{success:true,items:[{id:'reply-failed',title:'回复失败 / 模型调用失败'}]}},
+    ],
+    report:{
+      conclusion:['<b>模型场景码凭证失效（SceneApiKeyError / authentication）</b>导致回复失败；同时该智能体未显式配置 model_name，回退默认模型链加剧了不确定性。'],
+      evidence:[
+        '配置显示 scene_code=SCENE_CREDIT，且存在「未显式配置模型名」警告；',
+        '会话 s-20261225-02 的助手消息 finished_reason=error，error.type=authentication，含 SceneApiKeyError；',
+        '近 24h 命中 tool_call_failed=3；',
+        '排障手册命中「回复失败 / 模型调用失败」。'],
+      actions:[
+        '核对场景码 SCENE_CREDIT 对应的 E-LLM 凭证是否有效、额度是否充足，必要时重新换证；',
+        '为智能体显式指定已启用的模型名，避免回退默认链；',
+        '凭证修复后重发该会话验证。'],
+      next:'若仍失败，请提供具体 session_id 以便查看完整错误摘录。'
+    }
+  },
+  {
+    key:'tool', title:'工具调用失败',
+    desc:'MCP 工具异常、工具未启用或参数错误',
+    match:['工具','mcp','连接器','tool'],
+    agent:'agent_credit_query',
+    calls:[
+      {tool:'platform_ops_get_agent_profile',arg:{agent_code:'agent_credit_query'},status:'ok',
+       out:{success:true,agent_code:'agent_credit_query',local_tools:['platform_knowledge_search'],
+            skills:[{skill_code:'doc-processing'}],tools:[{tool_code:'mcp_credit_api',tool_name:'征信接口'}],
+            published:true,config_warnings:[]}},
+      {tool:'platform_ops_get_agent_alerts',arg:{agent_code:'agent_credit_query',hours:24},status:'crit',
+       out:{success:true,matched_total:1,items:[
+            {rule_id:'tool_call_failed',metric:'tool_call_failed',severity:'critical',status:'active',
+             value:5,threshold:1,message:'agent:agent_credit_query:tool:mcp_credit_api 失败 5 次',last_seen_at:'2026-12-25T10:05:00'}],
+            metrics:{data_available:true,samples:[
+              {metric:'tool_call_failed',scope:'agent:agent_credit_query:tool:mcp_credit_api',value:5}]}}},
+      {tool:'platform_ops_get_session_errors',arg:{session_id:'s-20261225-03'},status:'warn',
+       out:{success:true,session_id:'s-20261225-03',items:[
+            {message_id:'m-tool-err',tool_calls:2,tool_errors:1,tool_error_names:['mcp_credit_api'],
+             content_excerpt:'tool_result: upstream 502 Bad Gateway'}]}},
+    ],
+    report:{
+      conclusion:['<b>绑定的 MCP 工具 mcp_credit_api 上游返回 502</b>，窗口内失败 5 次，导致工具调用失败并可能拖慢回复。'],
+      evidence:[
+        '智能体绑定了 mcp_credit_api（征信接口）与本地工具 platform_knowledge_search；',
+        '告警 tool_call_failed=5，scope 指向 tool:mcp_credit_api；',
+        '会话 s-20261225-03 的工具结果摘录为 upstream 502 Bad Gateway。'],
+      actions:[
+        '检查工具服务/行内网关连通性与上游状态；',
+        '核对工具鉴权参数是否正确；服务不可用时可临时解除绑定后重试。'],
+      next:'工具恢复后可再次调用「查看告警指标」确认 tool_call_failed 回落。'
+    }
+  }
+];
+
+let role='reviewer', mode='sim';
+
+function setRole(r){
+  role=r;
+  document.getElementById('role-reviewer').classList.toggle('on',r==='reviewer');
+  document.getElementById('role-user').classList.toggle('on',r==='user');
+  updateSub();
+}
+function setMode(m){
+  mode=m;
+  document.getElementById('mode-sim').classList.toggle('on',m==='sim');
+  document.getElementById('mode-live').classList.toggle('on',m==='live');
+  document.getElementById('sim-panel').classList.toggle('hidden',m!=='sim');
+  document.getElementById('live-panel').classList.toggle('hidden',m!=='live');
+  document.querySelector('.chat-input').classList.toggle('hidden',m!=='sim');
+  updateSub();
+}
+function updateSub(){
+  document.getElementById('chat-sub').textContent =
+    (mode==='sim'?'模拟模式':'真实后端探测') + ' · ' + (role==='reviewer'?'审核员/管理员视角':'普通用户视角');
+}
+function clearChat(){
+  document.getElementById('chat').innerHTML =
+    '<div class="msg assistant"><div class="who">使用问题排障助手</div>'+
+    '<div class="bubble">对话已清空。请描述遇到的问题，我会按配置 → 告警指标 → 运行态 → 会话错误顺序查证。</div></div>';
+}
+function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+function bubble(html){return '<div class="bubble">'+html+'</div>';}
+function appendMsg(roleName, html, cls){
+  const div=document.createElement('div');
+  div.className='msg '+cls;
+  div.innerHTML='<div class="who">'+esc(roleName)+'</div>'+bubble(html);
+  document.getElementById('chat').appendChild(div);
+  document.getElementById('chat').scrollTop=1e9;
+  return div;
+}
+function renderQuick(){
+  const box=document.getElementById('quick-list');
+  box.innerHTML=SCENARIOS.map(s=>
+    '<button class="qbtn" onclick="ask(\''+s.key+'\')">'+
+    '<span class="qtitle">'+esc(s.title)+'</span>'+
+    '<span class="qdesc">'+esc(s.desc)+'</span></button>').join('');
+}
+
+function ask(key){
+  const s=SCENARIOS.find(x=>x.key===key);
+  if(!s) return;
+  appendMsg('我', esc(s.title), 'user');
+  reply(s);
+}
+function send(){
+  const el=document.getElementById('q');
+  const text=el.value.trim();
+  if(!text) return;
+  el.value='';
+  appendMsg('我', esc(text), 'user');
+  const hit=SCENARIOS.find(s=>s.match.some(k=>text.toLowerCase().includes(k.toLowerCase())));
+  if(hit){ reply(hit); return; }
+  appendMsg('使用问题排障助手',
+    '我目前可模拟这几类场景：<b>智能体超时 / 并发上限 / 回复失败 / 工具调用失败</b>。'+
+    '请点击左侧快捷场景，或输入包含这些关键词的问题。接入真实后端后，我会按工具返回的实际数据给出结论。',
+    'assistant');
+}
+function sleep(ms){return new Promise(r=>setTimeout(r,ms));}
+async function reply(s){
+  const typing=appendMsg('使用问题排障助手',
+    '<span class="typing">正在查证 <i></i><i></i><i></i></span>','assistant');
+
+  // 普通用户：模拟入口守卫 403
+  if(role!=='reviewer'){
+    await sleep(350);
+    typing.querySelector('.bubble').innerHTML =
+      '<span class="badge crit">HTTP 403</span> &nbsp;该智能体处于调试态或尚未发布，仅智能体所有者与审核员可在调试窗口调用。'+
+      '<div class="hint" style="margin-top:8px">对应守卫：<code style="font-family:var(--mono)">chat_concurrency_guard._allow_debug_access</code> '+
+      '对 <code style="font-family:var(--mono)">_ops-assistant</code> 要求 <code style="font-family:var(--mono)">is_reviewer</code>；'+
+      '工具层同样对非 operator 返回 <code style="font-family:var(--mono)">success=false</code>。</div>';
+    return;
+  }
+  await sleep(450);
+  let html='<div class="hint">已按排查链路调用 <b>'+s.calls.length+'</b> 个只读诊断工具（点击展开查看参数与返回）：</div><div class="steps">';
+  s.calls.forEach((c,i)=>{
+    const dot=c.status==='crit'?'crit':(c.status==='warn'?'warn':'ok');
+    const tag=c.status==='crit'?'<span class="badge crit">命中异常</span>':
+              (c.status==='warn'?'<span class="badge warn">存在预警</span>':'<span class="badge ok">正常</span>');
+    html+='<div class="step" id="step-'+s.key+'-'+i+'">'+
+      '<div class="step-hd" onclick="document.getElementById(\'step-'+s.key+'-'+i+'\').classList.toggle(\'open\')">'+
+      '<span class="dot '+dot+'"></span><code>'+esc(c.tool)+'</code>'+tag+
+      '<span class="status">展开 ▾</span></div>'+
+      '<div class="step-body"><div class="lbl">参数</div><pre>'+esc(JSON.stringify(c.arg,null,2))+'</pre>'+
+      '<div class="lbl" style="margin-top:6px">返回</div><pre>'+esc(JSON.stringify(c.out,null,2))+'</pre></div></div>';
+  });
+  html+='</div>';
+  html+='<div class="sec-title">结论</div>'+s.report.conclusion.join('');
+  html+='<div class="sec-title evidence">证据</div><ul class="tips">'+s.report.evidence.map(x=>'<li>'+x+'</li>').join('')+'</ul>';
+  html+='<div class="sec-title action">建议动作</div><ul class="tips">'+s.report.actions.map(x=>'<li>'+x+'</li>').join('')+'</ul>';
+  html+='<div class="hint" style="margin-top:8px"><b>下一步</b>：'+esc(s.report.next)+'</div>';
+  typing.querySelector('.bubble').innerHTML=html;
+  document.getElementById('chat').scrollTop=1e9;
+}
+
+// ── 真实后端接口探测（无需 LLM）──────────────────────────────
+async function probe(kind){
+  const base=document.getElementById('base').value.trim().replace(/\/$/,'');
+  const user=document.getElementById('user').value.trim();
+  const token=document.getElementById('token').value.trim();
+  const out=document.getElementById('probe-out');
+  const headers={'Content-Type':'application/json'};
+  if(token) headers['guwpToken']=token;
+  const qs=(token?'':(user?('?User='+encodeURIComponent(user)):''));
+  let url=base, init={method:'GET',headers};
+  if(kind==='create'){ url=base+'/api/sessions'+qs; init={method:'POST',headers,body:JSON.stringify({title:'排障探测',agentCode:'_ops-assistant'})}; }
+  else if(kind==='profile'){ url=base+'/api/manage/agents/_ops-assistant/profile'+qs; }
+  else if(kind==='tools'){ url=base+'/api/manage/local-tools'+qs; }
+  out.innerHTML='<div class="probe-result"><span class="hint">请求 '+esc(init.method)+' '+esc(url)+' …</span></div>';
+  try{
+    const resp=await fetch(url,init);
+    const text=await resp.text();
+    let body=text; try{body=JSON.stringify(JSON.parse(text),null,2);}catch(e){}
+    const badge=resp.ok?'<span class="badge ok">'+resp.status+'</span>':'<span class="badge crit">'+resp.status+'</span>';
+    let note='';
+    if(kind==='create'){
+      note=resp.status===201?'<div class="hint" style="margin-top:4px">入口守卫放行：当前登录身份具备审核员/管理员权限，会话按内置调试池创建。</div>':
+           resp.status===403?'<div class="hint" style="margin-top:4px">入口守卫拦截：普通用户访问 _ops-assistant 返回 403（预期行为）。</div>':'';
+    } else if(kind==='profile'){
+      note=resp.ok?'<div class="hint" style="margin-top:4px">内置助手 _ops-assistant 已在 SDK 管理态注册。</div>':'';
+    } else if(kind==='tools'){
+      note=resp.ok?'<div class="hint" style="margin-top:4px">在返回的 local-tools 中可检索 platform_ops_* 六个排障工具。</div>':'';
+    }
+    out.innerHTML='<div class="probe-result">'+badge+' '+note+'<pre>'+esc(body.slice(0,4000))+'</pre></div>';
+  }catch(e){
+    out.innerHTML='<div class="probe-result"><span class="badge crit">连接失败</span> <span class="hint">'+esc(String(e))+
+      '（请确认后端已启动，或改用本机 mock / 完整 compose 环境）</span></div>';
+  }
+}
+
+renderQuick();
+updateSub();
+</script>
+</body>
+</html>
