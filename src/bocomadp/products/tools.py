@@ -15,7 +15,7 @@ import re
 from typing import Any
 
 from fastapi import HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from ..capabilities import get_backend
 from ..config import SdkAdapterSettings
@@ -130,14 +130,53 @@ def _platform_mcp_view(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-# ── MCP 服务上传（标准 mcpServers 契约 → SDK tool_config） ────────
+# ── MCP 服务配置契约（标准 mcpServers ↔ SDK tool_config） ─────────
 
-_MCP_CODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
-_HTTP_TYPES = frozenset({"streamableHttp", "streamable_http", "sse"})
+# 前端表单渲染与校验、后端归一化共用这一份字段契约，避免两端规则漂移。
+_MCP_CODE_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+_MCP_CODE_RE = re.compile(_MCP_CODE_PATTERN)
+_MCP_HTTP_TYPES = ("streamableHttp", "streamable_http", "sse")
+_MCP_HTTP_PREFIXES = ("http://", "https://")
+_MCP_DEFAULT_HTTP_TYPE = "streamableHttp"
+
+MCP_SCHEMA: dict[str, Any] = {
+    "code": {
+        "pattern": _MCP_CODE_PATTERN,
+        "maxLength": 128,
+        "description": "仅允许字母、数字、_.-，且以字母数字开头",
+    },
+    "transports": {
+        "http": {
+            "defaultType": _MCP_DEFAULT_HTTP_TYPE,
+            "types": list(_MCP_HTTP_TYPES),
+            "fields": {
+                "baseUrl": {
+                    "type": "string",
+                    "required": True,
+                    "prefixes": list(_MCP_HTTP_PREFIXES),
+                },
+                "headers": {"type": "stringMap"},
+                "timeout": {"type": "positiveNumber"},
+            },
+        },
+        "stdio": {
+            "fields": {
+                "command": {"type": "string", "required": True},
+                "args": {"type": "stringList"},
+                "env": {"type": "stringMap"},
+            }
+        },
+    },
+    "commonFields": {
+        "name": {"type": "string"},
+        "description": {"type": "string"},
+        "isActive": {"type": "boolean", "default": True},
+    },
+}
 
 
 class McpServersPayload(BaseModel):
-    """上传的 MCP 配置：标准 ``mcpServers`` 单服务 bundle。"""
+    """MCP 配置契约：标准 ``mcpServers`` 单服务 bundle。"""
 
     model_config = {"extra": "forbid"}
     mcpServers: dict[str, dict[str, Any]] = Field(..., min_length=1, max_length=1)
@@ -168,10 +207,10 @@ def _mcp_server_row(code: str, server: dict[str, Any]) -> dict[str, Any]:
             raise HTTPException(status_code=400, detail=f"{code}: env 必须是字符串字典")
     else:
         base_url = server.get("baseUrl")
-        if not isinstance(base_url, str) or not base_url.startswith(("http://", "https://")):
+        if not isinstance(base_url, str) or not base_url.startswith(_MCP_HTTP_PREFIXES):
             raise HTTPException(status_code=400, detail=f"{code}: 缺少合法的 baseUrl")
-        transport = str(server.get("type") or "streamableHttp")
-        if transport not in _HTTP_TYPES:
+        transport = str(server.get("type") or _MCP_DEFAULT_HTTP_TYPE)
+        if transport not in _MCP_HTTP_TYPES:
             raise HTTPException(status_code=400, detail=f"{code}: 不支持的 type：{transport}")
         config["type"] = transport
         headers = server.get("headers", {})
@@ -195,6 +234,19 @@ def _mcp_server_row(code: str, server: dict[str, Any]) -> dict[str, Any]:
         "status": 1 if enabled else 0,
         "tool_config": config,
     }
+
+
+def _sdk_row_to_mcp_servers(code: str, item: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """把 SDK manage ``tools`` 行还原为标准 ``mcpServers`` 单服务 bundle。"""
+    config = {
+        k: v
+        for k, v in (item.get("toolConfig") or {}).items()
+        if k not in ("name", "description", "isActive", "disabled")
+    }
+    config["name"] = str(item.get("toolName") or code)
+    config["description"] = str(item.get("description") or "")
+    config["isActive"] = item.get("status") == 1
+    return {code: config}
 
 
 # ── Skill 管理 ──────────────────────────────────────────────────
@@ -266,11 +318,17 @@ async def _require_mcp(mcp_id: str, request: Request) -> tuple[str, dict[str, An
     return operator, record
 
 
+@router.get("/mcp-schema")
+async def get_mcp_schema() -> dict[str, Any]:
+    """返回 MCP 表单契约；与新建/编辑校验共享同一份常量。"""
+    return MCP_SCHEMA
+
+
 @router.post("/mcps")
 async def create_mcp(
     payload: McpServersPayload, request: Request
 ) -> dict[str, Any]:
-    """上传标准 ``mcpServers`` 配置新建 MCP 服务（写入 SDK tool_config 并热加载）。"""
+    """按标准 ``mcpServers`` 配置新建 MCP 服务（写入 SDK tool_config 并热加载）。"""
     await require_reviewer(request)
     if get_backend("mcp") != "sdk":
         raise HTTPException(status_code=405, detail="仅 SDK 配置模式支持新建 MCP 服务")
@@ -291,7 +349,10 @@ async def create_mcp(
     except ManageClientError as exc:
         raise _as_http_error(exc) from exc
     item = created.get("item") if isinstance(created, dict) else created
-    return _sdk_mcp_view(item or row)
+    return {
+        **_sdk_mcp_view(item),
+        "mcpServers": _sdk_row_to_mcp_servers(code, item),
+    }
 
 
 @router.get("/mcps")
@@ -320,7 +381,10 @@ async def get_mcp(mcp_id: str, request: Request) -> dict[str, Any]:
             item = await _client().get_resource("tools", mcp_id)
         except ManageClientError as exc:
             raise _as_http_error(exc) from exc
-        return _sdk_mcp_view(item)
+        return {
+            **_sdk_mcp_view(item),
+            "mcpServers": _sdk_row_to_mcp_servers(mcp_id, item),
+        }
     _, item = await _require_mcp(mcp_id, request)
     return _platform_mcp_view(item)
 
@@ -332,10 +396,22 @@ async def update_mcp(
     if get_backend("mcp") == "sdk":
         await require_reviewer(request)
         try:
-            item = await _client().update_resource("tools", mcp_id, payload=payload)
+            bundle = McpServersPayload.model_validate(payload)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors(include_url=False)) from exc
+        code, server = next(iter(bundle.mcpServers.items()))
+        if code != mcp_id:
+            raise HTTPException(status_code=400, detail=f"不可修改 MCP 服务标识：{mcp_id}")
+        row = _mcp_server_row(code, server)
+        try:
+            updated = await _client().update_resource("tools", mcp_id, payload=row)
         except ManageClientError as exc:
             raise _as_http_error(exc) from exc
-        return _sdk_mcp_view(item) if isinstance(item, dict) else item
+        item = updated.get("item") if isinstance(updated, dict) else updated
+        return {
+            **_sdk_mcp_view(item),
+            "mcpServers": _sdk_row_to_mcp_servers(mcp_id, item),
+        }
     _, item = await _require_mcp(mcp_id, request)
     changes = {k: payload[k] for k in ("name", "enabled", "values") if k in payload}
     if "display_name" in payload:
