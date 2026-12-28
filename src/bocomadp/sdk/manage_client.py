@@ -458,11 +458,30 @@ class ManageClient:
         return response.json() if response.content else None
 
     async def list_session_messages(
-        self, session_id: str, *, limit: int = 1000
+        self,
+        session_id: str,
+        *,
+        limit: int = 1000,
+        identity_headers: dict[str, str] | None = None,
     ) -> Any:
-        """读取 SDK 原生会话消息，用于平台运营报表。"""
+        """读取 SDK 原生会话消息，用于平台运营报表与排障。
+
+        ``identity_headers`` 可选：排障场景按当前登录用户身份透传，由 SDK
+        执行会话归属校验；不传时沿用平台服务身份（报表统计）。
+        """
+        extra: dict[str, str] | None = None
+        if identity_headers:
+            forwarded = {
+                key: value
+                for key, value in identity_headers.items()
+                if key.lower() in _IDENTITY_HEADERS and value
+            }
+            extra = forwarded or None
         return await self.sdk_request(
-            "GET", f"/sessions/{session_id}/messages", params={"limit": limit}
+            "GET",
+            f"/sessions/{session_id}/messages",
+            params={"limit": limit},
+            extra_headers=extra,
         )
 
     async def list_session_outputs(self, session_id: str) -> Any:

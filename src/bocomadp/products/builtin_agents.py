@@ -1,8 +1,13 @@
 """平台内置智能体的配置供给。
 
-工作台始终使用同一个内置 ``_agent-creator``：测试环境注册为智能体工厂，
-可创建/调试智能体；生产环境按部署参数注册为流程介绍助手，只介绍平台流程
-并引导用户到测试环境开发。前端不变，避免创建会话时被 SDK 判为 unknown_agent。
+内置智能体由平台配置供给，不进入用户可见的开发列表与市场，也不参与发布
+审批，启动期幂等对齐：
+
+- ``_agent-creator``：工作台始终使用同一个内置定义。测试环境注册为智能体工厂，
+  可创建/调试智能体；生产环境按部署参数注册为流程介绍助手，只介绍平台流程
+  并引导用户到测试环境开发。
+- ``_ops-assistant``：使用问题排障助手，仅审核员/管理员可调用；关闭 workspace，
+  配合平台只读诊断工具排查智能体超时、回复失败、并发拒绝等问题。
 """
 
 from __future__ import annotations
@@ -12,7 +17,7 @@ from typing import Any
 
 from ..adapters.bocomagent import get_agent_directory
 from ..config import PlatformSettings
-from ..ids import AGENT_CREATOR_CODE
+from ..ids import AGENT_CREATOR_CODE, OPS_ASSISTANT_CODE
 
 logger = logging.getLogger("bocomadp.builtin_agents")
 
@@ -80,13 +85,54 @@ GUIDE_AGENT_CONFIG: dict[str, Any] = {
     "is_default": 0,
 }
 
+OPS_SYSTEM_PROMPT = (
+    "你是平台使用问题排障助手（运维智能体），仅审核员/管理员可使用。用户描述使用智能体"
+    "时遇到的问题（如超时、一直转圈、回复失败、并发上限、工具或知识库失败），你必须先查证"
+    "再下结论，不要编造数据，不要执行任何写操作。\n"
+    "工作方式：\n"
+    "1. 收集上下文：确定要排查的目标智能体；用户未说明 agent_code 时，先调用 "
+    "platform_ops_list_agents 获取候选智能体并请用户确认。用户提供 session_id 或"
+    "时间范围时一并使用。\n"
+    "2. 查配置：调用 platform_ops_get_agent_profile 查看模型名、场景码、工具/技能/"
+    "本地工具绑定、workspace、状态、发布态与并发配置。\n"
+    "3. 查会话错误：调用 platform_ops_get_session_errors 查看指定会话或该智能体最近"
+    "会话的失败结束原因、空白回复、工具失败与错误摘录。\n"
+    "4. 查告警指标：调用 platform_ops_get_agent_alerts 查看近期告警与当前指标"
+    "（首 token 延迟、并发水位/拒绝、loop 超限、工具/知识库失败）。\n"
+    "5. 查运行态：调用 platform_ops_get_runtime_status 查看并发限额、调试池/业务池"
+    "容器配置、槽位占用与 Redis 可用性。\n"
+    "6. 需要补充排查思路时调用 platform_ops_search_runbook 检索排障手册。\n"
+    "输出结构：先给结论（按可能性排序的初步原因），再给证据（引用工具返回的具体"
+    "字段/数值/时间），然后给建议动作（重试、等待并发释放、检查模型/场景码/凭证、"
+    "调整并发配置、联系管理员），最后说明下一步（证据不足时说明还需要补充哪些信息）。\n"
+    "约束：\n"
+    "- 所有工具只读；不要声称已修改配置、重启或删除，需要调整时提示审核员在"
+    "运维管理/配置页操作。\n"
+    "- 不返回凭证、密钥、系统提示词全文或无关隐私；工具结果已做脱敏与截断，"
+    "不要尝试绕过。\n"
+    "- 数据不可用或未查到记录时明确说明“平台未采集到相关数据”，不要把推测写成事实。\n"
+    "- 用户问题与平台智能体使用无关时，简要说明可协助的方向。"
+)
+
+OPS_AGENT_CONFIG: dict[str, Any] = {
+    "agent_name": "使用问题排障助手",
+    "agent_type": "NORMAL",
+    "description": (
+        "系统内置排障助手，帮助审核员/管理员排查智能体超时、回复失败、"
+        "并发拒绝等使用问题"
+    ),
+    "system_prompt": OPS_SYSTEM_PROMPT,
+    "status": 1,
+    "is_default": 0,
+}
+
 
 def _workspace_config() -> dict[str, Any] | None:
     return PlatformSettings.from_env().workspace_config(enabled=True)
 
 
 def _desired_payload() -> dict[str, Any]:
-    """同一个 agent_code 按部署参数换参数：生产为引导助手，测试为智能体工厂。"""
+    """工作台助手：同一个 agent_code 按部署参数换参数（生产为引导助手，测试为工厂）。"""
     if PlatformSettings.from_env().is_production:
         payload = dict(GUIDE_AGENT_CONFIG)
         payload["skills"] = []
@@ -96,6 +142,21 @@ def _desired_payload() -> dict[str, Any]:
     payload["skills"] = list(DEFAULT_SKILL_CODES)
     payload["config"] = {"workspace": _workspace_config()}
     return payload
+
+
+def _ops_payload() -> dict[str, Any]:
+    """排障助手：关闭 workspace，不挂技能，诊断能力由运行期工具注入。"""
+    payload = dict(OPS_AGENT_CONFIG)
+    payload["skills"] = []
+    payload["config"] = {"workspace": None}
+    return payload
+
+
+def _builtin_payloads() -> tuple[tuple[str, dict[str, Any]], ...]:
+    return (
+        (AGENT_CREATOR_CODE, _desired_payload()),
+        (OPS_ASSISTANT_CODE, _ops_payload()),
+    )
 
 
 def _profile_skill_codes(profile: dict[str, Any]) -> list[str]:
@@ -127,15 +188,17 @@ def _is_aligned(profile: dict[str, Any], desired: dict[str, Any]) -> bool:
 
 
 async def ensure_builtin_agents() -> None:
-    """幂等注册并对齐内置智能体；只处理平台受管内置智能体。"""
+    """幂等注册并对齐所有受管内置智能体；只处理平台内置码。"""
     directory = get_agent_directory()
-    desired = _desired_payload()
-    profile = await directory.get_profile(AGENT_CODE)
-    if profile is None:
-        await directory.save_profile(AGENT_CODE, desired, operator="bocomadp")
-        logger.info("已注册内置智能体 %s", AGENT_CODE)
-        return
-    if _is_aligned(profile, desired):
-        return
-    await directory.save_profile(AGENT_CODE, desired, operator="bocomadp")
-    logger.info("已对齐内置智能体 %s 的内置定义", AGENT_CODE)
+    for agent_code, desired in _builtin_payloads():
+        profile = await directory.get_profile(agent_code)
+        if profile is None:
+            await directory.save_profile(
+                agent_code, desired, operator="bocomadp"
+            )
+            logger.info("已注册内置智能体 %s", agent_code)
+            continue
+        if _is_aligned(profile, desired):
+            continue
+        await directory.save_profile(agent_code, desired, operator="bocomadp")
+        logger.info("已对齐内置智能体 %s 的内置定义", agent_code)

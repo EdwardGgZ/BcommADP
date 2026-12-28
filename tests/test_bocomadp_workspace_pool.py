@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -74,6 +75,75 @@ class PoolSizeResolverTests(unittest.TestCase):
                 return await resolver.get("debug:alice")
 
         self.assertEqual(asyncio.run(run()), 2)
+
+    def test_redis_client_passes_password_when_configured(self) -> None:
+        resolver = PoolSizeResolver(
+            1,
+            redis_host="redis",
+            redis_port=6379,
+            redis_password="s3cr3t",
+        )
+
+        with patch("redis.asyncio.Redis") as redis_cls:
+            asyncio.run(resolver._redis())
+
+        redis_cls.assert_called_once()
+        kwargs = redis_cls.call_args.kwargs
+        self.assertEqual(kwargs["host"], "redis")
+        self.assertEqual(kwargs["port"], 6379)
+        self.assertEqual(kwargs["password"], "s3cr3t")
+
+    def test_redis_client_omits_password_when_empty(self) -> None:
+        resolver = PoolSizeResolver(1, redis_password="")
+
+        with patch("redis.asyncio.Redis") as redis_cls:
+            asyncio.run(resolver._redis())
+
+        self.assertIsNone(redis_cls.call_args.kwargs["password"])
+
+
+class RedisPasswordPropagationTests(unittest.TestCase):
+    """REDIS_PASSWORD 从配置到 PoolSizeResolver 的透传链。"""
+
+    def test_configs_read_redis_password(self) -> None:
+        from bocomadp.adapters.bocomagent.workspace.local_docker_workspace import (
+            LocalDockerConfig,
+        )
+        from bocomadp.adapters.bocomagent.workspace.workspace_k8s import (
+            K8sWorkspaceConfig,
+        )
+
+        with patch.dict(os.environ, {"REDIS_PASSWORD": "secret-pass"}):
+            self.assertEqual(
+                LocalDockerConfig.from_env().redis_password, "secret-pass"
+            )
+            self.assertEqual(
+                K8sWorkspaceConfig.from_env().redis_password, "secret-pass"
+            )
+
+    def test_local_docker_manager_forwards_password(self) -> None:
+        from bocomadp.adapters.bocomagent.workspace.local_docker_workspace import (
+            LocalDockerPoolManager,
+        )
+
+        manager = LocalDockerPoolManager(
+            image="workspace:local",
+            redis_password="secret-pass",
+            docker_client=object(),
+        )
+        self.assertEqual(manager._pool_sizes._redis_password, "secret-pass")
+
+    def test_shared_pvc_manager_forwards_password(self) -> None:
+        from bocomadp.adapters.bocomagent.workspace.shared_pvc_workspace import (
+            SharedPvcK8sWorkspaceManager,
+        )
+
+        manager = SharedPvcK8sWorkspaceManager(
+            max_active_pods=5,
+            redis_password="secret-pass",
+            kubeconfig="/tmp/kubeconfig",
+        )
+        self.assertEqual(manager._pool_sizes._redis_password, "secret-pass")
 
 
 class PhysicalOwnerKeyTests(unittest.TestCase):

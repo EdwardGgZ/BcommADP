@@ -10,7 +10,7 @@ import logging
 from typing import Any
 
 from ..adapters.bocomagent import get_runtime_tools, get_session_context
-from ..ids import AGENT_CREATOR_CODE
+from ..ids import AGENT_CREATOR_CODE, OPS_ASSISTANT_CODE
 from ..services.search_service import SearchService
 
 logger = logging.getLogger("bocomadp.agent_tools")
@@ -60,6 +60,7 @@ async def register_platform_tools(agent_codes: list[str] | None = None) -> None:
         create_agent_app,
     )
     from .agent_manage_tools import TOOL_SPECS as AGENT_MANAGE_TOOL_SPECS
+    from .ops_tools import TOOL_SPECS as OPS_TOOL_SPECS
     from .skill_tools import TOOL_SPECS as SKILL_TOOL_SPECS
 
     from .tool_names import set_tool_display_name, tool_display_name
@@ -118,6 +119,15 @@ async def register_platform_tools(agent_codes: list[str] | None = None) -> None:
             json_schema=schema,
             agent_codes=[AGENT_CREATOR_CODE],
         )
+    for name, func, description, schema in OPS_TOOL_SPECS:
+        set_tool_display_name(func, tool_display_name(name))
+        await runtime_tools.register(
+            name,
+            func,
+            description=description,
+            json_schema=schema,
+            agent_codes=[OPS_ASSISTANT_CODE],
+        )
     from .enterprise_tools.registration import register_enterprise_tools
 
     enterprise_tools = await register_enterprise_tools(runtime_tools)
@@ -127,6 +137,7 @@ async def register_platform_tools(agent_codes: list[str] | None = None) -> None:
         CREATE_APP_TOOL_NAME,
         *(spec[0] for spec in SKILL_TOOL_SPECS),
         *(spec[0] for spec in AGENT_MANAGE_TOOL_SPECS),
+        *(spec[0] for spec in OPS_TOOL_SPECS),
         *enterprise_tools,
     ]
     _register_session_auth_provider()

@@ -194,3 +194,8 @@ runtime/agent_configs/tool/mcp/_env_mcps.json
 deploy/k8s/kubeconfig/
 deploy/k8s/local/
 deploy/.env.local
+
+docs/alerting-demo.html
+docs/07-预警告警-接口文档.md
+记录/平台预警管理-设计方案.md
+docs/08-预警告警-测试方案.md

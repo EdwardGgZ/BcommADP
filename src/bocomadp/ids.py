@@ -18,10 +18,15 @@ normalize_agent_code = validate_agent_code
 to_agent_code = validate_agent_code
 from_agent_code = validate_agent_code
 
-#: 平台内置智能体：由平台配置供给，只服务智能工作台，不进入用户可见的
+#: 平台内置智能体：由平台配置供给，只服务平台内置入口，不进入用户可见的
 #: 开发列表与市场，也不参与发布审批。
+#: - ``_agent-creator``：智能工作台助手（测试为智能体工厂，生产为流程介绍助手）；
+#: - ``_ops-assistant``：使用问题排障助手（仅审核员/管理员可用）。
 AGENT_CREATOR_CODE = "_agent-creator"
-BUILTIN_AGENT_CODES: frozenset[str] = frozenset({AGENT_CREATOR_CODE})
+OPS_ASSISTANT_CODE = "_ops-assistant"
+BUILTIN_AGENT_CODES: frozenset[str] = frozenset(
+    {AGENT_CREATOR_CODE, OPS_ASSISTANT_CODE}
+)
 
 
 def is_builtin_agent(agent_code: str | None) -> bool:
@@ -36,6 +41,7 @@ def is_builtin_agent(agent_code: str | None) -> bool:
 __all__ = [
     "AGENT_CREATOR_CODE",
     "BUILTIN_AGENT_CODES",
+    "OPS_ASSISTANT_CODE",
     "InvalidAgentCodeError",
     "InvalidSdkAgentIdError",
     "from_agent_code",
