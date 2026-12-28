@@ -7,7 +7,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from bocomadp.adapters.bocomagent.session_slot import session_slot_workspace as ssw
 from bocomadp.adapters.bocomagent.session_slot.session_archive import archive_key
@@ -644,6 +644,38 @@ class SandboxBackendTransferTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ws2.get_backend().files["data.txt"], b"persisted")
         host_session = self.root / "work" / "slot-0" / "sessions" / "s1"
         self.assertFalse(host_session.exists())
+
+
+class WorkspacePrewarmStartupTests(unittest.IsolatedAsyncioTestCase):
+    async def test_init_does_not_block_on_prewarm_and_shutdown_cancels_it(self) -> None:
+        from bocomadp.adapters.bocomagent import startup as startup_mod
+        from bocomadp.adapters.bocomagent.session_slot import session_slot_workspace as ssw
+        from bocomadp.adapters.bocomagent.workspace import workspace_k8s as wsk
+
+        gate = asyncio.Event()
+        started = asyncio.Event()
+
+        async def slow_prewarm() -> None:
+            started.set()
+            await gate.wait()
+
+        step = startup_mod.WorkspacePrewarmStartup()
+        with patch.object(ssw, "slot_mode_enabled", return_value=True), patch.object(
+            ssw, "prewarm_session_slots", new=slow_prewarm
+        ), patch.object(
+            ssw, "close_session_slot_workspace", new=AsyncMock()
+        ) as close_slot, patch.object(
+            wsk, "close_k8s_workspaces", new=AsyncMock()
+        ) as close_k8s:
+            await asyncio.wait_for(step.init(None), timeout=1)
+            await asyncio.wait_for(started.wait(), timeout=1)
+            task = step._prewarm_task
+            self.assertIsNotNone(task)
+            self.assertFalse(task.done())
+            await asyncio.wait_for(step.shutdown(None), timeout=1)
+            self.assertTrue(task.done())
+            close_slot.assert_awaited_once()
+            close_k8s.assert_awaited_once()
 
 
 if __name__ == "__main__":

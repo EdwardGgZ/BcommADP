@@ -228,26 +228,35 @@ class MySqlProductRepository:
         self._dsn = dsn or dsn_from_env()
         self._engine: Any = None
         self._session_factory: Any = None
+        self._init_lock = asyncio.Lock()
 
     async def initialize(self) -> None:
-        if self._engine is not None:
-            return
-        create_async_engine, async_sessionmaker, _ = _require_sqlalchemy()
-        self._engine = create_async_engine(
-            self._dsn, echo=False, pool_pre_ping=True, pool_recycle=300
-        )
-        self._session_factory = async_sessionmaker(
-            self._engine, expire_on_commit=False
-        )
-        from sqlalchemy import text
+        async with self._init_lock:
+            if self._engine is not None:
+                return
+            create_async_engine, async_sessionmaker, _ = _require_sqlalchemy()
+            engine = create_async_engine(
+                self._dsn, echo=False, pool_pre_ping=True, pool_recycle=300
+            )
+            self._engine = engine
+            self._session_factory = async_sessionmaker(
+                engine, expire_on_commit=False
+            )
+            from sqlalchemy import text
 
-        async with self._engine.begin() as conn:
-            for statement in _DDL.split(";"):
-                if statement.strip():
-                    await conn.execute(text(statement))
-            from .migrations import run_migrations
+            try:
+                async with engine.begin() as conn:
+                    for statement in _DDL.split(";"):
+                        if statement.strip():
+                            await conn.execute(text(statement))
+                    from .migrations import run_migrations
 
-            await run_migrations(conn)
+                    await run_migrations(conn)
+            except Exception:
+                await engine.dispose()
+                self._engine = None
+                self._session_factory = None
+                raise
 
     def _sql(self) -> Any:
         from sqlalchemy import text
@@ -384,10 +393,11 @@ class MySqlProductRepository:
             return result.rowcount > 0
 
     async def close(self) -> None:
-        if self._engine is not None:
-            await self._engine.dispose()
-            self._engine = None
+        async with self._init_lock:
+            engine, self._engine = self._engine, None
             self._session_factory = None
+        if engine is not None:
+            await engine.dispose()
 
 
 def _json(value: Any) -> str:
@@ -623,6 +633,14 @@ def get_product_repository() -> ProductRepository:
             else MySqlProductRepository()
         )
     return _repository
+
+
+async def close_product_repository() -> None:
+    """关停时释放已创建的仓储连接，未创建则不新建。"""
+    global _repository
+    repo, _repository = _repository, None
+    if repo is not None:
+        await repo.close()
 
 
 def reset_product_repository() -> None:

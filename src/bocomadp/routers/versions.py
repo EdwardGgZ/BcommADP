@@ -7,10 +7,10 @@ from typing import Any
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
-from ..config import PlatformSettings, SdkAdapterSettings
+from ..config import SdkAdapterSettings
 from ..products.identity import platform_router
 from ..sdk.manage_client import ManageClient
-from ..storage import new_repository
+from ..storage import get_repository
 from ..versions import (
     AgentVersionService,
     AgentVersionServiceError,
@@ -21,10 +21,9 @@ router = platform_router(prefix="/platform/scenes", tags=["platform-versions"])
 
 
 def _version_service() -> AgentVersionService:
-    settings = PlatformSettings.from_env()
     return AgentVersionService(
         ManageClient(SdkAdapterSettings.from_env()),
-        new_repository(settings.storage_backend),
+        get_repository(),
     )
 
 

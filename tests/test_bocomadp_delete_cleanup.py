@@ -83,11 +83,6 @@ class _DeleteCleanupBase(unittest.TestCase):
             ),
             patch.object(
                 product_market,
-                "_version_repository",
-                return_value=InMemoryRepository(),
-            ),
-            patch.object(
-                product_market,
                 "_version_service",
                 return_value=MagicMock(
                     publish_approved=AsyncMock(

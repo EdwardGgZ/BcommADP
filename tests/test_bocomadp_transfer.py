@@ -107,11 +107,6 @@ class TestConfigTransfer(unittest.TestCase):
             patch.object(transfer, "_manage_client", return_value=self.sdk),
             patch.object(
                 market,
-                "_version_repository",
-                return_value=InMemoryRepository(),
-            ),
-            patch.object(
-                market,
                 "_version_service",
                 return_value=MagicMock(
                     publish_approved=AsyncMock(

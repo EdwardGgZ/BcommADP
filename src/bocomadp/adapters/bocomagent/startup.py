@@ -114,33 +114,62 @@ class LlmSceneProviderStartup(StartupStep):
 
 
 class WorkspacePrewarmStartup(StartupStep):
-    """工作区池启动预热（槽位模式按槽位，否则按 user::owner）。"""
+    """工作区池启动预热（槽位模式按槽位，否则按 user::owner）。
+
+    预热按槽位串行创建容器/Pod、网关并初始化 workspace，耗时与槽位数线性
+    相关；放在后台任务执行，不阻塞 FastAPI lifespan，服务与前端立即可用。
+    首个用户命中尚未预热完的槽位时走正常补建路径。关停时先取消预热再回收
+    工作区，避免与关闭流程竞争。
+    """
 
     name = "bocomadp.workspace_prewarm"
-    description = "启动期预热 workspace 池容器与网关"
+    description = "后台预热 workspace 池容器与网关（不阻塞服务就绪）"
 
     def order(self) -> int:
         # workspace.runtime=1100 之后，配置快照/agent runner 已就绪
         return 1150
 
     async def init(self, ctx: StartupContext) -> None:
+        import asyncio
+        import logging
+
         from .session_slot.session_slot_workspace import (
             prewarm_session_slots,
             slot_mode_enabled,
         )
         from .workspace.workspace_k8s import prewarm_local_docker_pools
 
-        if slot_mode_enabled():
-            # 槽位模式：按槽位数预建容器/Pod 并预热网关；两个后端统一走接入层。
-            await prewarm_session_slots()
-        else:
-            # 非槽位模式：沿用按 user::owner 的本地 Docker 池预热。
-            await prewarm_local_docker_pools()
+        async def _prewarm() -> None:
+            try:
+                if slot_mode_enabled():
+                    # 槽位模式：按槽位数预建容器/Pod 并预热网关；两个后端统一走接入层。
+                    await prewarm_session_slots()
+                else:
+                    # 非槽位模式：沿用按 user::owner 的本地 Docker 池预热。
+                    await prewarm_local_docker_pools()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - 预热失败不阻断服务
+                logging.getLogger("bocomadp.workspace_prewarm").warning(
+                    "startup workspace prewarm failed", exc_info=True
+                )
+
+        self._prewarm_task: asyncio.Task | None = asyncio.create_task(
+            _prewarm(), name="bocomadp.workspace_prewarm"
+        )
 
     async def shutdown(self, ctx: StartupContext) -> None:
+        import asyncio
+        import contextlib
+
         from .workspace.workspace_k8s import close_k8s_workspaces
         from .session_slot.session_slot_workspace import close_session_slot_workspace
 
+        task = getattr(self, "_prewarm_task", None)
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
         await close_session_slot_workspace()
         await close_k8s_workspaces()
 
@@ -215,8 +244,12 @@ class PlatformRuntimeStartup(StartupStep):
 
     async def shutdown(self, ctx: StartupContext) -> None:
         from ...products.schedules import stop_scheduler
+        from ...products.store import close_product_repository
+        from ...storage import close_repository
 
         await stop_scheduler()
+        await close_repository()
+        await close_product_repository()
 
 
 class AlertingStartup(StartupStep):

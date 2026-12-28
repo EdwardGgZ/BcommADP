@@ -7,7 +7,7 @@ from typing import Any
 
 from fastapi import HTTPException, Request
 
-from ..config import PlatformSettings, SdkAdapterSettings
+from ..config import SdkAdapterSettings
 from ..identity import InvalidAgentCodeError
 from ..ids import normalize_agent_code
 from ..products.credentials import (
@@ -39,7 +39,7 @@ from ..services.skill_service import (
     SkillServiceError,
 )
 from ..services.tool_service import ToolService
-from ..storage import new_repository
+from ..storage import get_repository
 from ..versions import AgentVersionService, AgentVersionServiceError
 
 router = platform_router(prefix="/platform/agents", tags=["platform-agents"])
@@ -64,10 +64,9 @@ def _tool_service() -> ToolService:
 
 
 def _version_service() -> AgentVersionService:
-    settings = PlatformSettings.from_env()
     return AgentVersionService(
         ManageClient(SdkAdapterSettings.from_env()),
-        new_repository(settings.storage_backend),
+        get_repository(),
     )
 
 

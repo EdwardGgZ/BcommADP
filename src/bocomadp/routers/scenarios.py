@@ -11,23 +11,22 @@ from typing import Any
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
-from ..config import PlatformSettings, SdkAdapterSettings
+from ..config import SdkAdapterSettings
 from ..products.identity import platform_router
 from ..identity import parse_sdk_identity
 from ..scenarios import NamingError, assert_no_version_suffix, scene_lock
 from ..scenarios.naming import scene_agent_code
 from ..sdk.manage_client import ManageClient, ManageClientError
-from ..storage import new_repository
+from ..storage import get_repository
 from ..versions import AgentVersionService, AgentVersionServiceError
 
 router = platform_router(prefix="/platform/scenes", tags=["platform-scenes"])
 
 
 def _service() -> AgentVersionService:
-    settings = PlatformSettings.from_env()
     return AgentVersionService(
         ManageClient(SdkAdapterSettings.from_env()),
-        new_repository(settings.storage_backend),
+        get_repository(),
     )
 
 

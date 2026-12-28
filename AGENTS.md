@@ -80,7 +80,7 @@ openspec/
 
 ### 容量与扩容
 - 业务池总容器配额固定并可配置，已审核场景按并发配置分配容器额度；生产剩余额度作为空闲预留，不自动分给调试池。
-- 池容器按会话创建、空闲回收；**槽位模式开启时启动即默认按槽位数预热全部容器/Pod 并预热网关**（K8s 与本地 Docker 走同一接入层，按 `session-slot:{i}` 物理键建池，与会话命中键一致），避免首个用户承担冷启动。未开槽位模式时本地 Docker 池按需创建，显式预热需同时设置 `ADP_LOCAL_DOCKER_PREWARM_ENABLED` 与逗号分隔的 `ADP_LOCAL_DOCKER_PREWARM_USERS`（按 `user::owner` 键）；日常导入/上架不直接物理扩容。
+- 池容器按会话创建、空闲回收；**槽位模式开启时启动即默认按槽位数预热全部容器/Pod 并预热网关**（K8s 与本地 Docker 走同一接入层，按 `session-slot:{i}` 物理键建池，与会话命中键一致），避免首个用户承担冷启动。预热在后台任务执行，不阻塞 FastAPI lifespan 与前端就绪，关停时先取消预热再回收工作区。未开槽位模式时本地 Docker 池按需创建，显式预热需同时设置 `ADP_LOCAL_DOCKER_PREWARM_ENABLED` 与逗号分隔的 `ADP_LOCAL_DOCKER_PREWARM_USERS`（按 `user::owner` 键）；日常导入/上架不直接物理扩容。
 
 ### 平台预警告警与排障助手（契约真源以本文件与代码为准）
 - 代码落点：`src/bocomadp/alerting/`（signals / metrics / rules / evaluator / store / notifier / lease / config / settings）、`src/bocomadp/routers/alerts.py`、`src/bocomadp/products/ops_tools.py`、`runtime/middlewares/alert_probe.py`；回归测试 `tests/test_bocomadp_alerting.py`、`tests/test_bocomadp_alerts_api.py`、`tests/test_bocomadp_alert_probe.py`、`tests/test_bocomadp_ops_tools.py`。不另建独立预警文档或体验页。

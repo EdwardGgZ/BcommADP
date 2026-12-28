@@ -63,27 +63,13 @@ def _service() -> AgentService:
     return AgentService(ManageClient(SdkAdapterSettings.from_env()))
 
 
-_VERSION_REPOSITORY: Any = None
-
-
-def _version_repository():
-    """进程内复用的版本仓储（生产 MySQL 连接池，测试可按用例覆盖）。"""
-    global _VERSION_REPOSITORY
-    if _VERSION_REPOSITORY is None:
-        from ..storage import new_repository
-
-        _VERSION_REPOSITORY = new_repository(
-            PlatformSettings.from_env().storage_backend
-        )
-    return _VERSION_REPOSITORY
-
-
 def _version_service():
+    from ..storage import get_repository
     from ..versions import AgentVersionService
 
     return AgentVersionService(
         ManageClient(SdkAdapterSettings.from_env()),
-        _version_repository(),
+        get_repository(),
     )
 
 

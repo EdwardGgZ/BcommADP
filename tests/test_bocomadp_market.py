@@ -270,11 +270,6 @@ class TestMarketReviewFlow(unittest.TestCase):
             ),
             patch.object(
                 product_market,
-                "_version_repository",
-                return_value=self.version_repo,
-            ),
-            patch.object(
-                product_market,
                 "_version_service",
                 return_value=version_service,
             ),

@@ -13,7 +13,13 @@ from bocomadp.identity import (
     validate_sdk_agent_id,
 )
 from bocomadp.ids import normalize_agent_code, to_agent_code
-from bocomadp.storage import InMemoryRepository, PlatformRepository, new_repository
+from bocomadp.storage import (
+    InMemoryRepository,
+    PlatformRepository,
+    get_repository,
+    new_repository,
+    reset_repository,
+)
 
 
 class IdentityTests(TestCase):
@@ -47,6 +53,14 @@ class RepositoryTests(TestCase):
     def test_unknown_backend(self) -> None:
         with self.assertRaises(ValueError):
             new_repository("unknown")
+
+    def test_repository_is_process_singleton(self) -> None:
+        # 版本服务每次请求都取仓储，必须复用同一连接/会话，避免连接靠 GC 回收
+        reset_repository()
+        try:
+            self.assertIs(get_repository(), get_repository())
+        finally:
+            reset_repository()
 
     def test_identity_and_binding_upsert(self) -> None:
         async def scenario() -> tuple[dict, dict]:
