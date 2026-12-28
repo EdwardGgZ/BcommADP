@@ -216,6 +216,26 @@ class OpsToolsTests(unittest.TestCase):
         self.assertFalse(result["success"])
         self.assertIn("无法识别当前用户身份", result["error"])
 
+    def test_direct_login_operator_recognized(self) -> None:
+        ctx = MagicMock()
+        ctx.user_id.return_value = ""
+        ctx.params.return_value = {"adp_direct_user": "admin"}
+        with patch.object(ops_tools, "get_session_context", return_value=ctx):
+            self.assertEqual(ops_tools._operator(), "admin")
+
+    def test_output_redacts_credentials(self) -> None:
+        raw = (
+            '{"api_key": "sk-abc123", "authorization": "Bearer tok.xyz", '
+            '"url": "https://mcp.local/mcp?key=secret123"}'
+        )
+        clipped = ops_tools._clip(raw)
+        self.assertNotIn("sk-abc123", clipped)
+        self.assertNotIn("tok.xyz", clipped)
+        self.assertNotIn("secret123", clipped)
+        self.assertIn("[REDACTED]", clipped)
+        ok = json.loads(ops_tools._ok(detail=raw))
+        self.assertNotIn("sk-abc123", ok["detail"])
+
     def test_list_agents_returns_trimmed_fields(self) -> None:
         _, result = self._run(lambda: ops_tools.list_agents(keyword="助手"))
         self.assertTrue(result["success"])

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -13,6 +14,7 @@ import httpx  # noqa: E402
 
 from bocomadp.alerting import agents as agents_mod  # noqa: E402
 from bocomadp.alerting import evaluator as evaluator_mod  # noqa: E402
+from bocomadp.alerting import lease as lease_mod  # noqa: E402
 from bocomadp.alerting import metrics as metrics_mod  # noqa: E402
 from bocomadp.alerting import notifier as notifier_mod  # noqa: E402
 from bocomadp.alerting import rules as rules_mod  # noqa: E402
@@ -123,6 +125,16 @@ class RuleModelTests(unittest.TestCase):
                     "threshold": -1,
                 }
             )
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(threshold=bad):
+                with self.assertRaises(rules_mod.RuleError):
+                    rules_mod.validate_rule(
+                        {
+                            "rule_id": "x",
+                            "metric": "tool_call_failed",
+                            "threshold": bad,
+                        }
+                    )
 
     def test_duplicate_identity_rejected(self) -> None:
         rule = {
@@ -250,6 +262,28 @@ class RuleStoreTests(_Base):
             "custom_rule", {rule["rule_id"] for rule in deleted["rules"]}
         )
 
+    def test_corrupt_rules_payload_not_overwritten(self) -> None:
+        async def run():
+            first = await rules_mod.load_rules_versioned()
+            await rules_mod.save_rules(
+                first["rules"], expected_version=first["version"]
+            )
+            repository = rules_mod.get_product_repository()
+            record = await repository.get(rules_mod.DOMAIN, rules_mod.SETTINGS_ID)
+            corrupt = dict(record)
+            corrupt["payload"] = {"version": 2, "rules": [{"bad": True}]}
+            await repository.update(
+                rules_mod.DOMAIN, rules_mod.SETTINGS_ID, {"payload": corrupt["payload"]}
+            )
+            loaded = await rules_mod.load_rules_versioned()
+            after = await repository.get(rules_mod.DOMAIN, rules_mod.SETTINGS_ID)
+            return loaded, after["payload"]
+
+        loaded, stored = asyncio.run(run())
+        self.assertEqual(loaded["source"], "builtin")
+        # 原始坏数据保留，未被内置规则静默覆盖
+        self.assertEqual(stored, {"version": 2, "rules": [{"bad": True}]})
+
 
 # ── 信号采集 ──────────────────────────────────────────────────────
 
@@ -308,6 +342,46 @@ class SignalTests(_Base):
         self.assertEqual(agent_code_of("a1:capacity"), "a1")
         self.assertEqual(agent_code_of("global:slot_quota"), "")
         self.assertEqual(agent_code_of("orchestration:INTENT:quota"), "")
+
+    def test_redis_read_failure_marks_metrics_unavailable(self) -> None:
+        client = AsyncMock()
+        client.zrangebyscore.side_effect = RuntimeError("redis down")
+        with patch.object(
+            signals_mod, "_redis", new=AsyncMock(return_value=client)
+        ), patch.object(
+            signals_mod, "redis_available", new=AsyncMock(return_value=True)
+        ), patch.object(
+            metrics_mod, "_slot_concurrency_samples", new=AsyncMock(return_value=[])
+        ):
+            snapshot = asyncio.run(metrics_mod.collect())
+        self.assertFalse(snapshot["data_available"])
+
+    def test_local_buckets_are_bounded(self) -> None:
+        bucket = signals_mod._bucket()
+        for i in range(signals_mod._MAX_LOCAL_BUCKETS + 50):
+            signals_mod._LOCAL_COUNTERS[("k", f"s{i}", bucket)] = 1.0
+        signals_mod._local_add(
+            signals_mod._LOCAL_COUNTERS, "k", "extra", bucket, 1.0, max_mode=False
+        )
+        self.assertLessEqual(
+            len(signals_mod._LOCAL_COUNTERS), signals_mod._MAX_LOCAL_BUCKETS
+        )
+
+    def test_redis_window_uses_index_and_mget(self) -> None:
+        client = AsyncMock()
+        client.zrangebyscore.return_value = ["agent:a1"]
+        client.mget.return_value = ["2", "3"]
+        with patch.object(
+            signals_mod, "_redis", new=AsyncMock(return_value=client)
+        ):
+            totals = asyncio.run(
+                signals_mod.window_counters(
+                    signals_mod.KIND_TOOL_CALL_FAILED, minutes=2
+                )
+            )
+        self.assertEqual(totals["agent:a1"], 5)
+        client.mget.assert_awaited_once()
+        client.scan_iter.assert_not_awaited()
 
 
 # ── 运行期统计窗口配置 ────────────────────────────────────────────
@@ -505,6 +579,35 @@ class AlertStoreTests(_Base):
         self.assertEqual(first["id"], second["id"])
         self.assertEqual(second["value"], 2)
         self.assertNotIn("occurrences", second)
+
+    def test_fallback_flushed_back_when_db_recovers(self) -> None:
+        rule = {
+            "rule_id": "tool_call_failed",
+            "metric": "tool_call_failed",
+            "severity": "critical",
+            "threshold": 1,
+            "op": ">=",
+        }
+
+        async def run():
+            repository = store_mod.get_product_repository()
+            with patch.object(
+                repository, "get", new=AsyncMock(side_effect=RuntimeError("db down"))
+            ):
+                alert = await store_mod.open_or_update(
+                    "tool_call_failed:agent:a1",
+                    rule=rule,
+                    scope="agent:a1",
+                    value=1,
+                    message="fallback",
+                )
+            self.assertTrue(store_mod._FALLBACK)
+            active = await store_mod.list_active()
+            return alert, active
+
+        alert, active = asyncio.run(run())
+        self.assertEqual(store_mod._FALLBACK, {})
+        self.assertEqual([a["id"] for a in active], [alert["id"]])
         self.assertEqual(len(active), 1)
 
 
@@ -663,14 +766,31 @@ class EvaluatorTests(_Base):
         self.assertNotIn("occurrences", alert)
         self.assertEqual(notified[0]["event"], "alert.fired")
 
-    def test_repeat_hits_notify_without_cooldown(self) -> None:
+    def test_repeat_hits_suppressed_within_cooldown(self) -> None:
         first, notified_first = self._run([_sample(0.9)])
         second, notified_second = self._run([_sample(0.9)])
         self.assertEqual(len(first["fired"]), 1)
         self.assertEqual(len(second["fired"]), 1)
         self.assertEqual(notified_first[0]["event"], "alert.fired")
-        self.assertEqual(notified_second[0]["event"], "alert.fired")
+        self.assertEqual(notified_second, [])
         self.assertEqual(len(asyncio.run(store_mod.list_active())), 1)
+
+    def test_repeat_hits_notify_when_cooldown_disabled(self) -> None:
+        with patch.dict(os.environ, {"ADP_ALERT_NOTIFY_COOLDOWN_SECONDS": "0"}):
+            first, notified_first = self._run([_sample(0.9)])
+            second, notified_second = self._run([_sample(0.9)])
+        self.assertEqual(notified_first[0]["event"], "alert.fired")
+        self.assertEqual(notified_second[0]["event"], "alert.fired")
+
+    def test_notify_resumes_after_cooldown_expires(self) -> None:
+        first, notified_first = self._run([_sample(0.9)])
+        self.assertEqual(notified_first[0]["event"], "alert.fired")
+        active = asyncio.run(store_mod.list_active())
+        stale = dict(active[0])
+        stale["notified_at"] = "2020-01-01T00:00:00"
+        asyncio.run(store_mod._persist(stale))
+        _, notified_second = self._run([_sample(0.9)])
+        self.assertEqual(notified_second[0]["event"], "alert.fired")
 
     def test_below_threshold_does_not_fire(self) -> None:
         result, notified = self._run([_sample(0.5)])
@@ -727,6 +847,77 @@ class EvaluatorTests(_Base):
         result, _ = self._run([])
         self.assertEqual(len(result["resolved"]), 1)
         self.assertEqual(asyncio.run(store_mod.list_active()), [])
+
+    def test_standby_replica_skips_evaluation(self) -> None:
+        ev = AlertEvaluator(settings=AlertingSettings(interval_seconds=1))
+        lease = lease_mod.EvaluatorLease()
+        with patch.object(
+            evaluator_mod, "EvaluatorLease", return_value=lease
+        ), patch.object(
+            lease, "acquire_or_renew", new=AsyncMock(return_value=False)
+        ), patch.object(
+            lease, "release", new=AsyncMock()
+        ) as release, patch.object(
+            ev, "evaluate_once", new=AsyncMock()
+        ) as evaluate:
+            async def run_once() -> None:
+                task = asyncio.create_task(ev.run_forever())
+                await asyncio.sleep(0.01)
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+
+            asyncio.run(run_once())
+        evaluate.assert_not_called()
+        release.assert_awaited_once()
+
+
+class _LeaseRedis:
+    """最小 Redis 租约语义模拟：SET NX PX 与令牌 CAS 续约/释放。"""
+
+    def __init__(self) -> None:
+        self.data: dict[str, str] = {}
+
+    async def set(self, key, value, *, nx=False, px=None):
+        if nx and key in self.data:
+            return None
+        self.data[key] = value
+        return True
+
+    async def eval(self, script, numkeys, key, *args):
+        """模拟 redis.asyncio 的 Lua eval（非 Python 内建 eval）。"""
+        token = args[0]
+        if "PEXPIRE" in script:
+            return 1 if self.data.get(key) == token else 0
+        if "DEL" in script:
+            if self.data.get(key) == token:
+                del self.data[key]
+                return 1
+            return 0
+        raise AssertionError("unexpected lua script")
+
+
+class EvaluatorLeaseTests(unittest.TestCase):
+    def test_single_leader_and_takeover(self) -> None:
+        redis = _LeaseRedis()
+        with patch.object(lease_mod, "_client", new=AsyncMock(return_value=redis)):
+            a = lease_mod.EvaluatorLease()
+            b = lease_mod.EvaluatorLease()
+            self.assertTrue(asyncio.run(a.acquire_or_renew()))
+            self.assertFalse(asyncio.run(b.acquire_or_renew()))
+            self.assertTrue(asyncio.run(a.acquire_or_renew()))
+            self.assertFalse(asyncio.run(b.acquire_or_renew()))
+            # 非持约副本释放不得删除他人的租约
+            asyncio.run(b.release())
+            self.assertIn(lease_mod.KEY, redis.data)
+            asyncio.run(a.release())
+            self.assertTrue(asyncio.run(b.acquire_or_renew()))
+            asyncio.run(b.release())
+            self.assertEqual(redis.data, {})
+
+    def test_redis_unavailable_fails_open(self) -> None:
+        with patch.object(lease_mod, "_client", new=AsyncMock(return_value=None)):
+            self.assertTrue(asyncio.run(lease_mod.EvaluatorLease().acquire_or_renew()))
 
 
 if __name__ == "__main__":

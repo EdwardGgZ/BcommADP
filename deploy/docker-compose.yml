@@ -46,17 +46,23 @@ services:
     networks:
       - bocomadp-net
     # 密码唯一真源为 deploy/.env 的 REDIS_PASSWORD；留空等同不启用认证（兼容旧部署）。
-    # redis-cli 通过 REDISCLI_AUTH 自动携带密码，healthcheck 无需显式 -a。
     command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:-}"]
     environment:
-      REDISCLI_AUTH: ${REDIS_PASSWORD:-P@ssword123!}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
     ports:
       # 仅绑定宿主机回环，避免 6379 直接暴露到局域网/公网；配合 requirepass 双重防护。
       - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      # redis-cli 收到 NOAUTH 仍返回 0，必须校验 PONG；有密码时经 REDISCLI_AUTH
+      # 注入（不显式 -a 暴露口令），无密码时不发送 AUTH，与 --requirepass 行为一致。
+      test:
+        - CMD-SHELL
+        - >-
+          if [ -n "$$REDIS_PASSWORD" ]; then
+          REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -q PONG;
+          else redis-cli ping | grep -q PONG; fi
       interval: 5s
       timeout: 3s
       retries: 20

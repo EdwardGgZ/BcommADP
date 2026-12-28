@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -22,6 +23,27 @@ from ..services.agent_service import AgentService, AgentServiceError
 _TRUNCATE = 400
 _CONTENT_EXCERPT = 300
 _ERROR_EXCERPT = 300
+
+# 诊断文本来自配置片段、错误原文与会话消息，统一在 _clip 出口脱敏后再进入模型上下文。
+_REDACTED = "[REDACTED]"
+_SECRET_JSON_KEY = re.compile(
+    r'(\\?"(?:[^"\\]*(?:api[_-]?key|secret|password|passwd|token|credential|'
+    r'authorization|agent-key|guwp[-_]?token|private[-_]?key)[^"\\]*)\\?"\s*:\s*\\?")'
+    r'[^"\\]*(\\?")',
+    re.IGNORECASE,
+)
+_SECRET_BEARER = re.compile(r"(Bearer\s+)[A-Za-z0-9._~+/=-]+", re.IGNORECASE)
+_SECRET_QUERY = re.compile(
+    r"([?&](?:key|apikey|api[_-]?key|token|access[_-]?token|password|secret)=)[^&\s\"'\\]+",
+    re.IGNORECASE,
+)
+
+
+def _redact(text: str) -> str:
+    """遮蔽常见凭证形态（JSON 密钥字段、Bearer 令牌、URL 查询参数）。"""
+    text = _SECRET_JSON_KEY.sub(r"\1" + _REDACTED + r"\2", text)
+    text = _SECRET_BEARER.sub(r"\1" + _REDACTED, text)
+    return _SECRET_QUERY.sub(r"\1" + _REDACTED, text)
 
 _FAILED_STATES = frozenset({"error", "failed", "denied", "interrupted"})
 _ERROR_KEYWORDS = (
@@ -48,7 +70,10 @@ def _client() -> ManageClient:
 
 
 def _operator() -> str:
-    return get_session_context().user_id()
+    ctx = get_session_context()
+    # 有效 guwpToken 主体优先；?User= 管理直连入口由专用参数传递，
+    # 与入口守卫 require_authenticated 口径一致。
+    return ctx.user_id() or str(ctx.params().get("adp_direct_user") or "").strip()
 
 
 def _context_params() -> dict[str, str]:
@@ -60,19 +85,22 @@ def _detail(exc: Exception) -> str:
 
 
 def _ok(**data: Any) -> str:
-    return json.dumps({"success": True, **data}, ensure_ascii=False)
+    return _redact(json.dumps({"success": True, **data}, ensure_ascii=False))
 
 
 def _err(message: str, **extra: Any) -> str:
-    return json.dumps({"success": False, "error": message, **extra}, ensure_ascii=False)
+    return _redact(
+        json.dumps({"success": False, "error": message, **extra}, ensure_ascii=False)
+    )
 
 
 def _clip(value: Any, limit: int = _TRUNCATE) -> Any:
-    """递归裁剪超长文本/集合，避免工具结果过大或包含超长敏感文本。"""
+    """递归脱敏并裁剪超长文本/集合，避免工具结果过大或泄露凭证。"""
     if isinstance(value, str):
-        if len(value) <= limit:
-            return value
-        return value[:limit] + f"…(共{len(value)}字)"
+        text = _redact(value)
+        if len(text) <= limit:
+            return text
+        return text[:limit] + f"…(共{len(text)}字)"
     if isinstance(value, list):
         return [_clip(item, limit) for item in value[:50]]
     if isinstance(value, dict):

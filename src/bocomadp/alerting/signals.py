@@ -11,6 +11,9 @@
 
     bocomadp:alerts:c:{kind}:{scope}:{epoch_minute}    计数（INCRBYFLOAT）
     bocomadp:alerts:g:{kind}:{scope}:{epoch_minute}    水位 gauge（窗口内取最大值）
+    bocomadp:alerts:idx:{kind}                        活跃 scope 索引（ZSET，score=最近写入时间）
+
+窗口聚合按索引取出活跃 scope，再直接 MGET 窗口内分钟桶，避免全库 SCAN 与逐键 GET。
 """
 
 from __future__ import annotations
@@ -63,25 +66,17 @@ def _key(kind: str, scope: str, bucket: int, *, gauge: bool) -> str:
     return f"{PREFIX}:{flag}:{kind}:{scope}:{bucket}"
 
 
-def _parse_key(key: Any, kind: str, *, gauge: bool) -> tuple[str, int] | None:
-    text = key.decode("utf-8", "replace") if isinstance(key, bytes) else str(key)
-    flag = "g" if gauge else "c"
-    head = f"{PREFIX}:{flag}:{kind}:"
-    if not text.startswith(head):
-        return None
-    rest = text[len(head):]
-    scope, _, bucket_raw = rest.rpartition(":")
-    if not bucket_raw.isdigit():
-        return None
-    return scope, int(bucket_raw)
-
-
 def _prune_local(store: dict[tuple[str, str, int], float], now: float) -> None:
     if len(store) <= _MAX_LOCAL_BUCKETS:
         return
     floor = _bucket(now) - 120
     for key in [k for k in store if k[2] < floor]:
         store.pop(key, None)
+    # 短时大量不同 scope 时同样需要封顶，按最旧桶淘汰，避免进程内存无界增长。
+    if len(store) > _MAX_LOCAL_BUCKETS:
+        oldest = sorted(store, key=lambda k: k[2])[: len(store) - _MAX_LOCAL_BUCKETS]
+        for key in oldest:
+            store.pop(key, None)
 
 
 def _local_add(
@@ -100,6 +95,7 @@ def _local_add(
             store[key] = value
     else:
         store[key] = store.get(key, 0.0) + value
+    _prune_local(store, time.time())
 
 
 async def _redis() -> Any | None:
@@ -113,10 +109,53 @@ async def _redis() -> Any | None:
         return None
 
 
+def _index_key(kind: str) -> str:
+    return f"{PREFIX}:idx:{kind}"
+
+
+async def _touch_scope(client: Any, kind: str, scope: str, now: float) -> None:
+    """维护活跃 scope 索引（ZSET），供窗口聚合直接定位桶键。"""
+    try:
+        index = _index_key(kind)
+        await client.zadd(index, {scope: now})
+        await client.zremrangebyscore(index, "-inf", now - BUCKET_TTL_SECONDS)
+        await client.expire(index, BUCKET_TTL_SECONDS)
+    except Exception:  # noqa: BLE001 - 索引写失败不影响埋点
+        logger.debug("alerting: scope index failed (kind=%s)", kind, exc_info=True)
+
+
+async def _window_bucket_values(
+    client: Any, kind: str, low: int, high: int, *, gauge: bool
+) -> list[tuple[str, Any]]:
+    """按活跃 scope 索引批量 MGET 窗口内桶值；读失败向上抛以标记指标不可用。"""
+    now = time.time()
+    raw_scopes = await client.zrangebyscore(
+        _index_key(kind), now - (high - low + 1) * 60, "+inf"
+    )
+    scopes = [
+        s.decode("utf-8") if isinstance(s, bytes) else str(s)
+        for s in raw_scopes
+    ]
+    if not scopes:
+        return []
+    pairs = [
+        (scope, _key(kind, scope, bucket, gauge=gauge))
+        for scope in scopes
+        for bucket in range(low, high + 1)
+    ]
+    values = await client.mget([key for _, key in pairs])
+    return [
+        (scope, raw)
+        for (scope, _), raw in zip(pairs, values)
+        if raw is not None
+    ]
+
+
 async def incr(kind: str, *, scope: str = "", amount: float = 1.0) -> None:
     """计数信号 +amount；永不抛异常。"""
     try:
-        bucket = _bucket()
+        now = time.time()
+        bucket = _bucket(now)
         client = await _redis()
         if client is None:
             _local_add(_LOCAL_COUNTERS, kind, scope, bucket, amount, max_mode=False)
@@ -125,6 +164,7 @@ async def incr(kind: str, *, scope: str = "", amount: float = 1.0) -> None:
             key = _key(kind, scope, bucket, gauge=False)
             await client.incrbyfloat(key, float(amount))
             await client.expire(key, BUCKET_TTL_SECONDS)
+            await _touch_scope(client, kind, scope, now)
         except Exception:  # noqa: BLE001 - 写失败降级本地桶，不丢信号
             logger.debug("alerting: incr failed (kind=%s)", kind, exc_info=True)
             _local_add(_LOCAL_COUNTERS, kind, scope, bucket, amount, max_mode=False)
@@ -178,7 +218,8 @@ async def observe(kind: str, value: float, *, scope: str = "") -> None:
     except (TypeError, ValueError):
         return
     try:
-        bucket = _bucket()
+        now = time.time()
+        bucket = _bucket(now)
         client = await _redis()
         if client is None:
             _local_add(_LOCAL_GAUGES, kind, scope, bucket, numeric, max_mode=True)
@@ -186,6 +227,7 @@ async def observe(kind: str, value: float, *, scope: str = "") -> None:
         try:
             key = _key(kind, scope, bucket, gauge=True)
             await client.eval(_MAX_LUA, 1, key, numeric, BUCKET_TTL_SECONDS)
+            await _touch_scope(client, kind, scope, now)
         except Exception:  # noqa: BLE001
             logger.debug("alerting: observe failed (kind=%s)", kind, exc_info=True)
             _local_add(_LOCAL_GAUGES, kind, scope, bucket, numeric, max_mode=True)
@@ -210,24 +252,15 @@ async def window_counters(kind: str, *, minutes: int | None = None) -> dict[str,
     client = await _redis()
     if client is None:
         return totals
-    try:
-        async for key in client.scan_iter(
-            match=f"{PREFIX}:c:{kind}:*", count=200
-        ):
-            parsed = _parse_key(key, kind, gauge=False)
-            if parsed is None:
-                continue
-            scope, bucket = parsed
-            if not low <= bucket <= high:
-                continue
-            raw = await client.get(key)
-            try:
-                value = float(raw)
-            except (TypeError, ValueError):
-                continue
-            totals[scope] = totals.get(scope, 0.0) + value
-    except Exception:  # noqa: BLE001 - 读失败仅返回已聚合的本地部分
-        logger.debug("alerting: window counters failed (kind=%s)", kind, exc_info=True)
+    # 读失败向上抛：由 collect() 标记 collector_failed，避免把"读不到"当成"已恢复"。
+    for scope, raw in await _window_bucket_values(
+        client, kind, low, high, gauge=False
+    ):
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            continue
+        totals[scope] = totals.get(scope, 0.0) + value
     return totals
 
 
@@ -244,25 +277,15 @@ async def window_gauges(kind: str, *, minutes: int | None = None) -> dict[str, f
     client = await _redis()
     if client is None:
         return peaks
-    try:
-        async for key in client.scan_iter(
-            match=f"{PREFIX}:g:{kind}:*", count=200
-        ):
-            parsed = _parse_key(key, kind, gauge=True)
-            if parsed is None:
-                continue
-            scope, bucket = parsed
-            if not low <= bucket <= high:
-                continue
-            raw = await client.get(key)
-            try:
-                value = float(raw)
-            except (TypeError, ValueError):
-                continue
-            if scope not in peaks or value > peaks[scope]:
-                peaks[scope] = value
-    except Exception:  # noqa: BLE001
-        logger.debug("alerting: window gauges failed (kind=%s)", kind, exc_info=True)
+    for scope, raw in await _window_bucket_values(
+        client, kind, low, high, gauge=True
+    ):
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if scope not in peaks or value > peaks[scope]:
+            peaks[scope] = value
     return peaks
 
 

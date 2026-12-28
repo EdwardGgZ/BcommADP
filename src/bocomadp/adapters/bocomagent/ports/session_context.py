@@ -106,6 +106,15 @@ def register_session_auth_provider() -> None:
                 user_code = str(getattr(current_user, "user_id", "") or "")
             if user_code:
                 custom["userCode"] = user_code
+            elif request is not None:
+                # 平台直连管理入口（?User=）：入口守卫 require_authenticated 认可该身份，
+                # 但 SDK 对 ?User= 按匿名处理，这里用专用参数把直连用户传给平台侧工具，
+                # 使排障助手的工具鉴权与入口守卫口径一致，且不改写 SDK 的 user_id 语义。
+                direct_user = str(
+                    getattr(request, "query_params", {}).get("User") or ""
+                ).strip()
+                if direct_user and direct_user.lower() != "anonymous":
+                    params["adp_direct_user"] = direct_user
             if session_id:
                 custom.setdefault("thread_id", str(session_id))
             if custom:

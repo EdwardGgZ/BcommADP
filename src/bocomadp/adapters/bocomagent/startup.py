@@ -244,6 +244,8 @@ class AlertingStartup(StartupStep):
         get_evaluator().start()
 
     async def shutdown(self, ctx: StartupContext) -> None:
+        from ...alerting import notifier
         from ...alerting.evaluator import get_evaluator
 
         await get_evaluator().stop()
+        await notifier.close_clients()

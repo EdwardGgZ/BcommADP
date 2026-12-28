@@ -35,6 +35,25 @@ _PAYLOAD_FIELDS = (
 )
 _MAX_TEXT = 500
 
+#: 复用连接池，避免每次告警都重建 TCP/TLS 连接；测试注入 transport 时走独立客户端。
+_CLIENTS: dict[float, httpx.AsyncClient] = {}
+
+
+async def _shared_client(timeout: float) -> httpx.AsyncClient:
+    client = _CLIENTS.get(timeout)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(timeout=timeout)
+        _CLIENTS[timeout] = client
+    return client
+
+
+async def close_clients() -> None:
+    """释放共享通知客户端（评估器停机时调用）。"""
+    clients = list(_CLIENTS.values())
+    _CLIENTS.clear()
+    for client in clients:
+        await client.aclose()
+
 
 def _clip(value: Any) -> Any:
     if isinstance(value, str) and len(value) > _MAX_TEXT:
@@ -68,11 +87,15 @@ async def notify(
         return False
     payload = build_payload(event, alert)
     try:
-        async with httpx.AsyncClient(
-            timeout=cfg.webhook_timeout_seconds, transport=transport
-        ) as client:
+        if transport is not None:
+            async with httpx.AsyncClient(
+                timeout=cfg.webhook_timeout_seconds, transport=transport
+            ) as client:
+                response = await client.post(cfg.webhook_url, json=payload)
+        else:
+            client = await _shared_client(cfg.webhook_timeout_seconds)
             response = await client.post(cfg.webhook_url, json=payload)
-            response.raise_for_status()
+        response.raise_for_status()
     except Exception:  # noqa: BLE001 - 通知失败不影响评估
         logger.warning(
             "alerting notifier: send failed (rule=%s)", alert.get("rule_id"),
@@ -82,4 +105,4 @@ async def notify(
     return True
 
 
-__all__ = ["build_payload", "notify"]
+__all__ = ["build_payload", "close_clients", "notify"]

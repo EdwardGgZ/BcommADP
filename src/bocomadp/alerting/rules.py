@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from typing import Any
 
 from ..products.store import get_product_repository, now_iso
@@ -213,6 +214,8 @@ def validate_rule(raw: Any) -> dict[str, Any]:
         threshold = float(raw.get("threshold"))
     except (TypeError, ValueError) as exc:
         raise RuleError("threshold 必须是数值") from exc
+    if not math.isfinite(threshold):
+        raise RuleError("threshold 必须是有限数值（拒绝 NaN / Infinity）")
     if threshold < 0:
         raise RuleError("threshold 不能为负数")
 
@@ -283,15 +286,22 @@ async def load_rules_versioned() -> dict[str, Any]:
     try:
         rules = validate_rules(payload.get("rules"))
     except RuleError:
-        logger.warning("alerting rules: stored rules invalid, fallback builtin")
-        return await _seed()
+        # 已存在记录但 payload 损坏：只读降级到内置规则，绝不覆盖写库，
+        # 保留原始坏数据供运维排查，避免每轮评估静默清除审核员配置。
+        logger.warning(
+            "alerting rules: stored rules invalid, fallback builtin without overwrite"
+        )
+        return {"version": 0, "rules": builtin_rules(), "source": "builtin"}
     if not rules:
         return await _seed()
     return {"version": version, "rules": rules, "source": "store"}
 
 
 async def _seed() -> dict[str, Any]:
+    """仅在仓储尚无规则记录时播种；已有记录一律不覆盖。"""
     rules = builtin_rules()
+    if await _read() is not None:
+        return {"version": 0, "rules": rules, "source": "builtin"}
     try:
         saved = await _write(rules, expected_version=None)
     except Exception:  # noqa: BLE001 - 播种失败只告警，评估器仍用内置规则

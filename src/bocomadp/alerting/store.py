@@ -48,13 +48,49 @@ def _view(record: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+async def _flush_fallback() -> dict[str, dict[str, Any]]:
+    """DB 恢复后把降级记录回灌；返回仍未能回灌的记录（按 id 索引）。"""
+    pending: dict[str, dict[str, Any]] = {}
+    if not _FALLBACK:
+        return pending
+    repository = get_product_repository()
+    for record_id, view in list(_FALLBACK.items()):
+        try:
+            existing = await repository.get(DOMAIN, record_id)
+            if existing is None:
+                await repository.insert(
+                    DOMAIN,
+                    {
+                        "id": record_id,
+                        "user_id": str(view.get("operator") or "platform"),
+                        "payload": view,
+                        "created_at": view.get("created_at", now_iso()),
+                        "updated_at": view.get("updated_at", now_iso()),
+                    },
+                )
+            else:
+                await repository.update(
+                    DOMAIN,
+                    record_id,
+                    {"payload": view, "updated_at": view.get("updated_at", now_iso())},
+                )
+            _FALLBACK.pop(record_id, None)
+        except Exception:  # noqa: BLE001 - 仍不可用则保留在降级存储中
+            pending[record_id] = view
+    return pending
+
+
 async def _list_all() -> list[dict[str, Any]]:
     try:
+        # 先回灌再读列表，确保刚恢复的记录出现在本次结果中；未回灌的继续合并。
+        pending = await _flush_fallback()
         records = await get_product_repository().list(DOMAIN)
     except Exception:  # noqa: BLE001 - DB 不可用退化为进程内
         logger.warning("alerting store: list failed, use fallback", exc_info=True)
         return [dict(item) for item in _FALLBACK.values()]
-    return [_view(record) for record in records]
+    merged = {str(item.get("id")): item for item in (_view(r) for r in records)}
+    merged.update(pending)
+    return list(merged.values())
 
 
 async def list_active() -> list[dict[str, Any]]:
@@ -169,8 +205,12 @@ async def open_or_update(
     agent_code: str | None = None,
     agent_name: str = "",
     detail: dict[str, Any] | None = None,
+    notify: bool = False,
 ) -> dict[str, Any]:
     """命中时创建或更新活跃告警（重复命中只刷新最近值）。
+
+    ``notify=True`` 时在同一次落库中写入 ``notified_at``，避免评估链路额外
+    全表扫描与二次写库；``notify=False`` 保留原有 ``notified_at`` 供冷却判断。
 
     ``agent_code`` 缺省从 ``scope`` 推导；``agent_name`` 由评估器 best-effort
     解析后传入，空值不覆盖已有名称（保留历史快照）。
@@ -202,9 +242,12 @@ async def open_or_update(
         }
     )
     view.setdefault("first_seen_at", now)
-    view.setdefault("notified_at", None)
     view.setdefault("acked_by", None)
     view.setdefault("muted_until", None)
+    if notify:
+        view["notified_at"] = now
+    else:
+        view.setdefault("notified_at", None)
     return await _persist(view)
 
 
@@ -219,15 +262,6 @@ async def resolve(fp: str, *, message: str = "") -> dict[str, Any] | None:
     if message:
         view["message"] = message
     return await _persist(view)
-
-
-async def mark_notified(alert_id: str) -> None:
-    for item in await _list_all():
-        if str(item.get("id")) == str(alert_id):
-            view = dict(item)
-            view["notified_at"] = now_iso()
-            await _persist(view)
-            return
 
 
 async def prune() -> int:
@@ -271,7 +305,6 @@ __all__ = [
     "fingerprint",
     "list_active",
     "list_history",
-    "mark_notified",
     "open_or_update",
     "prune",
     "reset_fallback",

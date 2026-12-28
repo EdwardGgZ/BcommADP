@@ -2,9 +2,11 @@
 
 每轮：读规则 → 采样指标 → 逐「规则 × 目标」判断是否命中。
 
-生命周期约束（第一版简化：不包含连续命中防抖与冷却）：
+生命周期约束：
 
-- **触发**：条件命中即创建/刷新活跃告警并发送通知；
+- **触发**：条件命中即创建/刷新活跃告警；同一活跃告警的通知按
+  ``ADP_ALERT_NOTIFY_COOLDOWN_SECONDS``（默认 300 秒）冷却，首次命中立即通知，
+  冷却期内只刷新状态不重复发 ``alert.fired``；
 - **恢复**：条件不再命中且**指标可用**时标记 ``resolved`` 并发一次恢复通知；
 - **数据不可用**（``data_available=false``）时既不触发也不恢复——"没数据"
   不能被当成"已恢复"；
@@ -18,18 +20,35 @@ import asyncio
 import contextlib
 import logging
 import time
+from datetime import datetime, timezone
 from typing import Any
 
 from . import metrics as metrics_mod
 from . import notifier, rules as rules_mod, store
 from .agents import agent_code_of, resolve_agent_name
 from .config import AlertingSettings
+from .lease import EvaluatorLease
 
 logger = logging.getLogger("bocomadp.alerting.evaluator")
 
 _SELF_MONITOR_RULE = "alert_evaluator_unhealthy"
 _FAILURE_THRESHOLD = 3
 _SELF_MONITOR_INTERVAL = 3600.0
+
+
+def _should_notify(alert: dict[str, Any], cooldown_seconds: float) -> bool:
+    """同一指纹在冷却期内不重复发送 fired 通知（首次命中总是通知）。"""
+    if cooldown_seconds <= 0:
+        return True
+    notified_at = alert.get("notified_at")
+    if not notified_at:
+        return True
+    try:
+        last = datetime.fromisoformat(str(notified_at))
+    except ValueError:
+        return True
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    return (now - last).total_seconds() >= cooldown_seconds
 
 
 def _message(rule: dict[str, Any], sample: dict[str, Any]) -> str:
@@ -124,6 +143,10 @@ class AlertEvaluator:
                     if dry_run:
                         fired.append(item)
                         continue
+                    existing = await store.find_open(fp)
+                    should_notify = _should_notify(
+                        existing or {}, settings.notify_cooldown_seconds
+                    )
                     alert = await store.open_or_update(
                         fp,
                         rule=rule,
@@ -137,10 +160,11 @@ class AlertEvaluator:
                             "limit": sample.get("limit"),
                             "dimension": (sample.get("detail") or {}).get("dimension"),
                         },
+                        notify=should_notify,
                     )
                     fired.append(alert)
-                    await notifier.notify("alert.fired", alert, settings=settings)
-                    await store.mark_notified(str(alert.get("id")))
+                    if should_notify:
+                        await notifier.notify("alert.fired", alert, settings=settings)
                 else:
                     if dry_run:
                         continue
@@ -212,19 +236,33 @@ class AlertEvaluator:
         )
 
     async def run_forever(self) -> None:
-        """周期评估；单轮异常只告警，不终止任务。"""
+        """周期评估；单轮异常只告警，不终止任务。
+
+        多副本部署时通过 Redis 租约选主，仅持约副本执行评估与通知，
+        避免同一指纹被多个副本重复触发/恢复。
+        """
         settings = self.settings
-        while True:
-            try:
-                await self.evaluate_once()
-                self._failures = 0
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:  # noqa: BLE001 - 评估任务不许崩
-                logger.warning("alerting evaluator: iteration failed", exc_info=True)
-                with contextlib.suppress(Exception):
-                    await self._self_monitor(exc)
-            await asyncio.sleep(settings.interval_seconds)
+        lease = EvaluatorLease(
+            ttl_ms=max(60_000, int(settings.interval_seconds * 4 * 1000))
+        )
+        try:
+            while True:
+                if await lease.acquire_or_renew():
+                    try:
+                        await self.evaluate_once()
+                        self._failures = 0
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:  # noqa: BLE001 - 评估任务不许崩
+                        logger.warning(
+                            "alerting evaluator: iteration failed", exc_info=True
+                        )
+                        with contextlib.suppress(Exception):
+                            await self._self_monitor(exc)
+                await asyncio.sleep(settings.interval_seconds)
+        finally:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await lease.release()
 
     def start(self) -> None:
         if not self.settings.enabled:

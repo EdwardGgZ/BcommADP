@@ -55,6 +55,8 @@ class AlertingSettings:
     #: webhook 通知地址；为空只记日志
     webhook_url: str = ""
     webhook_timeout_seconds: float = 5.0
+    #: 同一活跃告警重复 fired 通知的最小间隔（秒）；0 表示不抑制（仅部署参数，规则不含冷却字段）
+    notify_cooldown_seconds: float = 300.0
     #: 历史告警保留条数（评估器按此裁剪）
     history_limit: int = 500
     #: 并发水位预警阈值（比例）
@@ -73,6 +75,9 @@ class AlertingSettings:
             webhook_url=(os.getenv("ADP_ALERT_WEBHOOK_URL") or "").strip(),
             webhook_timeout_seconds=max(
                 0.5, _env_float("ADP_ALERT_WEBHOOK_TIMEOUT", 5.0)
+            ),
+            notify_cooldown_seconds=max(
+                0.0, _env_float("ADP_ALERT_NOTIFY_COOLDOWN_SECONDS", 300.0)
             ),
             history_limit=max(50, _env_int("ADP_ALERT_HISTORY_LIMIT", 500)),
             concurrency_warn_ratio=min(
