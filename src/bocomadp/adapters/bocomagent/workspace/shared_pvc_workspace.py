@@ -919,6 +919,7 @@ class SharedPvcK8sWorkspaceManager(K8sWorkspaceManager):
         # 连接参数由工厂注入（来自 AppConfig），禁止直读裸环境变量
         redis_host: str = "localhost",
         redis_port: int = 6379,
+        redis_password: str = "",
         # ── 透传给父类的参数 ──
         kubeconfig: str | None = None,
         namespace: str = "agentscope",
@@ -983,6 +984,7 @@ class SharedPvcK8sWorkspaceManager(K8sWorkspaceManager):
             max_active_pods,
             redis_host=redis_host,
             redis_port=redis_port,
+            redis_password=redis_password,
             cache_ttl=self.POOL_SIZE_CACHE_TTL,
             debug_default=debug_containers(),
         )

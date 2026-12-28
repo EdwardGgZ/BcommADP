@@ -71,6 +71,7 @@ class PoolSizeResolver:
         *,
         redis_host: str = "localhost",
         redis_port: int = 6379,
+        redis_password: str = "",
         cache_ttl: float = 5.0,
         debug_default: int | None = None,
     ) -> None:
@@ -81,6 +82,7 @@ class PoolSizeResolver:
         )
         self._redis_host = redis_host
         self._redis_port = redis_port
+        self._redis_password = redis_password or ""
         self._cache_ttl = cache_ttl
         self._client: Any = None
         self._lock = asyncio.Lock()
@@ -95,6 +97,7 @@ class PoolSizeResolver:
                     self._client = aioredis.Redis(
                         host=self._redis_host,
                         port=self._redis_port,
+                        password=self._redis_password or None,
                         socket_connect_timeout=2,
                         socket_timeout=2,
                     )

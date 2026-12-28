@@ -48,9 +48,14 @@ services:
     container_name: bocomadp-redis
     networks:
       - bocomadp-net
-    command: redis-server --appendonly yes
+    # 密码唯一真源为 deploy/.env 的 REDIS_PASSWORD；留空等同不启用认证（兼容旧部署）。
+    # redis-cli 通过 REDISCLI_AUTH 自动携带密码，healthcheck 无需显式 -a。
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:-}"]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:-P@ssword123!}
     ports:
-      - "6379:6379"
+      # 仅绑定宿主机回环，避免 6379 直接暴露到局域网/公网；配合 requirepass 双重防护。
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -110,7 +115,7 @@ services:
       BOCOMADP_DB_PASSWORD: ${BOCOMADP_DB_PASSWORD:-bocomadp}
       REDIS_HOST: redis
       REDIS_PORT: 6379
-      REDIS_PASSWORD: ""
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
       CONFIG_SOURCE: database
       CONFIG_SEED_FROM_FILES: "true"
       BOCOMADP_STORAGE_BACKEND: mysql

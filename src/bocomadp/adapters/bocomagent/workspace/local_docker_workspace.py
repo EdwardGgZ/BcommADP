@@ -84,6 +84,7 @@ class LocalDockerConfig:
     sweep_interval: float = 300.0
     redis_host: str = "localhost"
     redis_port: int = 6379
+    redis_password: str = ""
     scope: str = DEFAULT_SCOPE
 
     @classmethod
@@ -96,6 +97,7 @@ class LocalDockerConfig:
             sweep_interval=float(_env("SWEEP_INTERVAL", "300")),
             redis_host=os.getenv("REDIS_HOST", "localhost").strip(),
             redis_port=int(os.getenv("REDIS_PORT", "6379")),
+            redis_password=os.getenv("REDIS_PASSWORD", "") or "",
             scope=_env("SCOPE", DEFAULT_SCOPE) or DEFAULT_SCOPE,
         )
 
@@ -259,6 +261,7 @@ class LocalDockerPoolManager:
         sweep_interval: float = 300.0,
         redis_host: str = "localhost",
         redis_port: int = 6379,
+        redis_password: str = "",
         scope: str = DEFAULT_SCOPE,
         docker_client: Any = None,
     ) -> None:
@@ -274,6 +277,7 @@ class LocalDockerPoolManager:
             max_active_pods,
             redis_host=redis_host,
             redis_port=redis_port,
+            redis_password=redis_password,
             cache_ttl=self.POOL_SIZE_CACHE_TTL,
             debug_default=debug_containers(),
         )

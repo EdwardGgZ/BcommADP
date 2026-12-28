@@ -72,6 +72,7 @@ class K8sWorkspaceConfig:
     pool_idle_ttl: float
     redis_host: str
     redis_port: int
+    redis_password: str = ""
 
     def resources(self) -> dict[str, Any]:
         requests: dict[str, str] = {}
@@ -123,6 +124,7 @@ class K8sWorkspaceConfig:
             pool_idle_ttl=_env_float("POOL_IDLE_TTL", 7200.0),
             redis_host=os.getenv("REDIS_HOST", "localhost").strip(),
             redis_port=int(os.getenv("REDIS_PORT", "6379")),
+            redis_password=os.getenv("REDIS_PASSWORD", "") or "",
         )
 
     def validate(self) -> None:
@@ -176,6 +178,7 @@ def _manager_for_config(backend: str | None = None) -> Any:
             sweep_interval=local_config.sweep_interval,
             redis_host=local_config.redis_host,
             redis_port=local_config.redis_port,
+            redis_password=local_config.redis_password,
             scope=local_config.scope,
         )
         _manager_config = marker
@@ -204,6 +207,7 @@ def _manager_for_config(backend: str | None = None) -> Any:
         pool_idle_ttl=config.pool_idle_ttl,
         redis_host=config.redis_host,
         redis_port=config.redis_port,
+        redis_password=config.redis_password,
         kubeconfig=config.kubeconfig,
         namespace=config.namespace,
         image=config.image,
