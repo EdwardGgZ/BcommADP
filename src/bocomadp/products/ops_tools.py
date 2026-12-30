@@ -3,8 +3,9 @@
 供 ``_ops-assistant`` 在会话中调用：查询智能体配置、告警与指标、
 并发/池运行态、会话错误摘要与排障手册。全部工具只读，不修改任何配置。
 
-权限：一期仅审核员/管理员（``is_reviewer``，admin 隐含）可用；工具从运行期
-会话上下文识别操作人，非操作人统一返回 ``success=false``。
+权限：所有已登录用户可用。工具从运行期会话上下文识别操作人，并按角色裁剪数据：
+审核员/管理员（``is_reviewer``，admin 隐含）可查看全局数据；普通用户只能查看
+本人创建或已发布市场的智能体，平台全局告警/并发/槽位明细不返回给普通用户。
 """
 
 from __future__ import annotations
@@ -117,20 +118,22 @@ def _clip_json(value: Any, limit: int = _ERROR_EXCERPT) -> Any:
         return _clip(str(value), limit)
 
 
-async def _access() -> tuple[str, str]:
-    """返回 ``(operator, error)``；非审核员/管理员不开放排障工具。"""
+async def _access() -> tuple[str, bool, str]:
+    """返回 ``(operator, is_operator, error)``。
+
+    所有已登录用户均可使用排障工具；是否具备全局视角由 ``is_operator`` 区分。
+    角色查询异常时按最小权限（普通用户）处理，避免越权。
+    """
     operator = _operator()
     if not operator:
-        return "", "无法识别当前用户身份，请通过网关令牌登录后再试"
+        return "", False, "无法识别当前用户身份，请通过网关令牌登录后再试"
     from .identity import is_reviewer
 
     try:
-        allowed = await is_reviewer(operator)
-    except Exception as exc:  # noqa: BLE001 - 权限校验失败按无权限处理
-        return operator, f"权限校验失败：{_detail(exc)}"
-    if not allowed:
-        return operator, "仅审核员/管理员可使用排障助手"
-    return operator, ""
+        is_operator = bool(await is_reviewer(operator))
+    except Exception:  # noqa: BLE001 - 角色查询异常按普通用户最小权限处理
+        is_operator = False
+    return operator, is_operator, ""
 
 
 def _now() -> datetime:
@@ -148,6 +151,56 @@ def _parse_dt(value: Any) -> datetime | None:
     if parsed.tzinfo is not None:
         parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
     return parsed
+
+
+async def _published_codes(*, limit: int = 200) -> set[str]:
+    """市场已发布（且配置未漂移）的智能体 code 集合，供普通用户可见范围使用。"""
+    try:
+        from .market import list_market
+
+        result = await list_market(status=None, limit=limit)
+    except Exception:  # noqa: BLE001 - 可见性读取失败按最小可见集处理
+        return set()
+    codes: set[str] = set()
+    for item in result.get("items") or []:
+        if not isinstance(item, dict):
+            continue
+        code = str(item.get("agent_code") or "").strip()
+        if code and await _is_published(code):
+            codes.add(code)
+    return codes
+
+
+async def _can_view_agent(code: str, operator: str) -> bool:
+    """普通用户是否可查看/排查该智能体：本人创建或已发布市场。"""
+    service = AgentService(_client())
+    try:
+        agent = await service.get_agent(code)
+    except Exception:  # noqa: BLE001 - 读取失败按不可见处理
+        return False
+    created_by = str(agent.get("created_by") or "").strip()
+    if created_by and created_by == operator:
+        return True
+    return await _is_published(code)
+
+
+async def _visible_codes(operator: str) -> set[str]:
+    """普通用户可见智能体集合：本人创建 + 市场已发布。"""
+    codes: set[str] = set()
+    try:
+        mine = await AgentService(_client()).list_agents(
+            limit=1000, owner=operator
+        )
+        for item in mine.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            code = str(item.get("agent_code") or "").strip()
+            if code:
+                codes.add(code)
+    except Exception:  # noqa: BLE001 - 本人列表失败不阻断已发布可见集
+        pass
+    codes.update(await _published_codes())
+    return codes
 
 
 # ── 1. 智能体列表 ──────────────────────────────────────────────
@@ -168,19 +221,43 @@ LIST_AGENTS_SCHEMA: dict[str, Any] = {
 
 
 async def list_agents(keyword: str = "", limit: int = 50) -> str:
-    """列出平台智能体，用于确认用户提到的目标智能体 agent_code。"""
-    _, error = await _access()
+    """列出当前用户可见的智能体，用于确认用户提到的目标智能体 agent_code。"""
+    operator, is_operator, error = await _access()
     if error:
         return _err(error)
     try:
         size = max(1, min(int(limit or 50), 200))
     except (TypeError, ValueError):
         size = 50
+    keyword_clean = str(keyword or "").strip() or None
     try:
-        result = await AgentService(_client()).list_agents(
-            keyword=str(keyword or "").strip() or None,
-            limit=size,
-        )
+        service = AgentService(_client())
+        if is_operator:
+            result = await service.list_agents(
+                keyword=keyword_clean, limit=size
+            )
+            raw_items = [
+                item
+                for item in result.get("items") or []
+                if isinstance(item, dict)
+            ]
+            total = result.get("total", len(raw_items))
+        else:
+            result = await service.list_agents(
+                keyword=keyword_clean, limit=1000
+            )
+            published = await _published_codes()
+            visible = [
+                item
+                for item in result.get("items") or []
+                if isinstance(item, dict)
+                and (
+                    str(item.get("created_by") or "").strip() == operator
+                    or str(item.get("agent_code") or "").strip() in published
+                )
+            ]
+            total = len(visible)
+            raw_items = visible[:size]
     except Exception as exc:  # noqa: BLE001 - 工具层返回可读错误给模型
         return _err(f"查询智能体列表失败：{_detail(exc)}")
     fields = (
@@ -193,10 +270,13 @@ async def list_agents(keyword: str = "", limit: int = 50) -> str:
     )
     items = [
         {key: _clip(item.get(key), 200) for key in fields}
-        for item in result.get("items") or []
-        if isinstance(item, dict)
+        for item in raw_items
     ]
-    return _ok(total=result.get("total", len(items)), items=items)
+    return _ok(
+        total=total,
+        items=items,
+        scope="all" if is_operator else "visible",
+    )
 
 
 # ── 2. 智能体配置 ──────────────────────────────────────────────
@@ -263,7 +343,7 @@ def _config_warnings(
 
 async def get_agent_profile(agent_code: str = "") -> str:
     """查看智能体配置、发布态与并发配置；不返回系统提示词全文与凭证。"""
-    _, error = await _access()
+    operator, is_operator, error = await _access()
     if error:
         return _err(error)
     code = str(agent_code or "").strip()
@@ -274,6 +354,35 @@ async def get_agent_profile(agent_code: str = "") -> str:
     except Exception as exc:  # noqa: BLE001
         return _err(f"agent_code 不合法：{_detail(exc)}")
     service = AgentService(_client())
+    if not is_operator:
+        try:
+            agent_info = await service.get_agent(code)
+        except (ManageClientError, AgentServiceError) as exc:
+            return _err(f"读取智能体配置失败：{_detail(exc)}")
+        except Exception as exc:  # noqa: BLE001
+            return _err(f"读取智能体配置失败：{_detail(exc)}")
+        created_by = str(agent_info.get("created_by") or "").strip()
+        owned = bool(created_by) and created_by == operator
+        published = await _is_published(code)
+        if not owned and not published:
+            return _err("无权访问该智能体配置", agent_code=code)
+        if not owned and published:
+            return _ok(
+                agent_code=code,
+                name=agent_info.get("name")
+                or agent_info.get("agent_name")
+                or "",
+                description=_clip(agent_info.get("description") or "", 300),
+                status=agent_info.get("status"),
+                model_name=agent_info.get("model_name") or "",
+                published=True,
+                scope="public_summary",
+                concurrency=await _agent_concurrency(code),
+                note=(
+                    "该智能体由其他用户创建且已对外发布，仅返回公开摘要；"
+                    "详细配置请参考市场说明或联系创建者"
+                ),
+            )
     try:
         profile = await service.get_profile(code)
     except (ManageClientError, AgentServiceError) as exc:
@@ -550,7 +659,7 @@ async def get_session_errors(
     max_sessions: int = 5,
 ) -> str:
     """查看会话错误摘要；会话消息读取遵循 SDK 的会话归属校验。"""
-    _, error = await _access()
+    _, _, error = await _access()
     if error:
         return _err(error)
     try:
@@ -691,7 +800,7 @@ async def get_agent_alerts(
     agent_code: str = "", hours: int = 24, limit: int = 20
 ) -> str:
     """查看近期告警与当前运行期指标，用于定位超时/并发拒绝/工具失败。"""
-    _, error = await _access()
+    operator, is_operator, error = await _access()
     if error:
         return _err(error)
     code = str(agent_code or "").strip()
@@ -703,6 +812,14 @@ async def get_agent_alerts(
         size = max(1, min(int(limit or 20), 50))
     except (TypeError, ValueError):
         size = 20
+    visible_codes: set[str] = set()
+    if not is_operator:
+        if code:
+            if not await _can_view_agent(code, operator):
+                return _err("无权查看该智能体告警", agent_code=code)
+            visible_codes = {code}
+        else:
+            visible_codes = await _visible_codes(operator)
     from ..alerting import metrics as metrics_mod
     from ..alerting import store as store_mod
 
@@ -715,6 +832,10 @@ async def get_agent_alerts(
     for item in history.get("items") or []:
         if not isinstance(item, dict):
             continue
+        if not is_operator and not code:
+            item_agent = str(item.get("agent_code") or "").strip()
+            if item_agent not in visible_codes:
+                continue
         last_seen = _parse_dt(item.get("last_seen_at"))
         if last_seen is not None and last_seen < cutoff:
             continue
@@ -723,13 +844,20 @@ async def get_agent_alerts(
         )
     matched = filtered[:size]
 
+    def _sample_scope_matches(scope: str, target_code: str) -> bool:
+        return (
+            scope == target_code
+            or scope.startswith(f"agent:{target_code}")
+            or scope.startswith(f"{target_code}:")
+        )
+
     metrics_summary: dict[str, Any]
     try:
         snapshot = await metrics_mod.collect()
         samples = [
             item for item in snapshot.get("samples") or [] if isinstance(item, dict)
         ]
-        if code:
+        if is_operator and code:
             prefix_agent = f"agent:{code}"
             prefix_owner = f"{code}:"
             samples = [
@@ -740,6 +868,17 @@ async def get_agent_alerts(
                 or str(item.get("scope") or "").startswith(prefix_owner)
                 or str(item.get("scope") or "") == "global"
             ]
+        elif not is_operator:
+            samples = [
+                item
+                for item in samples
+                if any(
+                    _sample_scope_matches(
+                        str(item.get("scope") or ""), target
+                    )
+                    for target in visible_codes
+                )
+            ]
         metrics_summary = {
             "data_available": snapshot.get("data_available"),
             "window_minutes": snapshot.get("window_minutes"),
@@ -749,13 +888,20 @@ async def get_agent_alerts(
     except Exception as exc:  # noqa: BLE001 - 指标采集失败不阻断告警查询
         metrics_summary = {"error": _detail(exc)}
 
-    return _ok(
-        agent_code=code,
-        hours=window,
-        matched_total=len(filtered),
-        items=matched,
-        metrics=metrics_summary,
-    )
+    payload: dict[str, Any] = {
+        "agent_code": code,
+        "hours": window,
+        "matched_total": len(filtered),
+        "items": matched,
+        "metrics": metrics_summary,
+    }
+    if not is_operator:
+        payload["scope"] = "visible"
+        payload["note"] = (
+            "普通用户仅可查看本人创建或已发布智能体的告警与指标；"
+            "平台全局指标不对普通用户展示"
+        )
+    return _ok(**payload)
 
 
 # ── 5. 运行态 ──────────────────────────────────────────────────
@@ -771,12 +917,82 @@ RUNTIME_STATUS_SCHEMA: dict[str, Any] = {
 }
 
 
+async def _user_runtime_status(code: str) -> str:
+    """普通用户视角：仅返回目标智能体的并发配置与槽位占用摘要。"""
+    result: dict[str, Any] = {
+        "agent_code": code,
+        "scope": "user_summary",
+        "collected_at": _now().isoformat(timespec="seconds"),
+    }
+    try:
+        from ..adapters.bocomagent.concurrency import concurrency_config
+
+        try:
+            result["concurrency"] = _clip(
+                await concurrency_config.get_concurrency(
+                    code, target_type="agent"
+                ),
+                200,
+            )
+        except Exception as exc:  # noqa: BLE001
+            result["concurrency_error"] = _detail(exc)
+        try:
+            result["scene_containers"] = (
+                await concurrency_config.scene_containers(code)
+            )
+        except Exception as exc:  # noqa: BLE001
+            result["scene_containers_error"] = _detail(exc)
+    except Exception as exc:  # noqa: BLE001
+        result["concurrency_error"] = _detail(exc)
+
+    try:
+        from ..adapters.bocomagent.session_slot import (
+            session_slot_workspace as slot_mod,
+        )
+
+        slots: dict[str, Any] = {
+            "enabled": bool(slot_mod.slot_mode_enabled())
+        }
+        runtime = slot_mod.current_slot_runtime() if slots["enabled"] else None
+        if runtime is not None:
+            snapshot = await runtime.snapshot()
+            agent_busy = 0
+            for item in snapshot:
+                if not isinstance(item, dict):
+                    continue
+                if (
+                    str(item.get("state")) == "busy"
+                    and str(item.get("owner") or "").strip() == code
+                ):
+                    agent_busy += 1
+            slots["agent_busy"] = agent_busy
+        result["slots"] = slots
+    except Exception as exc:  # noqa: BLE001
+        result["slots_error"] = _detail(exc)
+
+    try:
+        from ..alerting import signals
+
+        result["platform_available"] = bool(await signals.redis_available())
+    except Exception:  # noqa: BLE001
+        result["platform_available"] = None
+    return _ok(**result)
+
+
 async def get_runtime_status(agent_code: str = "") -> str:
     """查看并发限额、调试池/业务池容器、槽位占用、Redis 与目标并发配置。"""
-    _, error = await _access()
+    operator, is_operator, error = await _access()
     if error:
         return _err(error)
     code = str(agent_code or "").strip()
+    if not is_operator:
+        if not code:
+            return _err(
+                "请指定要排查的智能体 agent_code；普通用户仅可查看本人创建或已发布的智能体"
+            )
+        if not await _can_view_agent(code, operator):
+            return _err("无权查看该智能体运行状态", agent_code=code)
+        return await _user_runtime_status(code)
     result: dict[str, Any] = {
         "success": True,
         "collected_at": _now().isoformat(timespec="seconds"),
@@ -862,7 +1078,7 @@ async def get_runtime_status(agent_code: str = "") -> str:
     except Exception as exc:  # noqa: BLE001
         result["slots_error"] = _detail(exc)
 
-    return json.dumps(result, ensure_ascii=False)
+    return _redact(json.dumps(result, ensure_ascii=False))
 
 
 # ── 6. 排障手册 ────────────────────────────────────────────────
@@ -981,7 +1197,7 @@ RUNBOOK: tuple[dict[str, Any], ...] = (
 
 async def search_runbook(query: str = "") -> str:
     """检索内置排障手册，返回匹配条目与建议检查/动作。"""
-    _, error = await _access()
+    _, _, error = await _access()
     if error:
         return _err(error)
     text = str(query or "").strip().lower()
@@ -1014,15 +1230,16 @@ TOOL_SPECS: tuple[tuple[str, Any, str, dict[str, Any]], ...] = (
     (
         "platform_ops_list_agents",
         list_agents,
-        "排障专用：列出平台智能体（可按关键词过滤），用于确认用户提到的目标智能体 "
-        "agent_code；仅审核员/管理员可用，只读",
+        "排障专用：列出当前用户可见的智能体（普通用户仅本人创建或已发布市场；"
+        "审核员/管理员可看全量），可按关键词过滤，用于确认目标 agent_code；只读",
         LIST_AGENTS_SCHEMA,
     ),
     (
         "platform_ops_get_agent_profile",
         get_agent_profile,
         "排障专用：查看指定智能体的模型、场景码、工具/技能绑定、workspace、"
-        "发布态与并发配置；不返回系统提示词全文与凭证；只读",
+        "发布态与并发配置；普通用户仅可查看本人创建或已发布智能体的公开摘要；"
+        "不返回系统提示词全文与凭证；只读",
         GET_PROFILE_SCHEMA,
     ),
     (
@@ -1036,14 +1253,16 @@ TOOL_SPECS: tuple[tuple[str, Any, str, dict[str, Any]], ...] = (
         "platform_ops_get_agent_alerts",
         get_agent_alerts,
         "排障专用：查看近期告警与当前指标（首 token 延迟、并发水位/拒绝、"
-        "loop 超限、工具/知识库失败）；只读",
+        "loop 超限、工具/知识库失败）；普通用户仅返回本人/已发布智能体相关，"
+        "审核员/管理员可看全局；只读",
         ALERTS_SCHEMA,
     ),
     (
         "platform_ops_get_runtime_status",
         get_runtime_status,
         "排障专用：查看并发限额、调试池/业务池容器配置、槽位占用、Redis 可用性"
-        "与目标生效并发配置；只读",
+        "与目标生效并发配置；普通用户需指定 agent_code 且仅返回本人/已发布智能体"
+        "摘要，审核员/管理员可看全局；只读",
         RUNTIME_STATUS_SCHEMA,
     ),
     (
