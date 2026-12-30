@@ -1,7 +1,7 @@
 # BocomADP 目标 SDK 依赖：固定基线 bocom-euvd-bocomagent 1.3.5
 # 行内定制发行包，代码逻辑与 BocomAgentFramework tag v1.3.5 一致，仅发行名不同，导入名仍为 bocomagent。
-# 内网源安装：pip install bocom-euvd-bocomagent==1.3.5 \
-#   --index-url=http://afty.bocomm.tst/repo/api/pypi/pypi-public/simple --trusted-host=afty.bocomm.tst
-# 源地址由构建参数 BOCOM_WHEEL_INDEX / BOCOM_WHEEL_TRUSTED_HOST 覆盖；本地补充制品放在 wheels/。
+# SDK 制品以本地 whl 形式放在 wheels/：bocom_euvd_bocomagent-1.3.5-py3-none-any.whl，
+# 外网全量构建（deploy/Dockerfile）从本地 wheels/ 安装 SDK，其余依赖走默认公网源；
+# SDK 更新（deploy/Dockerfile.sdk-update）支持内网源/公网源/本地 whl 三种依赖来源。
 bocom-euvd-bocomagent==1.3.5
 agentscope==2.0.11

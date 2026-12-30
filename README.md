@@ -51,9 +51,9 @@ agentscope==2.0.11
 
 制品来源：
 
-- 内网发行包 `bocom-euvd-bocomagent` 与外网 `bocomagent` 代码逻辑一致、仅发行名不同（内网补全 microapp 等定制逻辑），导入名仍为 `bocomagent`；
-- 内网源默认 `http://afty.bocomm.tst/repo/api/pypi/pypi-public/simple`（可信主机 `afty.bocomm.tst`），构建时可由 `SDK_PACKAGE` / `BOCOM_WHEEL_INDEX` / `BOCOM_WHEEL_TRUSTED_HOST` 覆盖为外网发行包与源；
-- 内外网均需按 1.3.5 重新构建镜像（平台启动装配/配置/中间件已切到 1.3.5）：全量构建用 `deploy/Dockerfile`，增量同步用 `deploy/Dockerfile.sdk-update`；`wheels/` 仅放置补充依赖 whl 或离线 whl。
+- 行内发行包 `bocom-euvd-bocomagent` 与 `BocomAgentFramework` tag `v1.3.5` 代码逻辑一致，仅发行名不同（内网补全 microapp 等定制逻辑），导入名仍为 `bocomagent`；
+- SDK 制品以本地 whl 形式放在 `wheels/bocom_euvd_bocomagent-1.3.5-py3-none-any.whl`。`deploy/Dockerfile` 用于外网全量构建（SDK 从本地 `wheels/` 安装，其余依赖走默认公网源）；`deploy/Dockerfile.sdk-update` 用于仅更新 SDK 版本，兼容内网依赖源（`DEP_SOURCE=internal`，固定 `http://afty.bocomm.tst/repo/api/pypi/pypi-public/simple`）、公网源（`DEP_SOURCE=public`）和本地 whl（`DEP_SOURCE=local`）；补充依赖 whl 可放在 `wheels/`；
+- 平台启动装配/配置/中间件已切到 1.3.5：全量构建用 `deploy/Dockerfile`，增量替换 SDK 用 `deploy/Dockerfile.sdk-update`。
 
 ## 配置
 
@@ -127,9 +127,8 @@ PYTHONPATH=src python -m unittest discover -s tests -t . -p 'test_bocomadp_*.py'
 前后端分离部署（推荐）：
 
 ```bash
-# 1. 镜像构建从内网 PyPI（BOCOM_WHEEL_INDEX）安装 bocom-euvd-bocomagent==1.3.5；
-#    外网构建加 --build-arg SDK_PACKAGE=bocomagent --build-arg BOCOM_WHEEL_INDEX=<公网源>；
-#    或用 deploy/Dockerfile.sdk-update 离线安装 wheels/ 下的目标 whl
+# 1. 外网全量构建：deploy/Dockerfile 从本地 wheels/ 安装 SDK whl，其余依赖走默认公网源；
+#    SDK 升级可用 deploy/Dockerfile.sdk-update（DEP_SOURCE=internal|public|local）
 
 # 2. 准备环境文件：compose 默认只读取 deploy/.env；
 #    本地复制 deploy/.env.example 为 deploy/.env，生产参考 deploy/.env.prd 填写 deploy/.env
@@ -197,7 +196,7 @@ cd /home/zhenggong/agent_platform/deploy/4001 && docker compose -f docker-compos
 - **智能体与平台资源 owner 隔离**：平台智能体列表/编辑按 `created_by`（`X-User-ID`，兼容前端百分号编码）归属操作人，审批人 reviewer 例外；对话保持开放；运行期工具从会话上下文识别当前用户，`create_agent_app` 创建成员记录当前用户为 owner。数据报表（监控总览/趋势）、用量统计、编排、知识库、定时任务、凭证与绑定、操作日志、上传记录/下载、平台 MCP 均按 owner 隔离，审批人可查看全量。
 - **知识检索**：`FAQ_API_BASE_URL` / `FAQ_PARAMS` 用于 FAQ 检索，`KNOWLEDGE_API_BASE_URL` / `KNOWLEDGE_PARAMS` 用于知识库混合检索；请求为 `REQ_MESSAGE` 表单信封（与 SDK knowledge 契约一致）。平台 `SearchService` 统一封装并由 `platform_knowledge_search` 与知识库检索路由复用，服务不可用时返回明确提示。
 - **联网检索**：配置 `ONLINE_SEARCH_API_BASE_URL` 与 `ONLINE_SEARCH_API_TIMEOUT` 后启用 `platform_online_search`；留空时工具返回不可用提示。外部服务契约为 `POST` JSON `{"query": str, "top_k": int}`，响应 `{"results": [{"title": str, "url": str, "snippet": str}]}`。
-- **文档与数据分析依赖**：平台镜像对齐原平台 `agentscope` 的 service/storage/workspace/rag 依赖，预装 `fastapi`、`uvicorn`、`apscheduler`、`ag-ui-protocol`、`pdfplumber`、`html2text`、`markitdown[all]`、`pypdf`、`python-docx`、`openpyxl`、`python-pptx`、`xlrd`、`pandas`、`reportlab`、`matplotlib`、`sqlalchemy[asyncio]`、`alembic`、`aiomysql`、`asyncpg`、`redis`、`oss2`、`cryptography`、`aiodocker`、`kubernetes-asyncio`，系统层安装 `ripgrep` 提供 `rg`；离线/私有源构建通过 `BOCOM_WHEEL_INDEX` 注入。
+- **文档与数据分析依赖**：平台镜像对齐原平台 `agentscope` 的 service/storage/workspace/rag 依赖，预装 `fastapi`、`uvicorn`、`apscheduler`、`ag-ui-protocol`、`pdfplumber`、`html2text`、`markitdown[all]`、`pypdf`、`python-docx`、`openpyxl`、`python-pptx`、`xlrd`、`pandas`、`reportlab`、`matplotlib`、`sqlalchemy[asyncio]`、`alembic`、`aiomysql`、`asyncpg`、`redis`、`oss2`、`cryptography`、`aiodocker`、`kubernetes-asyncio`，系统层安装 `ripgrep` 提供 `rg`；SDK 基线 whl 随仓库放在 `wheels/`，全量外网构建从本地安装 SDK，sdk-update 支持内网/外网/本地依赖来源。
 
 ## 本地 Mock 服务
 
