@@ -54,6 +54,30 @@ def _content_block(filename: str, url: str) -> dict[str, Any]:
     }
 
 
+def _download_url(session_id: str, filename: str, agent_code: str = "") -> str:
+    """平台受管上传文件的统一查看/下载地址（本地与 OSS 共用）。"""
+    query = (
+        f"session_id={quote(session_id, safe='')}"
+        f"&filename={quote(filename, safe='')}"
+    )
+    if agent_code:
+        query = f"agent_code={quote(agent_code, safe='')}&{query}"
+    return f"/api/files/upload/download?{query}"
+
+
+def _sdk_file_ref(item: dict[str, Any]) -> str:
+    """消息附件引用：优先保留 SDK 可解析的 viewPath locator。"""
+    view_path = str(item.get("view_path") or "").strip()
+    if view_path:
+        if view_path.startswith("/api/"):
+            return view_path
+        return f"/api/multimodal/view/{view_path.lstrip('/')}"
+    file_id = str(item.get("file_id") or "").strip()
+    if file_id:
+        return file_id
+    return str(item.get("url") or "")
+
+
 class UploadService:
     def __init__(
         self,
@@ -83,6 +107,8 @@ class UploadService:
         name = _safe_filename(filename)
         media_type = content_type or "application/octet-stream"
         upload_id = new_id()
+        view_path = ""
+        file_id = ""
 
         if get_runtime_config().oss_configured():
             forwarded = {
@@ -100,18 +126,16 @@ class UploadService:
                 )
             except ManageClientError as exc:
                 raise UploadServiceError(f"SDK 多模态上传失败: {exc.detail}") from exc
-            view_path = str(result.get("viewPath") or "")
-            url = (
-                f"/api/multimodal/view/{view_path}"
-                if view_path
-                else str(result.get("url") or "")
-            )
             filename = str(result.get("filename") or name)
             size = int(result.get("size") or len(content))
             kind = str(result.get("kind") or "document")
+            view_path = str(result.get("viewPath") or "")
+            file_id = str(result.get("fileId") or "")
+            # 旧 GET /api/multimodal/view/... 已移除，统一走平台查看门面
+            url = _download_url(session_id, filename, agent_code)
             storage = "oss"
             extra: dict[str, Any] = {
-                "file_id": str(result.get("fileId") or ""),
+                "file_id": file_id,
                 "view_path": view_path or None,
                 "kind": kind,
             }
@@ -121,12 +145,9 @@ class UploadService:
             directory.mkdir(parents=True, exist_ok=True)
             target = directory / name
             target.write_bytes(content)
-            url = (
-                f"/api/files/upload/download?session_id={quote(session_id, safe='')}"
-                f"&filename={quote(name, safe='')}"
-            )
             filename = name
             size = len(content)
+            url = _download_url(session_id, filename, agent_code)
             storage = "local"
             extra = {"path": str(target)}
 
@@ -175,6 +196,8 @@ class UploadService:
             "content_type": media_type,
             "session_id": session_id,
             "url": url,
+            "view_path": view_path or None,
+            "file_id": file_id or None,
         }
 
 
@@ -189,7 +212,7 @@ def build_message_content(
         blocks.append({"type": "text", "text": text})
     for item in uploads:
         filename = str(item.get("filename") or "")
-        url = str(item.get("url") or "")
-        if url:
-            blocks.append(_content_block(filename, url))
+        ref = _sdk_file_ref(item)
+        if ref:
+            blocks.append(_content_block(filename, ref))
     return blocks or text

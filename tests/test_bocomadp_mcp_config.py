@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 from pathlib import Path
 from unittest import TestCase
@@ -138,6 +139,29 @@ class EnvMcpConfigTests(TestCase):
             render_env_mcps({}, root)
             self.assertFalse(target.exists())
             self.assertEqual(_rows_by_code(root), {})
+
+    def test_render_reads_app_env_with_process_env_override(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app_env = {
+                "MEMORY_MCP_URL": "http://mem.local/mcp",
+                "MEMORY_MCP_AGENT_KEY": "from-app-env",
+                "AMAP_API_KEY": "",
+            }
+            with patch(
+                "bocomagent.common.config_source.app_env_values",
+                return_value=app_env,
+            ), patch.dict(
+                os.environ,
+                {"MEMORY_MCP_AGENT_KEY": "from-process-env"},
+                clear=False,
+            ):
+                servers = render_env_mcps(root=root)
+                self.assertEqual(
+                    servers["euvd-memory"]["headers"]["agent-key"],
+                    "from-process-env",
+                )
+                self.assertNotIn("amap", servers)
 
     def test_startup_step_runs_before_manage_seed(self) -> None:
         self.assertLess(EnvMcpConfigStartup().order(), 200)

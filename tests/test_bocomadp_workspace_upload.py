@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from bocomadp.products import operations
 from bocomadp.products.store import InMemoryProductRepository
-from bocomadp.sdk.manage_client import ManageClientError
+from bocomadp.sdk.manage_client import ManageClientError, ManageFileResponse
 from bocomadp.services import upload_service
 from bocomadp.services.upload_service import UploadService, build_message_content
 
@@ -147,8 +147,14 @@ class UploadServiceTests(unittest.TestCase):
                     headers={"guwp-token": "t"},
                 )
             )
-        self.assertEqual(result["url"], "/api/multimodal/view/u1/s1/abc123.pdf")
+        self.assertIn("/api/files/upload/download", result["url"])
+        self.assertIn("session_id=s1", result["url"])
+        self.assertEqual(result["view_path"], "u1/s1/abc123.pdf")
+        self.assertEqual(result["file_id"], "abc123")
         self.assertEqual(result["filename"], "季度报告.pdf")
+        records = asyncio.run(repo.list("uploads", filters={"user_id": "alice"}))
+        self.assertEqual(records[0]["payload"]["storage"], "oss")
+        self.assertEqual(records[0]["payload"]["view_path"], "u1/s1/abc123.pdf")
 
     def test_build_message_content_keeps_plain_text_without_uploads(self) -> None:
         self.assertEqual(build_message_content("你好", []), "你好")
@@ -159,6 +165,20 @@ class UploadServiceTests(unittest.TestCase):
         self.assertEqual(blocks[0], {"type": "text", "text": "请看附件"})
         self.assertEqual(blocks[1]["type"], "file_url")
         self.assertEqual(blocks[1]["file_url"]["name"], "a.pdf")
+        oss_blocks = build_message_content(
+            "",
+            [
+                {
+                    "filename": "abc123.pdf",
+                    "url": "/api/files/upload/download?x=1",
+                    "view_path": "u1/s1/abc123.pdf",
+                }
+            ],
+        )
+        self.assertEqual(
+            oss_blocks[0]["file_url"]["url"],
+            "/api/multimodal/view/u1/s1/abc123.pdf",
+        )
 
 
 class WorkspaceOutputFacadeTests(unittest.TestCase):
@@ -179,7 +199,7 @@ class WorkspaceOutputFacadeTests(unittest.TestCase):
         workspace = _FakeWorkspace(Path(tmp.name))
 
         class _Client:
-            async def list_session_outputs(self, session_id):
+            async def list_session_outputs(self, session_id, **kwargs):
                 raise ManageClientError(400, "workspace_backend_unsupported")
 
         class _Request:
@@ -220,6 +240,72 @@ class WorkspaceOutputFacadeTests(unittest.TestCase):
             )
         self.assertEqual(listed["total"], 1)
         self.assertEqual(listed["items"][0]["name"], "report.md")
+
+    def test_sdk_outputs_rewrite_download_url_to_platform_facade(self) -> None:
+        class _Client:
+            async def list_session_outputs(self, session_id, **kwargs):
+                return {
+                    "sessionId": session_id,
+                    "agentCode": "agent-1",
+                    "items": [
+                        {
+                            "name": "report.md",
+                            "size": 2,
+                            "downloadUrl": (
+                                "/api/sessions/s1/outputs/report.md/download"
+                            ),
+                        }
+                    ],
+                }
+
+        class _Request:
+            headers = {}
+            state = SimpleNamespace(user=SimpleNamespace(user_id="alice"))
+
+        with patch.object(
+            operations, "_sdk_outputs_supported", return_value=True
+        ), patch.object(
+            operations, "_client", return_value=_Client()
+        ):
+            result = asyncio.run(
+                operations.list_workspace_files(
+                    _Request(), agent_code="agent-1", session_id="s1"
+                )
+            )
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(result["items"][0]["name"], "report.md")
+        self.assertIn(
+            "/api/workspace/files/download", result["items"][0]["downloadUrl"]
+        )
+        self.assertNotIn(
+            "/api/sessions/s1/outputs", result["items"][0]["downloadUrl"]
+        )
+
+    def test_sdk_output_json_view_path_resolves_to_binary(self) -> None:
+        class _Client:
+            async def view_multimodal_scoped(
+                self, user_id, session_id, object_name, *, download=False,
+                identity_headers=None,
+            ):
+                self.call = (user_id, session_id, object_name, download)
+                return ManageFileResponse(
+                    content=b"report", media_type="application/octet-stream"
+                )
+
+        client = _Client()
+        with patch.object(operations, "_client", return_value=client):
+            result = asyncio.run(
+                operations._resolve_sdk_file_result(
+                    {
+                        "sessionId": "s1",
+                        "viewPath": "alice/s1/report.md",
+                    },
+                    identity_headers={"guwp-token": "t"},
+                )
+            )
+        self.assertIsInstance(result, ManageFileResponse)
+        self.assertEqual(result.content, b"report")
+        self.assertEqual(client.call, ("alice", "s1", "report.md", True))
 
 
 if __name__ == "__main__":

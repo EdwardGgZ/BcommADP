@@ -22,7 +22,7 @@ class DatabaseReadyStartup(StartupStep):
     critical = True
 
     def order(self) -> int:
-        # 早于 infra.boot(100) 的 init_db，避免 DB 未就绪时 critical 失败
+        # 早于 infra.boot(100) 的数据库校验，避免 DB 未就绪时 critical 失败
         return 98
 
     async def init(self, ctx: StartupContext) -> None:
@@ -52,7 +52,7 @@ class EnvMcpConfigStartup(StartupStep):
     """按部署参数渲染环境相关 MCP 配置（euvd-memory / amap）。"""
 
     name = "bocomadp.env_mcp_config"
-    description = "把 .env.sit/.env.prd 中的 MCP 地址与凭证渲染为 SDK MCP 配置"
+    description = "把 app_env/平台环境变量中的 MCP 地址与凭证渲染为 SDK MCP 配置"
 
     def order(self) -> int:
         # manage.tables=200 会按文件灌库，渲染必须早于它

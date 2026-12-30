@@ -40,7 +40,7 @@ agent_configs/
   - `custom_business_mcps.json`：原平台自定义业务 HTTP MCP（`mobile-bank` / `nfds-aiscene` /
     `nfds-aiscene-pam` / `tpss-bmps`），按 SDK `baseUrl` + `type: streamableHttp` 声明；
   - `browser_use.json`：Playwright stdio MCP，需部署镜像安装 Node.js/npx 后把 `isActive` 改为 `true`；
-  - `_env_mcps.json`：启动期由 `EnvMcpConfigStartup` 按 `.env.sit`/`.env.prd` 渲染的生成文件
+  - `_env_mcps.json`：启动期由 `EnvMcpConfigStartup` 按 `app_env`/平台环境变量渲染的生成文件
     （`euvd-memory` / `amap`），不入库；`euvd-memory` 使用 SDK 原生 `__GUWP_TOKEN_DYNAMIC__`
     占位符实现请求期 token 与上下文头注入。
 - `tool_name_mapping.json`：MCP 工具/本地工具/技能名的中文展示映射（`tool_display.py`）

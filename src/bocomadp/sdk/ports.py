@@ -37,8 +37,8 @@ class AgentDirectoryPort(Protocol):
 class AgentConfigPort(Protocol):
     """Agent 配置块校验：以 SDK 的策略模型为唯一真源。
 
-    平台对外只接受 SDK 认识的 ``memory / context / workspace / knowledge``
-    四块；写入前由适配器调用框架解析函数校验并归一化，避免无效配置入库后
+    平台对外只接受 SDK 认识的 ``memory / context / workspace / knowledge /
+    telemetry`` 五块；写入前由适配器调用框架解析函数校验并归一化，避免无效配置入库后
     在运行态才暴露。
     """
 

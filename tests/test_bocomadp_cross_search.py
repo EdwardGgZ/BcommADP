@@ -106,7 +106,6 @@ class CrossSearchConfigRouteTests(unittest.TestCase):
     def test_config_roundtrip_writes_sdk_knowledge_block(self) -> None:
         body = {
             "enabled": True,
-            "user_code": "9501173",
             "search_type": "0",
             "space_codes": ["SP00000011"],
             "text_top_n": 5,
@@ -185,7 +184,6 @@ class SdkKnowledgePolicyValidationTests(unittest.TestCase):
                 "knowledge": {
                     "enabled": True,
                     "space_codes": ["SP00000011", "SP00000012"],
-                    "user_code": "9501173",
                     "search_type": "0",
                     "text_top_n": 5,
                 }

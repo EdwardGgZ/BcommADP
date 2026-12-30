@@ -21,6 +21,7 @@ class TestMigration(unittest.TestCase):
                     "system_prompt": "提示词",
                     "custom_tools": ["lookup_customer"],
                     "context": {"trigger_ratio": 0.8, "reserve_ratio": 0.1},
+                    "telemetry": True,
                     "react_config": {"max_iters": 5},
                     "hitl": {"enabled": True},
                 }
@@ -31,7 +32,10 @@ class TestMigration(unittest.TestCase):
         self.assertEqual(payloads[0]["local_tools"], ["lookup_customer"])
         self.assertEqual(
             payloads[0]["config_json"],
-            {"context": {"trigger_ratio": 0.8, "reserve_ratio": 0.1}},
+            {
+                "context": {"trigger_ratio": 0.8, "reserve_ratio": 0.1},
+                "telemetry": True,
+            },
         )
         self.assertEqual(payloads[0]["hitl"], {"enabled": True})
 

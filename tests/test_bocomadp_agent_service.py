@@ -67,6 +67,7 @@ class TestAgentService(unittest.TestCase):
         self.assertEqual(
             seen["payload"],
             {
+                "resource": "agents",
                 "agent_name": "测试助手",
                 "description": "描述",
                 "system_prompt": "提示词",
@@ -137,8 +138,9 @@ class TestAgentService(unittest.TestCase):
         calls: list[tuple[str, dict[str, Any] | None]] = []
 
         def handler(request: httpx.Request) -> httpx.Response:
-            if request.method == "GET":
-                calls.append(("get", None))
+            payload = json.loads(request.content)
+            if str(request.url).endswith("/api/manage/resource/get"):
+                calls.append(("get", payload))
                 return httpx.Response(
                     200,
                     json={
@@ -152,7 +154,6 @@ class TestAgentService(unittest.TestCase):
                     },
                 )
 
-            payload = json.loads(request.content)
             calls.append(("post", payload))
             return httpx.Response(
                 200,

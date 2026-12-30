@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -33,6 +34,15 @@ class ManageClientError(RuntimeError):
         self.detail = detail
 
 
+@dataclass(frozen=True)
+class ManageFileResponse:
+    """SDK 文件接口返回的二进制响应。"""
+
+    content: bytes
+    media_type: str
+    content_disposition: str = ""
+
+
 class ManageClient:
     """把平台 agent_code 映射为 SDK agent_code 后调用 manage API。"""
 
@@ -56,6 +66,58 @@ class ManageClient:
             headers["X-User-ID"] = operator
         return headers
 
+    @staticmethod
+    def _forward_identity(
+        identity_headers: dict[str, str] | None,
+    ) -> dict[str, str] | None:
+        if not identity_headers:
+            return None
+        forwarded = {
+            key: value
+            for key, value in identity_headers.items()
+            if key.lower() in _IDENTITY_HEADERS and value
+        }
+        return forwarded or None
+
+    async def _send(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        payload: dict[str, Any] | None = None,
+        operator: str | None = None,
+        extra_headers: dict[str, str] | None = None,
+        files: dict[str, tuple[str, bytes, str]] | None = None,
+        data: dict[str, Any] | None = None,
+    ) -> httpx.Response:
+        headers = self._headers(operator)
+        if extra_headers:
+            headers.update(extra_headers)
+        kwargs: dict[str, Any] = {"headers": headers}
+        if params is not None:
+            kwargs["params"] = params
+        if payload is not None:
+            kwargs["json"] = payload
+        if files is not None:
+            kwargs["files"] = files
+        if data is not None:
+            kwargs["data"] = data
+        if self._client is not None:
+            return await self._client.request(method, self._url(path), **kwargs)
+        async with httpx.AsyncClient(timeout=self.settings.timeout_seconds) as client:
+            return await client.request(method, self._url(path), **kwargs)
+
+    @staticmethod
+    def _as_file_response(response: httpx.Response) -> ManageFileResponse:
+        """把 SDK 文件查看/下载响应包装为二进制结果。"""
+        return ManageFileResponse(
+            content=response.content,
+            media_type=response.headers.get("content-type")
+            or "application/octet-stream",
+            content_disposition=response.headers.get("content-disposition", ""),
+        )
+
     async def _request(
         self,
         method: str,
@@ -66,28 +128,14 @@ class ManageClient:
         operator: str | None = None,
         extra_headers: dict[str, str] | None = None,
     ) -> Any:
-        headers = self._headers(operator)
-        if extra_headers:
-            headers.update(extra_headers)
-        kwargs: dict[str, Any] = {
-            "headers": headers,
-            "params": params,
-        }
-        if payload is not None:
-            kwargs["json"] = payload
-
-        if self._client is not None:
-            response = await self._client.request(
-                method, self._url(path), **kwargs
-            )
-        else:
-            async with httpx.AsyncClient(
-                timeout=self.settings.timeout_seconds
-            ) as client:
-                response = await client.request(
-                    method, self._url(path), **kwargs
-                )
-
+        response = await self._send(
+            method,
+            path,
+            params=params,
+            payload=payload,
+            operator=operator,
+            extra_headers=extra_headers,
+        )
         if response.is_error:
             raise ManageClientError(response.status_code, response.text)
         if not response.content:
@@ -103,11 +151,15 @@ class ManageClient:
         keyword: str | None = None,
     ) -> Any:
         """通用资源列表。"""
-        params: dict[str, Any] = {"limit": limit, "offset": offset}
+        payload: dict[str, Any] = {
+            "resource": resource,
+            "limit": limit,
+            "offset": offset,
+        }
         if keyword:
-            params["keyword"] = keyword
+            payload["keyword"] = keyword
         return await self._request(
-            "GET", f"{self.settings.manage_prefix}/{resource}", params=params
+            "POST", f"{self.settings.manage_prefix}/resource/list", payload=payload
         )
 
     async def create_resource(
@@ -120,34 +172,61 @@ class ManageClient:
         """通用资源创建。"""
         return await self._request(
             "POST",
-            f"{self.settings.manage_prefix}/{resource}",
-            payload=payload,
+            f"{self.settings.manage_prefix}/resource/create",
+            payload={**payload, "resource": resource},
             operator=operator,
         )
 
     async def get_resource(self, resource: str, *codes: str) -> Any:
         """通用资源读取。"""
-        suffix = "/".join(codes)
+        if len(codes) > 2:
+            raise ValueError("manage API resource key supports at most two codes")
+        if len(codes) == 2:
+            path = "detail"
+            payload = {"resource": resource, "code1": codes[0], "code2": codes[1]}
+        else:
+            path = "get"
+            payload = {"resource": resource, "code1": codes[0] if codes else ""}
         return await self._request(
-            "GET", f"{self.settings.manage_prefix}/{resource}/{suffix}"
+            "POST", f"{self.settings.manage_prefix}/resource/{path}", payload=payload
         )
 
     async def update_resource(
         self, resource: str, *codes: str, payload: dict[str, Any]
     ) -> Any:
         """通用资源更新。"""
-        suffix = "/".join(codes)
+        if len(codes) > 2:
+            raise ValueError("manage API resource key supports at most two codes")
+        if len(codes) == 2:
+            path = "update-detail"
+            body = {
+                **payload,
+                "resource": resource,
+                "code1": codes[0],
+                "code2": codes[1],
+            }
+        elif len(codes) == 1:
+            path = "update"
+            body = {**payload, "resource": resource, "code1": codes[0]}
+        else:
+            path = "update-single"
+            body = {**payload, "resource": resource}
         return await self._request(
-            "PUT",
-            f"{self.settings.manage_prefix}/{resource}/{suffix}",
-            payload=payload,
+            "POST", f"{self.settings.manage_prefix}/resource/{path}", payload=body
         )
 
     async def delete_resource(self, resource: str, *codes: str) -> Any:
         """通用资源删除。"""
-        suffix = "/".join(codes)
+        if not codes or len(codes) > 2:
+            raise ValueError("manage API resource delete requires one or two codes")
+        if len(codes) == 2:
+            path = "delete-detail"
+            payload = {"resource": resource, "code1": codes[0], "code2": codes[1]}
+        else:
+            path = "delete"
+            payload = {"resource": resource, "code1": codes[0]}
         return await self._request(
-            "DELETE", f"{self.settings.manage_prefix}/{resource}/{suffix}"
+            "POST", f"{self.settings.manage_prefix}/resource/{path}", payload=payload
         )
 
     async def bind_skill(
@@ -203,11 +282,8 @@ class ManageClient:
         keyword: str | None = None,
     ) -> Any:
         """列出 Agent。"""
-        params: dict[str, Any] = {"limit": limit, "offset": offset}
-        if keyword:
-            params["keyword"] = keyword
-        return await self._request(
-            "GET", f"{self.settings.manage_prefix}/agents", params=params
+        return await self.list_resources(
+            "agents", limit=limit, offset=offset, keyword=keyword
         )
 
     async def create_agent(
@@ -221,37 +297,27 @@ class ManageClient:
         agent_code = to_agent_code(agent_code)
         body = dict(payload)
         body["agent_code"] = agent_code
-        return await self._request(
-            "POST",
-            f"{self.settings.manage_prefix}/agents",
-            payload=body,
-            operator=operator,
-        )
+        return await self.create_resource("agents", body, operator=operator)
 
     async def get_agent(self, agent_code: str) -> Any:
         """读取 Agent 基础配置。"""
         agent_code = to_agent_code(agent_code)
-        return await self._request(
-            "GET", f"{self.settings.manage_prefix}/agents/{agent_code}"
-        )
+        return await self.get_resource("agents", agent_code)
 
     async def update_agent(
         self, agent_code: str, payload: dict[str, Any]
     ) -> Any:
         """更新 Agent 基础配置。"""
         agent_code = to_agent_code(agent_code)
-        return await self._request(
-            "PUT",
-            f"{self.settings.manage_prefix}/agents/{agent_code}",
-            payload=payload,
-        )
+        return await self.update_resource("agents", agent_code, payload=payload)
 
     async def get_profile(self, agent_code: str) -> Any:
         """读取 Agent profile 聚合配置。"""
         agent_code = to_agent_code(agent_code)
         return await self._request(
-            "GET",
-            f"{self.settings.manage_prefix}/agents/{agent_code}/profile",
+            "POST",
+            f"{self.settings.manage_prefix}/agents/profile/get",
+            payload={"code1": agent_code},
         )
 
     async def update_profile(
@@ -260,17 +326,15 @@ class ManageClient:
         """更新 Agent profile 聚合配置。"""
         agent_code = to_agent_code(agent_code)
         return await self._request(
-            "PUT",
-            f"{self.settings.manage_prefix}/agents/{agent_code}/profile",
-            payload=payload,
+            "POST",
+            f"{self.settings.manage_prefix}/agents/profile/update",
+            payload={**payload, "code1": agent_code},
         )
 
     async def delete_agent(self, agent_code: str) -> Any:
         """删除 Agent。"""
         agent_code = to_agent_code(agent_code)
-        return await self._request(
-            "DELETE", f"{self.settings.manage_prefix}/agents/{agent_code}"
-        )
+        return await self.delete_resource("agents", agent_code)
 
     async def export_agents(
         self, agent_codes: list[str], *, operator: str | None = None
@@ -296,15 +360,11 @@ class ManageClient:
 
     async def list_skills(self) -> Any:
         """列出技能资源。"""
-        return await self._request(
-            "GET", f"{self.settings.manage_prefix}/skills"
-        )
+        return await self.list_resources("skills")
 
     async def list_tools(self) -> Any:
         """列出 MCP 工具资源。"""
-        return await self._request(
-            "GET", f"{self.settings.manage_prefix}/tools"
-        )
+        return await self.list_resources("tools")
 
     async def list_local_tools(self) -> Any:
         """列出本地工具资源。"""
@@ -407,18 +467,14 @@ class ManageClient:
         headers: dict[str, str] | None = None,
     ) -> Any:
         """调用 SDK 原生多模态上传接口（OSS 路径）。"""
-        params = {"sessionId": session_id} if session_id else None
-        merged = self._headers()
-        if headers:
-            merged.update(headers)
-        url = self._url(f"{self.settings.api_prefix}/multimodal/upload")
-        async with httpx.AsyncClient(timeout=self.settings.timeout_seconds) as client:
-            response = await client.post(
-                url,
-                params=params,
-                files={"file": (filename, content, content_type)},
-                headers=merged,
-            )
+        form = {"sessionId": session_id} if session_id else None
+        response = await self._send(
+            "POST",
+            f"{self.settings.api_prefix}/multimodal/upload",
+            files={"file": (filename, content, content_type)},
+            data=form,
+            extra_headers=headers,
+        )
         if response.is_error:
             raise ManageClientError(response.status_code, response.text)
         return response.json()
@@ -440,22 +496,12 @@ class ManageClient:
         会话列表必须把前端的原始身份头透传给 SDK 网关，由它解析 userCode 后
         按归属过滤。仅透传身份相关头，不转发 body/host 等端口专属字段。
         """
-        passthrough = {
-            key: value
-            for key, value in identity_headers.items()
-            if key.lower() in _IDENTITY_HEADERS
-        }
-        async with httpx.AsyncClient(
-            timeout=self.settings.timeout_seconds
-        ) as client:
-            response = await client.get(
-                self._url(f"{self.settings.api_prefix}/sessions"),
-                params={"limit": limit},
-                headers={**self._headers(), **passthrough},
-            )
-        if response.is_error:
-            raise ManageClientError(response.status_code, response.text)
-        return response.json() if response.content else None
+        return await self._request(
+            "GET",
+            f"{self.settings.api_prefix}/sessions",
+            params={"limit": limit},
+            extra_headers=self._forward_identity(identity_headers),
+        )
 
     async def list_session_messages(
         self,
@@ -469,29 +515,98 @@ class ManageClient:
         ``identity_headers`` 可选：排障场景按当前登录用户身份透传，由 SDK
         执行会话归属校验；不传时沿用平台服务身份（报表统计）。
         """
-        extra: dict[str, str] | None = None
-        if identity_headers:
-            forwarded = {
-                key: value
-                for key, value in identity_headers.items()
-                if key.lower() in _IDENTITY_HEADERS and value
-            }
-            extra = forwarded or None
         return await self.sdk_request(
             "GET",
             f"/sessions/{session_id}/messages",
             params={"limit": limit},
-            extra_headers=extra,
+            extra_headers=self._forward_identity(identity_headers),
         )
 
-    async def list_session_outputs(self, session_id: str) -> Any:
+    async def list_session_outputs(
+        self,
+        session_id: str,
+        *,
+        agent_code: str = "",
+        identity_headers: dict[str, str] | None = None,
+    ) -> Any:
         """SDK workspace 产物列表。"""
-        return await self.sdk_request("GET", f"/sessions/{session_id}/outputs")
-
-    async def download_session_output(self, session_id: str, name: str) -> Any:
+        payload: dict[str, Any] = {"sessionId": session_id}
+        if agent_code:
+            payload["agentCode"] = agent_code
         return await self.sdk_request(
-            "GET", f"/sessions/{session_id}/outputs/{name}/download"
+            "POST",
+            "/sessions/outputs",
+            payload=payload,
+            extra_headers=self._forward_identity(identity_headers),
         )
+
+    async def download_session_output(
+        self,
+        session_id: str,
+        name: str,
+        *,
+        agent_code: str = "",
+        identity_headers: dict[str, str] | None = None,
+    ) -> Any:
+        """下载单个会话产物；SDK 按后端返回二进制流或 viewPath JSON。"""
+        payload: dict[str, Any] = {"sessionId": session_id, "name": name}
+        if agent_code:
+            payload["agentCode"] = agent_code
+        response = await self._send(
+            "POST",
+            f"{self.settings.api_prefix}/sessions/outputs/download",
+            payload=payload,
+            extra_headers=self._forward_identity(identity_headers),
+        )
+        if response.is_error:
+            raise ManageClientError(response.status_code, response.text)
+        content_type = response.headers.get("content-type", "")
+        media_type = content_type.split(";", 1)[0].strip().lower()
+        if media_type == "application/json":
+            return response.json() if response.content else None
+        return self._as_file_response(response)
+
+    async def view_multimodal_scoped(
+        self,
+        user_id: str,
+        session_id: str,
+        object_name: str,
+        *,
+        download: bool = False,
+        identity_headers: dict[str, str] | None = None,
+    ) -> ManageFileResponse:
+        """查看/下载三段式多模态文件（固定 POST view/scoped）。"""
+        response = await self._send(
+            "POST",
+            f"{self.settings.api_prefix}/multimodal/view/scoped",
+            payload={
+                "userId": user_id,
+                "sessionId": session_id,
+                "objectName": object_name,
+                "download": download,
+            },
+            extra_headers=self._forward_identity(identity_headers),
+        )
+        if response.is_error:
+            raise ManageClientError(response.status_code, response.text)
+        return self._as_file_response(response)
+
+    async def view_multimodal_file(
+        self,
+        file_id: str,
+        *,
+        identity_headers: dict[str, str] | None = None,
+    ) -> ManageFileResponse:
+        """单段多模态文件查看/下载（固定 POST view/file，Java 转发）。"""
+        response = await self._send(
+            "POST",
+            f"{self.settings.api_prefix}/multimodal/view/file",
+            payload={"fileId": file_id},
+            extra_headers=self._forward_identity(identity_headers),
+        )
+        if response.is_error:
+            raise ManageClientError(response.status_code, response.text)
+        return self._as_file_response(response)
 
     # ── 走 profile 的绑定写（触发 SDK 热更新）──────────────────
 

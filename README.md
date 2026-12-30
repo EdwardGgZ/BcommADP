@@ -33,7 +33,7 @@ deploy/Dockerfile.sdk-update   内网 SDK 同步替换镜像
 deploy/docker-compose.yml      OceanBase + Redis + MinIO + 平台（唯一 compose 入口，模式由 .env 切换）
 deploy/.env.prd                生产配置参考模板（部署时写入 deploy/.env）
 deploy/k8s/                    K8s 沙箱镜像与本地联调脚本（本地配置不提交）
-deploy/oceanbase/init/         OceanBase 初始化脚本（建 bocomagent / bocomadp 两库）
+deploy/oceanbase/init/         OceanBase 初始化脚本（01 建 bocomagent / bocomadp 两库，02 SDK 1.3.5 全量基线）
 deploy/mock/                   本地 Mock 服务（按 profile 启用）
 deploy/.env.example            compose 变量示例（实际 deploy/.env 不提交）
 docs/                          现状解读、迁移说明与部署运维文档
@@ -86,7 +86,9 @@ install_config(plan, Path("/path/to/bocom-starter/src"))
 - `agent_configs/remote_expose.yml`
 - `micro_config/.env.bocomadp`
 
-不会覆盖运行时 `.env.sit` / `.env.prd`。
+以上文件供存量数据迁移 CLI 使用；1.3.5 运行时配置已迁到
+`runtime/micro_config/microapp_config_{sit,uat,prd}.py`，不再读取
+`middlewares.yml` 或 `.env.*` 文件。
 
 ## 存量数据迁移
 
@@ -110,7 +112,7 @@ python scripts/migrate_agents.py \
 ## 测试
 
 ```bash
-PYTHONPATH=src python -m unittest discover -s tests -p 'test_bocomadp_*.py' -v
+PYTHONPATH=src python -m unittest discover -s tests -t . -p 'test_bocomadp_*.py' -v
 ```
 
 ## 容器部署
@@ -132,23 +134,27 @@ PYTHONPATH=src python -m unittest discover -s tests -p 'test_bocomadp_*.py' -v
 # 2. 准备环境文件：compose 默认只读取 deploy/.env；
 #    本地复制 deploy/.env.example 为 deploy/.env，生产参考 deploy/.env.prd 填写 deploy/.env
 
-# 3. 一键启动后端（compose 自动创建 bocomadp-net，等待 OceanBase/Redis/MinIO 健康后启动 platform）
+# 3. 初始化/重建 OceanBase 数据（新平台未上生产，不做增量升级）：
+#    compose 首次初始化数据卷时会自动执行 deploy/oceanbase/init/02-bocomagent-baseline.sql；
+#    如复用旧数据卷，先清空：docker compose -f deploy/docker-compose.yml down -v
+
+# 4. 一键启动后端（compose 自动创建 bocomadp-net，等待 OceanBase/Redis/MinIO 健康后启动 platform）
 cd /home/zhenggong/BocomADP
 docker compose -f deploy/docker-compose.yml up -d
 #    或在 deploy 目录直接执行：docker compose up -d
 #    环境差异由 deploy/.env 中的 ENV=sit|prd 等参数控制，不通过 --env-file 切换文件
 
-# 4. 构建前端（agent_platform 独立工程）
+# 5. 构建前端（agent_platform 独立工程）
 cd /home/zhenggong/agent_platform
 npm ci --registry=https://registry.npmmirror.com && npm run build
 
-# 5. 启动前端（4001），镜像 bocomadp-console:latest（nginx 载体，不重建），
+# 6. 启动前端（4001），镜像 bocomadp-console:latest（nginx 载体，不重建），
 #    dist 由 ../../dist 挂载；本地联调用 local 配置，生产用默认配置
 cd /home/zhenggong/agent_platform/deploy/4001
 docker compose -f docker-compose.local.yml up -d   # 本地：连 bocomadp-net 内 platform:8012
 # docker compose -f docker-compose.yml up -d       # 生产：nginx.conf 指向后端服务器 IP:8012
 
-# 6. 访问
+# 7. 访问
 #    前端 http://<host>:4001/bocom_adp_frontend/
 #    后端 http://<host>:8012/api/manage/agents
 ```

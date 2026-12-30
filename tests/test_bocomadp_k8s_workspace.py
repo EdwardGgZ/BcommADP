@@ -301,6 +301,14 @@ class SharedPvcRoutingTests(unittest.TestCase):
         b = w.derived_workspace_id(session_id="sess-b")
         self.assertNotEqual(a, b)
         self.assertEqual(a, w.derived_workspace_id(session_id="sess-a"))
+        from bocomagent.workspace_runtime.context import WorkspaceContext
+        from bocomagent.workspace_runtime.isolation import derive_workspace_id
+
+        expected = derive_workspace_id(
+            WorkspaceContext(user_id="", session_id="sess-a", agent_code=""),
+            "session",
+        )
+        self.assertEqual(a, expected)
 
 
 class SharedPvcSlotModeTests(unittest.TestCase):

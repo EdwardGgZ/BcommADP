@@ -2,9 +2,10 @@
 
 静态业务 MCP 直接声明在 ``runtime/agent_configs/tool/mcp/*.json``；
 依赖环境地址或凭证的 MCP（``euvd-memory``、``amap``）由本模块在启动期
-按 ``.env.sit`` / ``.env.prd`` 注入的变量渲染成同目录的 ``_env_mcps.json``，
-再经 SDK 的 ``CONFIG_SEED_FROM_FILES`` 灌入 ``tool_config`` 表。
-环境变量未配置时不生成任何条目，避免把凭证或不可用地址写进仓库。
+按 ``app_env``（``microapp_config_*.py``）与平台环境变量渲染成同目录的
+``_env_mcps.json``，再经 SDK 的 ``CONFIG_SEED_FROM_FILES`` 灌入
+``tool_config`` 表。环境变量未配置时不生成任何条目，避免把凭证或不可用
+地址写进仓库。
 
 ``euvd-memory`` 的请求期动态头复用 SDK 原生网关契约：``guwp-token`` 写
 ``__GUWP_TOKEN_DYNAMIC__`` 占位符，``build_request_toolkit`` 在每次请求时
@@ -71,6 +72,17 @@ def build_env_mcp_servers(env: Mapping[str, str]) -> dict[str, dict[str, Any]]:
     return servers
 
 
+def runtime_env() -> dict[str, str]:
+    """合并宿主 ``app_env`` 与进程环境变量；进程环境变量优先。"""
+    from bocomagent.common.config_source import app_env_values
+
+    values = {str(key): str(value) for key, value in app_env_values().items()}
+    values.update(
+        {str(key): str(value) for key, value in os.environ.items()}
+    )
+    return values
+
+
 def env_mcp_config_path(root: Path | None = None) -> Path:
     """返回渲染目标 ``<agent_configs>/tool/mcp/_env_mcps.json``。"""
     base = root or configs_dir()
@@ -82,7 +94,7 @@ def render_env_mcps(
     root: Path | None = None,
 ) -> dict[str, dict[str, Any]]:
     """落地环境相关 MCP 配置；无条目时清理旧文件保证幂等。"""
-    servers = build_env_mcp_servers(env if env is not None else os.environ)
+    servers = build_env_mcp_servers(env if env is not None else runtime_env())
     path = env_mcp_config_path(root)
     if not servers:
         path.unlink(missing_ok=True)
