@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "nfds-aiscene-pam": {
+      "name": "智能场景 PAM MCP",
+      "description": "智能场景 PAM MCP —— 与 nfds-aiscene 同服务的 /pam/mcp 入口（原 bocomadp/mcp/custom/nfds_aiscene_pam.py）",
+      "baseUrl": "http://12.244.108.141:4000/NFDS.NFDS-AISCENE.V-1.0/pam/mcp",
+      "headers": {},
+      "timeout": 30.0,
+      "type": "streamable_http"
+    }
+  }
+}
