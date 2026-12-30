@@ -29,22 +29,16 @@
 命中关键词即算通过）。查询结果按 ``org_cache_ttl`` 秒缓存在**模块级**字典里：
 Agent 是请求级的、件实例每轮重建，缓存挂在实例上等于没有缓存。
 
-配置示例（``agent_configs/middlewares.yml``）::
+配置示例（写在 ``_DEFAULTS["tool_rules"]``，改参数即改代码）::
 
-    - use: tool_permission
-      params:
-        tool_rules:
-          # 只有这两个工号能用 lookup_customer，其他人被拒
-          - tools: [lookup_customer]
-            allow_users: ["7654321", "7654322"]
-          # 只有 branchName 含"支行"的人能用 query_train_ticket
-          - tools: [query_train_ticket]
-            allow_org_keywords: ["支行"]
+    # 只有这两个工号能用 lookup_customer，其他人被拒
+    {"tools": ("lookup_customer",), "allow_users": ("7654321", "7654322")}
+    # 只有 branchName 含"支行"的人能用 query_train_ticket
+    {"tools": ("query_train_ticket",), "allow_org_keywords": ("支行",)}
 
-启用方式（与 trace_log 相同，零改 whl）：
-
-1. ``.env``：``MIDDLEWARE_MODULES=...,middlewares.tool_permission:build``
-2. ``agent_configs/middlewares.yml``：``- use: tool_permission``
+启用方式（与 trace_log 相同，零改 whl）：在 ``app_env`` 的
+``MIDDLEWARE_MODULES`` 追加 ``middlewares.tool_permission``（1.3.5 参数内化在
+``_DEFAULTS``，不再有 middlewares.yml）。
 """
 import fnmatch
 import logging
@@ -56,7 +50,7 @@ from agentscope.permission import PermissionBehavior, PermissionDecision
 
 logger = logging.getLogger("as")
 
-#: 别名：middlewares.yml 的 use 与它对应
+#: 件标识（1.3.5 别名取模块路径末段，本常量仅作自检/文档）
 MIDDLEWARE_NAME = "tool_permission"
 
 _MODES = ("deny_list", "allow_list")
@@ -567,9 +561,9 @@ def validate_params(params: dict) -> None:
         )
 
 
-def build(ctx: Any, params: dict) -> ToolPermissionMiddleware:
-    """工厂：whl 按固定签名调用。"""
-    return ToolPermissionMiddleware(params or {}, ctx=ctx)
+def build(ctx: Any, params: dict | None = None) -> ToolPermissionMiddleware:
+    """工厂：1.3.5 registry 只传 ctx，参数内化在 _DEFAULTS。"""
+    return ToolPermissionMiddleware(_DEFAULTS if params is None else params, ctx=ctx)
 
 
 __all__ = ["MIDDLEWARE_NAME", "ToolPermissionMiddleware", "build", "validate_params"]

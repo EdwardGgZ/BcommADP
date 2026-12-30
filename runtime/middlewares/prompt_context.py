@@ -12,11 +12,9 @@
    原样保留在上下文中，这里只把技能名告知模型，由模型按 ``<agent-skills>``
    中的指引读取对应 SKILL.md。
 
-启用方式（零改 whl）：
-
-1. ``.env``：``MIDDLEWARE_MODULES`` 追加 ``middlewares.prompt_context:build``；
-2. ``agent_configs/middlewares.yml``：``- use: prompt_context``，order 需早于
-   ``private_skills``，以读取未经其它件改写的框架提示词。
+启用方式（零改 whl）：在 ``app_env`` 的 ``MIDDLEWARE_MODULES`` 中把
+``middlewares.prompt_context`` 排在 ``middlewares.private_skills`` 之前，
+以读取未经其它件改写的框架提示词（1.3.5 装配顺序即声明顺序）。
 """
 
 from __future__ import annotations
@@ -183,5 +181,6 @@ class PromptContextMiddleware(MiddlewareBase):
         )
 
 
-def build(ctx: Any, params: dict) -> PromptContextMiddleware:
+def build(ctx: Any, params: dict | None = None) -> PromptContextMiddleware:
+    """工厂：1.3.5 registry 只传 ctx，本件无静态参数。"""
     return PromptContextMiddleware(ctx, params)

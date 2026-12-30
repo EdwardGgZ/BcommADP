@@ -29,7 +29,7 @@ scripts/migrate_agents.py      存量数据迁移 CLI
 config/                        依赖冻结与本地存储配置
 runtime/                       SDK starter 运行资产与容器启动入口
 deploy/Dockerfile              平台容器镜像
-deploy/Dockerfile.sdk-update   SDK whl 快速替换镜像
+deploy/Dockerfile.sdk-update   内网 SDK 同步替换镜像
 deploy/docker-compose.yml      OceanBase + Redis + MinIO + 平台（唯一 compose 入口，模式由 .env 切换）
 deploy/.env.prd                生产配置参考模板（部署时写入 deploy/.env）
 deploy/k8s/                    K8s 沙箱镜像与本地联调脚本（本地配置不提交）
@@ -45,14 +45,15 @@ wheels/                        whl 制品目录（随仓库提交，版本与 SD
 依赖版本已冻结在 `config/sdk-requirements.txt`：
 
 ```text
-bocomagent==1.3.1
+bocom-euvd-bocomagent==1.3.5
 agentscope==2.0.11
 ```
 
 制品来源：
 
-- 私有源地址由环境变量 `BOCOM_WHEEL_INDEX` 注入；
-- `wheels/` 已随仓库提供基线 whl；升级 SDK 时替换对应文件。
+- 内网发行包 `bocom-euvd-bocomagent` 与外网 `bocomagent` 代码逻辑一致、仅发行名不同（内网补全 microapp 等定制逻辑），导入名仍为 `bocomagent`；
+- 内网源默认 `http://afty.bocomm.tst/repo/api/pypi/pypi-public/simple`（可信主机 `afty.bocomm.tst`），构建时可由 `SDK_PACKAGE` / `BOCOM_WHEEL_INDEX` / `BOCOM_WHEEL_TRUSTED_HOST` 覆盖为外网发行包与源；
+- 内外网均需按 1.3.5 重新构建镜像（平台启动装配/配置/中间件已切到 1.3.5）：全量构建用 `deploy/Dockerfile`，增量同步用 `deploy/Dockerfile.sdk-update`；`wheels/` 仅放置补充依赖 whl 或离线 whl。
 
 ## 配置
 
@@ -116,15 +117,17 @@ PYTHONPATH=src python -m unittest discover -s tests -p 'test_bocomadp_*.py' -v
 
 仓库已包含 SDK starter 的运行资产（`runtime/`），不复制整个 SDK 源码；SDK 通过 whl 安装。
 
-- `runtime/agent_configs/`：agents.yml、skills.yml、middlewares.yml、remote_expose.yml 及意图/HITL/技能资产。
-- `runtime/middlewares/`、`runtime/plugins/`、`runtime/tools/`、`runtime/models/`：平台侧扩展点。
-- `runtime/micro_config/.env.sit` / `.env.prd`：运行时配置真实源；`ENV=sit|prd` 自动选择对应文件，不再提供 local 配置。
+- `runtime/agent_configs/`：agents.yml、skills.yml、remote_expose.yml 及意图/HITL/技能资产。
+- `runtime/middlewares/`、`runtime/plugins/`、`runtime/tools/`、`runtime/models/`：平台侧扩展点；中间件按 1.3.5 registry 协议由 `MIDDLEWARE_MODULES` 点名模块路径、参数内化在 `_DEFAULTS`，无 `middlewares.yml`。
+- `runtime/micro_config/microapp_config_{sit,uat,prd}.py`：运行时配置真实源（导出 `microapp_config` 与 `app_env`，经 `register_app_env` 注入 `AppEnvSource`，不写 `os.environ`）；`ENV=sit|uat|prd` 自动选择，`uat` 与 `sit` 逻辑一致，不再提供 local 配置或 `.env.*`。
 - `runtime/main.py`：SDK app + 平台管理路由的启动入口。
 
 前后端分离部署（推荐）：
 
 ```bash
-# 1. wheels/ 已提供 bocomagent-1.3.1 whl，或用 BOCOM_WHEEL_INDEX 指定私有源
+# 1. 镜像构建从内网 PyPI（BOCOM_WHEEL_INDEX）安装 bocom-euvd-bocomagent==1.3.5；
+#    外网构建加 --build-arg SDK_PACKAGE=bocomagent --build-arg BOCOM_WHEEL_INDEX=<公网源>；
+#    或用 deploy/Dockerfile.sdk-update 离线安装 wheels/ 下的目标 whl
 
 # 2. 准备环境文件：compose 默认只读取 deploy/.env；
 #    本地复制 deploy/.env.example 为 deploy/.env，生产参考 deploy/.env.prd 填写 deploy/.env
@@ -184,7 +187,7 @@ cd /home/zhenggong/agent_platform/deploy/4001 && docker compose -f docker-compos
   - 公共技能真源为 SDK `skill_config` + 共享技能目录，由 `runtime/agent_configs/skills/` 种子或 SDK/管理员能力维护；
   - 用户私有技能（上传 `/api/workspace/skill/upload`、工作台创建 `platform_create_skill`、SkillHub 下载 `platform_install_skill`）保存在平台 `platform_skills`（按 `user_id + skill_code` 隔离），绑定关系存 `platform_agent_skills`，不写共享目录与全局 `skill_config`；
   - 私有技能仅对本人且绑定到本人智能体的会话生效（`private_skills` 中间件注入系统提示词），本平台不提供私有技能发布/上架到市场的入口（发布到市场属于 SkillHub 自身能力）；
-  - 启用私有技能注入：`.env` 设置 `MIDDLEWARE_ENABLED=true` 且 `MIDDLEWARE_MODULES` 追加 `middlewares.private_skills:build`，`runtime/agent_configs/middlewares.yml` 声明 `use: private_skills`（仓库默认配置已启用）。
+  - 启用私有技能注入：`app_env` 的 `MIDDLEWARE_MODULES` 包含 `middlewares.private_skills`（仓库默认配置已启用，1.3.5 registry 协议无需 middlewares.yml）。
 - **智能体与平台资源 owner 隔离**：平台智能体列表/编辑按 `created_by`（`X-User-ID`，兼容前端百分号编码）归属操作人，审批人 reviewer 例外；对话保持开放；运行期工具从会话上下文识别当前用户，`create_agent_app` 创建成员记录当前用户为 owner。数据报表（监控总览/趋势）、用量统计、编排、知识库、定时任务、凭证与绑定、操作日志、上传记录/下载、平台 MCP 均按 owner 隔离，审批人可查看全量。
 - **知识检索**：`FAQ_API_BASE_URL` / `FAQ_PARAMS` 用于 FAQ 检索，`KNOWLEDGE_API_BASE_URL` / `KNOWLEDGE_PARAMS` 用于知识库混合检索；请求为 `REQ_MESSAGE` 表单信封（与 SDK knowledge 契约一致）。平台 `SearchService` 统一封装并由 `platform_knowledge_search` 与知识库检索路由复用，服务不可用时返回明确提示。
 - **联网检索**：配置 `ONLINE_SEARCH_API_BASE_URL` 与 `ONLINE_SEARCH_API_TIMEOUT` 后启用 `platform_online_search`；留空时工具返回不可用提示。外部服务契约为 `POST` JSON `{"query": str, "top_k": int}`，响应 `{"results": [{"title": str, "url": str, "snippet": str}]}`。

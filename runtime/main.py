@@ -11,17 +11,32 @@ from pathlib import Path
 _RUNTIME_DIR = Path(__file__).resolve().parent
 _PROJECT_ROOT = _RUNTIME_DIR.parent
 
+# Stage 0-pre：运行目录装配必须先于任何 bocomagent import（Settings 单例在首个
+# bocomagent.*config import 时构造），否则资产根回落到 whl 包内路径。
 os.environ.setdefault("BAGENT_CONFIG_DIR", str(_RUNTIME_DIR / "agent_configs"))
 os.chdir(_RUNTIME_DIR)
 sys.path.insert(0, str(_PROJECT_ROOT / "src"))
 sys.path.insert(0, str(_RUNTIME_DIR))
 
+# ============================================================ Stage 0
+# 微应用注册续约（MICROAPP_CONFIG 经 PEP 562 惰性加载，不触发 Settings 单例）。
+# 外网与内网均走 bocomagent.microapp，内网发行包补全了定制逻辑；
+# 必须先于 Stage 1 的配置加载，且 install_log_bridge 必须在 logger_setup
+# （begin_renew_micro_app_ins 内部调用）之后装配。
+from bocomagent.microapp import begin_renew_micro_app_ins  # noqa: E402
+from bocomagent.common.bizlog.log_polish import install_log_polish  # noqa: E402
+from bocomagent.common.bizlog.log_bridge import install_log_bridge  # noqa: E402
+from micro_config import MICROAPP_CONFIG  # noqa: E402
+
+install_log_polish()
+begin_renew_micro_app_ins(MICROAPP_CONFIG)
+install_log_bridge()
+
+# ============================================================ Stage 1
+# 注册 app_env（AppEnvSource）并构造 Settings 单例，不写 os.environ。
+from micro_config import APP_CONFIG  # noqa: E402
+
 import uvicorn  # noqa: E402
-
-import micro_config  # noqa: E402,F401
-from bocomagent.app.logging_setup import setup_logging  # noqa: E402
-
-setup_logging()
 from bocomagent.app.main import create_app  # noqa: E402
 from bocomagent.providers import EllmChatModel  # noqa: E402
 
@@ -91,7 +106,8 @@ app.include_router(transfer_router)
 app.include_router(tool_access_router)
 
 
-_models_dir = Path("./models")
+# 模型卡目录取自聚合根（app_env 经 AppEnvSource 生效，不写 os.environ）
+_models_dir = Path(str(APP_CONFIG.MODELS_DIR or "./models"))
 if _models_dir.is_dir():
     EllmChatModel.set_models_dir(_models_dir)
 else:
@@ -105,6 +121,9 @@ if __name__ == "__main__":
         app,
         host=host,
         port=port,
+        # log_config=None：避免 uvicorn 默认 dictConfig 重挂 handler，反杀
+        # install_log_bridge 的单通道收口（对齐 1.3.5 starter 契约）。
+        log_config=None,
         timeout_graceful_shutdown=int(
             os.environ.get("SHUTDOWN_TIMEOUT_SECS", "10")
         ),

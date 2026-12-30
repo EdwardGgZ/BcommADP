@@ -5,11 +5,9 @@
 （``MIDDLEWARE_NAME`` / ``build`` / ``validate_params``），whl 侧没有一行
 代码知道 ``trace_log``、``level``、``log_start`` 的存在。
 
-启用方式（两行配置，不需要改 whl）：
-
-1. ``.env``：``MIDDLEWARE_ENABLED=true``
-   ``MIDDLEWARE_MODULES=middlewares.trace_log:build``
-2. ``agent_configs/middlewares.yml``：``- use: trace_log``
+启用方式（零改 whl）：在 ``app_env`` 的 ``MIDDLEWARE_MODULES`` 追加
+``middlewares.trace_log``（1.3.5 registry 参数内化在 ``_DEFAULTS``，
+不再有 middlewares.yml）。
 """
 import inspect
 import logging
@@ -20,7 +18,7 @@ from agentscope.middleware import MiddlewareBase
 
 logger = logging.getLogger("as")
 
-#: 别名：middlewares.yml 的 use 与它对应，改名会让已有配置失效
+#: 件标识（1.3.5 别名取模块路径末段，本常量仅作自检/文档）
 MIDDLEWARE_NAME = "trace_log"
 
 _LEVELS = {
@@ -169,9 +167,9 @@ def validate_params(params: dict) -> None:
         raise ValueError("params.log_start 必须是布尔值")
 
 
-def build(ctx: Any, params: dict) -> TraceLogMiddleware:
-    """工厂：whl 按固定签名调用，类的构造签名由本件自己决定。"""
-    return TraceLogMiddleware(params or {}, ctx=ctx)
+def build(ctx: Any, params: dict | None = None) -> TraceLogMiddleware:
+    """工厂：1.3.5 registry 只传 ctx，参数内化在 _DEFAULTS。"""
+    return TraceLogMiddleware(_DEFAULTS if params is None else params, ctx=ctx)
 
 
 def _elapsed_ms(started: float) -> int:

@@ -1,13 +1,22 @@
 FROM python:3.12-slim
 
-ARG BOCOM_WHEEL_INDEX=""
+# 内外网同一套平台代码，仅 SDK 发行名与源不同：
+#   内网（默认）：bocom-euvd-bocomagent==1.3.5 + 内网 PyPI
+#   外网：--build-arg SDK_PACKAGE=bocomagent \
+#         --build-arg BOCOM_WHEEL_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple \
+#         --build-arg BOCOM_WHEEL_TRUSTED_HOST=pypi.tuna.tsinghua.edu.cn
+ARG SDK_PACKAGE=bocom-euvd-bocomagent
+ARG SDK_VERSION=1.3.5
+ARG BOCOM_WHEEL_INDEX="http://afty.bocomm.tst/repo/api/pypi/pypi-public/simple"
+ARG BOCOM_WHEEL_TRUSTED_HOST="afty.bocomm.tst"
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     ENV=sit \
     HOST=0.0.0.0 \
     PORT=8012 \
-    PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+    PIP_INDEX_URL=${BOCOM_WHEEL_INDEX} \
+    PIP_TRUSTED_HOST=${BOCOM_WHEEL_TRUSTED_HOST}
 
 WORKDIR /app
 
@@ -28,14 +37,14 @@ COPY pyproject.toml README.md ./
 COPY src ./src
 COPY runtime ./runtime
 
-# 先装固定 SDK 基线，再按 pyproject.toml 安装平台运行依赖并安装平台包
-RUN pip install --no-cache-dir \
+# 先装固定 SDK 基线（1.3.5），再按 pyproject.toml 安装平台运行依赖并安装平台包
+RUN sed -i "s/^bocom-euvd-bocomagent==.*/${SDK_PACKAGE}==${SDK_VERSION}/" /app/config/sdk-requirements.txt \
+    && sed -i "s/\"bocom-euvd-bocomagent==[^\"]*\"/\"${SDK_PACKAGE}==${SDK_VERSION}\"/" /app/pyproject.toml \
+    && pip install --no-cache-dir \
         --find-links=/app/wheels \
-        ${BOCOM_WHEEL_INDEX:+--extra-index-url $BOCOM_WHEEL_INDEX} \
         -r /app/config/sdk-requirements.txt \
     && pip install --no-cache-dir \
         --find-links=/app/wheels \
-        ${BOCOM_WHEEL_INDEX:+--extra-index-url $BOCOM_WHEEL_INDEX} \
         -e .
 
 EXPOSE 8012

@@ -1,46 +1,68 @@
-# 基于已有平台镜像快速替换 SDK whl（避免全量 rebuild）
+# 基于已有平台镜像同步 SDK 发行包（内外网同一套平台代码，仅发行名/来源不同）
 #
 # 用法：
-#   # 自动选 wheels/ 下第一个 bocomagent-*.whl
-#   docker build -f deploy/Dockerfile.sdk-update -t bocomadp:latest .
+#   # 内网：从内网 PyPI 同步 bocom-euvd-bocomagent==1.3.5（补全 microapp 逻辑）
+#   docker build -f deploy/Dockerfile.sdk-update -t bocomadp-platform:latest .
 #
-#   # 指定具体 whl（wheels/ 下有多个时）
+#   # 外网：从公网源同步 bocomagent==1.3.5
 #   docker build -f deploy/Dockerfile.sdk-update \
-#     --build-arg SDK_WHL=bocomagent-1.3.1-py3-none-any.whl \
-#     -t bocomadp:latest .
+#     --build-arg SDK_PACKAGE=bocomagent \
+#     --build-arg BOCOM_WHEEL_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple \
+#     --build-arg BOCOM_WHEEL_TRUSTED_HOST=pypi.tuna.tsinghua.edu.cn \
+#     -t bocomadp-platform:latest .
 #
-#   # 完全离线（不解析新依赖，仅换 SDK 本体）
+#   # 离线 whl：将目标 whl（内网 bocom_euvd_bocomagent-1.3.5 或外网 bocomagent-1.3.5）
+#   # 放入 wheels/ 后指定文件名
 #   docker build -f deploy/Dockerfile.sdk-update \
-#     --build-arg WITH_DEPS=0 -t bocomadp:latest .
+#     --build-arg SDK_WHL=bocom_euvd_bocomagent-1.3.5-py3-none-any.whl \
+#     --build-arg WITH_DEPS=0 -t bocomadp-platform:latest .
 #
 # 说明：
-#   - BASE_IMAGE 默认取现有 bocomadp:latest，只叠加一层 SDK 替换，秒级完成；
-#   - WITH_DEPS=1 时由 pip 自动解析新 SDK 依赖（走基础镜像内置的清华源）；
-#   - 正式发布仍建议用 deploy/Dockerfile 全量 build，保证分层干净、可复现。
-ARG BASE_IMAGE=bocomadp:latest
+#   - 内外网导入名均为 bocomagent；内网发行名 bocom-euvd-bocomagent，代码逻辑与外网
+#     一致，仅 microapp 等模块做了定制补全。先卸载旧发行包，避免 dist-info 争用导入名。
+#   - BASE_IMAGE 默认取 compose 使用的镜像；平台代码按 deploy/docker-compose.yml 挂载，
+#     本层仅同步 SDK 与平台包元数据。全量重建请用 deploy/Dockerfile。
+ARG BASE_IMAGE=bocomadp-platform:latest
 FROM ${BASE_IMAGE}
 
 ARG SDK_WHL=""
+ARG SDK_PACKAGE=bocom-euvd-bocomagent
+ARG SDK_VERSION=1.3.5
+ARG BOCOM_WHEEL_INDEX="http://afty.bocomm.tst/repo/api/pypi/pypi-public/simple"
+ARG BOCOM_WHEEL_TRUSTED_HOST="afty.bocomm.tst"
 ARG WITH_DEPS=1
 
 COPY wheels/*.whl /tmp/sdk-wheels/
-# 覆盖平台包元数据（旧镜像里锁定的是 bocomagent==1.3.1）
+# 覆盖平台包元数据（旧镜像里锁定的发行名可能与目标不同）
 COPY pyproject.toml README.md /app/
 
 RUN set -eu; \
+    pip uninstall -y bocomagent bocom-euvd-bocomagent; \
     if [ -n "${SDK_WHL}" ]; then \
         TARGET="/tmp/sdk-wheels/${SDK_WHL}"; \
+        test -f "${TARGET}" || { echo "SDK whl not found: ${TARGET}" >&2; exit 1; }; \
+        echo "Installing SDK from offline whl ${TARGET}"; \
+        if [ "${WITH_DEPS}" = "1" ]; then \
+            pip install --no-cache-dir --no-index --find-links=/tmp/sdk-wheels "${TARGET}"; \
+        else \
+            pip install --no-cache-dir --no-deps "${TARGET}"; \
+        fi; \
     else \
-        TARGET="$(ls -1 /tmp/sdk-wheels/bocomagent-*.whl | head -n 1)"; \
+        echo "Installing ${SDK_PACKAGE}==${SDK_VERSION} from ${BOCOM_WHEEL_INDEX}"; \
+        if [ "${WITH_DEPS}" = "1" ]; then \
+            pip install --no-cache-dir \
+                --index-url="${BOCOM_WHEEL_INDEX}" \
+                --trusted-host="${BOCOM_WHEEL_TRUSTED_HOST}" \
+                "${SDK_PACKAGE}==${SDK_VERSION}"; \
+        else \
+            pip install --no-cache-dir --no-deps \
+                --index-url="${BOCOM_WHEEL_INDEX}" \
+                --trusted-host="${BOCOM_WHEEL_TRUSTED_HOST}" \
+                "${SDK_PACKAGE}==${SDK_VERSION}"; \
+        fi; \
     fi; \
-    test -f "${TARGET}" || { echo "SDK whl not found: ${TARGET}" >&2; exit 1; }; \
-    echo "Installing SDK from ${TARGET}"; \
-    if [ "${WITH_DEPS}" = "1" ]; then \
-        pip install --no-cache-dir --force-reinstall \
-            --find-links=/tmp/sdk-wheels "${TARGET}"; \
-    else \
-        pip install --no-cache-dir --no-deps --force-reinstall "${TARGET}"; \
-    fi; \
+    # 平台包元数据与所选发行名保持一致，避免 pip check 报依赖冲突
+    sed -i "s/\"bocom-euvd-bocomagent==[^\"]*\"/\"${SDK_PACKAGE}==${SDK_VERSION}\"/" /app/pyproject.toml; \
     pip install --no-cache-dir --no-deps -e /app; \
     pip check; \
     rm -rf /tmp/sdk-wheels

@@ -1,5 +1,7 @@
-# BocomADP 目标 SDK 依赖：固定基线 bocomagent 1.3.1（BocomAgentFramework tag v1.3.1）
-# SDK 升级时同步更新本文件、pyproject.toml 与 wheels/ 中的 whl，并回归 adapters/bocomagent。
-# 私有源地址由环境变量 BOCOM_WHEEL_INDEX 注入；本地制品放在 wheels/ 目录。
-bocomagent==1.3.1
+# BocomADP 目标 SDK 依赖：固定基线 bocom-euvd-bocomagent 1.3.5
+# 行内定制发行包，代码逻辑与 BocomAgentFramework tag v1.3.5 一致，仅发行名不同，导入名仍为 bocomagent。
+# 内网源安装：pip install bocom-euvd-bocomagent==1.3.5 \
+#   --index-url=http://afty.bocomm.tst/repo/api/pypi/pypi-public/simple --trusted-host=afty.bocomm.tst
+# 源地址由构建参数 BOCOM_WHEEL_INDEX / BOCOM_WHEEL_TRUSTED_HOST 覆盖；本地补充制品放在 wheels/。
+bocom-euvd-bocomagent==1.3.5
 agentscope==2.0.11

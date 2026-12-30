@@ -6,11 +6,9 @@
 由框架把 ``user_id`` / ``agent_code`` 注入中间件上下文，``on_system_prompt``
 按当前会话用户读取其绑定到当前智能体的私有技能，并追加到 system prompt。
 
-启用方式（零改 whl）：
-
-1. ``.env``：``MIDDLEWARE_ENABLED=true``，``MIDDLEWARE_MODULES`` 追加
-   ``middlewares.private_skills:build``；
-2. ``agent_configs/middlewares.yml``：``- use: private_skills``。
+启用方式（零改 whl）：在 ``app_env`` 的 ``MIDDLEWARE_MODULES`` 追加
+``middlewares.private_skills``（1.3.5 registry 参数内化在 ``_DEFAULTS``，
+装配顺序即声明顺序）。
 """
 
 from __future__ import annotations
@@ -112,5 +110,6 @@ class PrivateSkillsMiddleware(MiddlewareBase):
         return current_prompt + note
 
 
-def build(ctx: Any, params: dict) -> PrivateSkillsMiddleware:
-    return PrivateSkillsMiddleware(ctx, params)
+def build(ctx: Any, params: dict | None = None) -> PrivateSkillsMiddleware:
+    """工厂：1.3.5 registry 只传 ctx，参数内化在 _DEFAULTS。"""
+    return PrivateSkillsMiddleware(ctx, _DEFAULTS if params is None else params)

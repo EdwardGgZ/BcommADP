@@ -191,5 +191,6 @@ class ToolCallRepairMiddleware(MiddlewareBase):
                     block.input = fixes[block.id]
 
 
-def build(ctx: Any, params: dict) -> ToolCallRepairMiddleware:
+def build(ctx: Any, params: dict | None = None) -> ToolCallRepairMiddleware:
+    """工厂：1.3.5 registry 只传 ctx，开关由 ADP_TOOL_CALL_REPAIR 控制。"""
     return ToolCallRepairMiddleware()

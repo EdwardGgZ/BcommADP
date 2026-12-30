@@ -1,3 +1,6 @@
+# UAT 业务/SDK 配置与 SIT 一致，直接复用，避免两处漂移。
+from .microapp_config_sit import app_env  # noqa: F401
+
 microapp_config = {
     "system.code": "EUVD",
     "system.microapp.code": "EUVD-DEEPRESEARCH",

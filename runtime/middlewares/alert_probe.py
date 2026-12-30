@@ -15,11 +15,9 @@
   绝不改变 Agent 行为（事件原样转发、异常原样抛出）；
 - 与 ``trace_log`` 互不依赖，可单独启用。
 
-启用方式：
-
-1. ``.env``：``MIDDLEWARE_ENABLED=true`` 且
-   ``MIDDLEWARE_MODULES=...,middlewares.alert_probe:build``
-2. ``agent_configs/middlewares.yml``：``- use: alert_probe``
+启用方式：在 ``app_env`` 的 ``MIDDLEWARE_MODULES`` 追加
+``middlewares.alert_probe``（1.3.5 registry 只认模块路径，参数内化在
+``_DEFAULTS``，不再有 middlewares.yml）。
 """
 import logging
 import time
@@ -29,7 +27,7 @@ from agentscope.middleware import MiddlewareBase
 
 logger = logging.getLogger("as")
 
-#: 别名：middlewares.yml 的 use 与它对应
+#: 件标识（1.3.5 别名取模块路径末段，本常量仅作自检/文档）
 MIDDLEWARE_NAME = "alert_probe"
 
 _DEFAULTS: dict[str, Any] = {"enabled": True}
@@ -198,6 +196,6 @@ def validate_params(params: dict) -> None:
         raise ValueError("params.enabled 必须是布尔值")
 
 
-def build(ctx: Any, params: dict) -> AlertProbeMiddleware:
-    """工厂：whl 按固定签名调用。"""
-    return AlertProbeMiddleware(params or {}, ctx=ctx)
+def build(ctx: Any, params: dict | None = None) -> AlertProbeMiddleware:
+    """工厂：1.3.5 registry 只传 ctx，参数内化在 _DEFAULTS。"""
+    return AlertProbeMiddleware(_DEFAULTS if params is None else params, ctx=ctx)
