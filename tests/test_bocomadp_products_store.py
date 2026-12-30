@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
+import re
 import unittest
+from pathlib import Path
 
-from bocomadp.products import migrations, store
+from bocomadp.products import store
+from bocomadp.storage import mysql as storage_mysql
 
 
 class StorePayloadTests(unittest.TestCase):
@@ -49,90 +51,38 @@ class StorePayloadTests(unittest.TestCase):
         self.assertEqual(data["payload"], {"max_running": 3})
 
 
-class _FakeResult:
-    def __init__(self, rows: list[tuple]) -> None:
-        self._rows = rows
-
-    def __iter__(self):
-        return iter(self._rows)
-
-
-class _FakeConn:
-    def __init__(self, columns, indexes) -> None:
-        self.columns = columns
-        self.indexes = indexes
-        self.executed: list[str] = []
-
-    async def execute(self, clause):
-        sql = str(clause)
-        self.executed.append(sql)
-        if sql.startswith("SHOW COLUMNS"):
-            return _FakeResult([(c,) for c in self.columns])
-        if sql.startswith("SELECT INDEX_NAME"):
-            return _FakeResult([(i,) for i in self.indexes])
-        return _FakeResult([])
-
-
-class StoreMigrationTests(unittest.TestCase):
-    def test_migrates_legacy_agent_code_schema(self) -> None:
-        conn = _FakeConn(
-            columns={"id", "user_id", "agent_code", "created_at", "updated_at", "payload"},
-            indexes={"PRIMARY", "uq_pcl_agent"},
+class PlatformSchemaTests(unittest.TestCase):
+    def test_baseline_sql_covers_all_platform_tables(self) -> None:
+        baseline = (
+            Path(__file__).resolve().parents[1]
+            / "deploy"
+            / "oceanbase"
+            / "init"
+            / "03-bocomadp-platform.sql"
         )
-        asyncio.run(
-            migrations.migrate_concurrency_targets(conn)
+        text = baseline.read_text(encoding="utf-8")
+        names = set(
+            re.findall(
+                r"CREATE TABLE IF NOT EXISTS\s+`?([A-Za-z0-9_]+)", text
+            )
         )
-        joined = "\n".join(conn.executed)
-        self.assertIn("ADD COLUMN target_type", joined)
-        self.assertIn("ADD COLUMN target_code", joined)
-        self.assertIn("UPDATE platform_concurrency_limits", joined)
-        self.assertIn("ADD UNIQUE KEY uq_pcl_target", joined)
-        self.assertIn("DROP INDEX uq_pcl_agent", joined)
-        self.assertIn("DROP COLUMN agent_code", joined)
-
-    def test_new_schema_is_noop(self) -> None:
-        conn = _FakeConn(
-            columns={
-                "id", "user_id", "target_type", "target_code",
-                "created_at", "updated_at", "payload",
-            },
-            indexes={"PRIMARY", "uq_pcl_target"},
+        expected = set(store.TABLES.values()) | set(
+            storage_mysql.EXPECTED_TABLES
         )
-        asyncio.run(
-            migrations.migrate_concurrency_targets(conn)
-        )
-        self.assertEqual(len(conn.executed), 1)
-
-    def test_scene_code_columns_added_to_both_tables(self) -> None:
-        conn = _FakeConn(
-            columns={"id", "user_id", "intent_type", "target_type", "target_code", "payload"},
-            indexes=set(),
-        )
-        asyncio.run(migrations.migrate_scene_code(conn))
-        joined = "\n".join(conn.executed)
-        self.assertIn(
-            "ALTER TABLE platform_orchestration_owners ADD COLUMN scene_code", joined
-        )
-        self.assertIn(
-            "ALTER TABLE platform_concurrency_limits ADD COLUMN scene_code", joined
-        )
-
-    def test_scene_code_columns_idempotent_when_present(self) -> None:
-        conn = _FakeConn(
-            columns={"id", "scene_code", "payload"},
-            indexes=set(),
-        )
-        asyncio.run(migrations.migrate_scene_code(conn))
-        # 一次 SHOW COLUMNS/表，无 ALTER
-        self.assertEqual(len(conn.executed), 2)
-        self.assertTrue(all("ALTER" not in sql for sql in conn.executed))
+        self.assertIn("USE bocomadp;", text)
+        self.assertEqual(len(expected), 30)
+        self.assertEqual(names, expected)
 
     def test_session_targets_schema_registered(self) -> None:
         self.assertEqual(
             store.TABLES["session_targets"], "platform_session_targets"
         )
         self.assertIn("session_id", store._COLUMNS["session_targets"])
-        self.assertIn("platform_session_targets", store._DDL)
+
+    def test_validation_error_points_to_platform_baseline(self) -> None:
+        error = storage_mysql.table_validation_error(["platform_missing"])
+        self.assertIn("03-bocomadp-platform.sql", str(error))
+        self.assertIn("platform_missing", str(error))
 
 
 if __name__ == "__main__":

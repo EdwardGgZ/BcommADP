@@ -174,6 +174,31 @@ class WorkspacePrewarmStartup(StartupStep):
         await close_k8s_workspaces()
 
 
+class PlatformTablesStartup(StartupStep):
+    """校验平台管理端 platform_* 表已按 DDL 预建（生产不做运行时建表）。"""
+
+    name = "bocomadp.platform_tables"
+    description = "校验平台管理端表（只查不建）"
+    critical = True
+
+    def order(self) -> int:
+        # infra.boot=100 之后、bootstrap_admin(210) 之前
+        return 115
+
+    async def init(self, ctx: StartupContext) -> None:
+        from ...config import PlatformSettings
+
+        if PlatformSettings.from_env().storage_backend != "mysql":
+            return
+        from ...products.store import get_product_repository
+        from ...storage import get_repository
+
+        for repository in (get_product_repository(), get_repository()):
+            initialize = getattr(repository, "initialize", None)
+            if initialize is not None:
+                await initialize()
+
+
 class BootstrapAdminStartup(StartupStep):
     """冷启动按部署参数确保引导管理员角色就位（非 mock 数据）。"""
 

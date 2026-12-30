@@ -6,7 +6,7 @@
 --       仅 OceanBase MySQL 兼容模式。本地 compose 首次初始化数据卷时
 --       自动挂载执行；存量数据卷需清空后重新初始化或手工执行。
 -- 注意：HITL pending 后端为 memory/redis（Redis 必配，sql 后端已退役），
---       本文件无 HITL KV/ZSET 表；平台 platform_* 表由平台进程幂等创建。
+--       本文件无 HITL KV/ZSET 表；平台 platform_* 表由 03-bocomadp-platform.sql 预建。
 -- ═══════════════════════════════════════════════════════════════
 
 USE bocomagent;

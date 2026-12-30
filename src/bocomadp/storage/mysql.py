@@ -8,42 +8,39 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime
-from typing import Any
+from typing import Any, Iterable
 
 from .contracts import PlatformRepository
 
-_TABLES = """
-CREATE TABLE IF NOT EXISTS platform_agent_identity (
-    agent_code   VARCHAR(100) NOT NULL,
-    sdk_agent_id VARCHAR(64)  NOT NULL,
-    name         VARCHAR(200) NOT NULL DEFAULT '',
-    created_at   VARCHAR(32)  NOT NULL,
-    updated_at   VARCHAR(32)  NOT NULL,
-    PRIMARY KEY (agent_code),
-    UNIQUE KEY uq_platform_identity_sdk (sdk_agent_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-CREATE TABLE IF NOT EXISTS platform_scene_binding (
-    scene_code  VARCHAR(100) NOT NULL,
-    agent_code  VARCHAR(100) NOT NULL,
-    version_no  VARCHAR(32)  NOT NULL DEFAULT '',
-    updated_at  VARCHAR(32)  NOT NULL,
-    PRIMARY KEY (scene_code, agent_code),
-    KEY idx_platform_binding_agent (agent_code)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+EXPECTED_TABLES: tuple[str, ...] = (
+    "platform_agent_identity",
+    "platform_scene_binding",
+    "platform_agent_version",
+)
 
-CREATE TABLE IF NOT EXISTS platform_agent_version (
-    agent_code   VARCHAR(100) NOT NULL,
-    version_no   VARCHAR(32)  NOT NULL,
-    scene_code   VARCHAR(100) NOT NULL,
-    payload_json TEXT         NOT NULL,
-    package_json TEXT         NULL,
-    published    TINYINT(1)   NOT NULL DEFAULT 0,
-    created_at   VARCHAR(32)  NOT NULL,
-    PRIMARY KEY (agent_code, version_no),
-    KEY idx_platform_version_scene (scene_code)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-"""
+PLATFORM_SCHEMA_SCRIPT = "deploy/oceanbase/init/03-bocomadp-platform.sql"
+
+
+async def missing_tables(engine: Any, expected: Iterable[str]) -> list[str]:
+    """返回目标库缺失的表名（只查不建）。"""
+    from sqlalchemy import inspect
+
+    async with engine.connect() as conn:
+        existing = await conn.run_sync(
+            lambda sync_conn: set(inspect(sync_conn).get_table_names())
+        )
+    return [name for name in expected if name not in existing]
+
+
+def table_validation_error(
+    missing: list[str], script: str | None = None
+) -> RuntimeError:
+    target = script or PLATFORM_SCHEMA_SCRIPT
+    return RuntimeError(
+        f"平台管理端缺表 {missing}：请先执行 {target}"
+        "（本进程不做自动建表/改表）"
+    )
 
 
 def _require_sqlalchemy() -> tuple[Any, Any, Any]:
@@ -93,22 +90,26 @@ class MySqlRepository:
         self._lock = asyncio.Lock()
 
     async def initialize(self) -> None:
-        """建表（幂等），只在首次调用时创建引擎。"""
+        """创建引擎并校验平台表是否已预建（只查不建）。"""
         if self._engine is not None:
             return
         create_async_engine, async_sessionmaker, _ = _require_sqlalchemy()
-        self._engine = create_async_engine(
+        engine = create_async_engine(
             self._dsn, echo=False, pool_pre_ping=True, pool_recycle=300
         )
+        self._engine = engine
         self._session_factory = async_sessionmaker(
-            self._engine, expire_on_commit=False
+            engine, expire_on_commit=False
         )
-        from sqlalchemy import text
-
-        async with self._engine.begin() as conn:
-            for statement in _TABLES.split(";"):
-                if statement.strip():
-                    await conn.execute(text(statement))
+        try:
+            missing = await missing_tables(engine, EXPECTED_TABLES)
+            if missing:
+                raise table_validation_error(missing)
+        except Exception:
+            await engine.dispose()
+            self._engine = None
+            self._session_factory = None
+            raise
 
     def _sql(self) -> Any:
         from sqlalchemy import text
