@@ -18,6 +18,7 @@ from ...sdk.ports import (
     BootstrapPort,
     HitlStatusPort,
     RuntimeConfigPort,
+    RuntimeSyncPort,
     RuntimeToolsPort,
     SessionContextPort,
     SkillHubPort,
@@ -31,6 +32,7 @@ __all__ = [
     "get_bootstrap",
     "get_hitl_status",
     "get_runtime_config",
+    "get_runtime_sync",
     "get_runtime_tools",
     "get_session_context",
     "get_skill_hub",
@@ -80,6 +82,13 @@ def get_runtime_tools() -> RuntimeToolsPort:
     from .ports.runtime_tools import BocomAgentRuntimeTools
 
     return BocomAgentRuntimeTools()
+
+
+@lru_cache(maxsize=1)
+def get_runtime_sync() -> RuntimeSyncPort:
+    from .ports.runtime_sync import BocomAgentRuntimeSync
+
+    return BocomAgentRuntimeSync()
 
 
 @lru_cache(maxsize=1)

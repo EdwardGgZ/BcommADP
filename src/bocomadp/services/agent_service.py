@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from ..adapters import get_agent_config_policy
+from ..adapters import get_agent_config_policy, get_runtime_sync
 from ..ids import (
     from_agent_code,
     is_builtin_agent,
@@ -230,6 +230,7 @@ class AgentService:
         result = await self.client.create_agent(
             normalized, self.to_sdk(payload), operator=operator
         )
+        await get_runtime_sync().reload_agent(normalized)
         return self.to_platform(self._unwrap_item(result))
 
     async def update_agent(
@@ -239,6 +240,7 @@ class AgentService:
         result = await self.client.update_agent(
             normalized, self.to_sdk(payload)
         )
+        await get_runtime_sync().reload_agent(normalized)
         return self.to_platform(self._unwrap_item(result))
 
     async def get_profile(self, agent_code: str) -> dict[str, Any]:
@@ -271,10 +273,14 @@ class AgentService:
         )
         if not isinstance(result, dict):
             raise AgentServiceError("unexpected manage profile response")
+        await get_runtime_sync().reload_agent(normalize_agent_code(agent_code))
         return _to_platform_keys(result)
 
     async def delete_agent(self, agent_code: str) -> Any:
-        return await self.client.delete_agent(normalize_agent_code(agent_code))
+        normalized = normalize_agent_code(agent_code)
+        result = await self.client.delete_agent(normalized)
+        await get_runtime_sync().reload_agent(normalized)
+        return result
 
     async def copy_agent(
         self,

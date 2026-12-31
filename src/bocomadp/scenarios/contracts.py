@@ -52,16 +52,11 @@ class TaskStateSpec:
     """场景任务状态机的字段声明。
 
     平台抽象只约束状态流转接口，具体状态名由场景给出。
-
-    ``transitions`` 为「动作 → {当前状态: 目标状态}」流转表，动作名与状态名
-    均由场景声明；``state_field`` 是任务记录中承载状态的字段名。
     """
 
     states: tuple[str, ...]
     initial: str
     terminal: tuple[str, ...]
-    transitions: dict[str, dict[str, str]] = field(default_factory=dict)
-    state_field: str = "status"
 
     def is_terminal(self, state: str) -> bool:
         return state in self.terminal

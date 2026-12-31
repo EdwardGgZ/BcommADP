@@ -126,6 +126,15 @@ class RuntimeToolsPort(Protocol):
 
 
 @runtime_checkable
+class RuntimeSyncPort(Protocol):
+    """把已落库的智能体配置同步到运行态。"""
+
+    async def reload_agent(self, agent_code: str) -> None:
+        """刷新指定智能体的配置快照与工厂，使写后立即生效。"""
+        ...
+
+
+@runtime_checkable
 class SessionContextPort(Protocol):
     """当前请求会话上下文（用于运行期身份识别）。"""
 

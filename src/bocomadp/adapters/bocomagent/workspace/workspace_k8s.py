@@ -529,6 +529,7 @@ def install_k8s_workspace_support() -> None:
         agent_code: str,
         ctx: Any,
         ws_spec: WorkspaceSpec,
+        file_ids: list[str] | None = None,
     ) -> WorkspaceToolkitResult:
         if ws_spec.backend in _ADAPTER_BACKENDS:
             local_spec = WorkspaceSpec(
@@ -541,9 +542,15 @@ def install_k8s_workspace_support() -> None:
                 },
             )
             return await original_build(
-                skill_codes, agent_code, ctx, local_spec
+                skill_codes,
+                agent_code,
+                ctx,
+                local_spec,
+                file_ids=file_ids,
             )
-        return await original_build(skill_codes, agent_code, ctx, ws_spec)
+        return await original_build(
+            skill_codes, agent_code, ctx, ws_spec, file_ids=file_ids
+        )
 
     setattr(build_with_k8s, "_bocomadp_k8s", True)
     workspace_toolkit.acquire_as_workspace = acquire_with_k8s

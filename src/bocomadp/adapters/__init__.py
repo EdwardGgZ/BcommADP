@@ -15,6 +15,7 @@ from ..sdk.ports import (
     HitlStatusPort,
     KnowledgePort,
     RuntimeConfigPort,
+    RuntimeSyncPort,
     RuntimeToolsPort,
     SessionContextPort,
     SkillHubPort,
@@ -50,6 +51,7 @@ __all__ = [
     "get_hitl_status",
     "get_knowledge_port",
     "get_runtime_config",
+    "get_runtime_sync",
     "get_runtime_tools",
     "get_session_context",
     "get_skill_hub",
@@ -83,6 +85,10 @@ def get_user_org() -> UserOrgPort:
 
 def get_runtime_tools() -> RuntimeToolsPort:
     return get_adapter().resolve(RuntimeToolsPort)
+
+
+def get_runtime_sync() -> RuntimeSyncPort:
+    return get_adapter().resolve(RuntimeSyncPort)
 
 
 def get_session_context() -> SessionContextPort:

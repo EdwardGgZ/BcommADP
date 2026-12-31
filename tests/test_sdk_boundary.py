@@ -26,6 +26,7 @@ FACADE_FACTORIES = frozenset(
         "get_agent_directory",
         "get_agent_config_policy",
         "get_runtime_config",
+        "get_runtime_sync",
         "get_hitl_status",
         "get_user_org",
         "get_runtime_tools",
