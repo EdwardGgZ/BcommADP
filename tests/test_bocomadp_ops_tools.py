@@ -38,6 +38,14 @@ class _FakeManageClient:
                 "status": 1,
                 "created_by": "bob",
             },
+            {
+                "agent_code": "a-3",
+                "name": "其他应用",
+                "description": "other",
+                "model_name": "m3",
+                "status": 1,
+                "created_by": "carol",
+            },
         ]
         self.profiles = {
             "a-1": {
@@ -150,6 +158,14 @@ class _FakeManageClient:
     async def get_profile(self, code: str):
         return self.profiles[code]
 
+    async def get_agent(self, code: str):
+        for item in self.agents:
+            if item["agent_code"] == code:
+                return {"item": dict(item)}
+        from bocomadp.sdk.manage_client import ManageClientError
+
+        raise ManageClientError(404, '{"detail":"agent_not_found"}')
+
     async def list_sdk_sessions_for_user(
         self, identity_headers: dict, *, limit: int = 1000
     ):
@@ -195,19 +211,286 @@ class OpsToolsTests(unittest.TestCase):
             result = json.loads(asyncio.run(coro_factory()))
         return client, result
 
-    def test_non_operator_rejected_for_all_tools(self) -> None:
-        calls = [
-            lambda: ops_tools.list_agents(),
-            lambda: ops_tools.get_agent_profile("a-1"),
-            lambda: ops_tools.get_session_errors(),
-            lambda: ops_tools.get_agent_alerts(),
-            lambda: ops_tools.get_runtime_status(),
+    def test_regular_user_search_runbook_allowed(self) -> None:
+        _, result = self._run(
             lambda: ops_tools.search_runbook("超时"),
-        ]
-        for factory in calls:
-            _, result = self._run(factory, operator="alice", allowed=False)
-            self.assertFalse(result["success"])
-            self.assertIn("审核员/管理员", result["error"])
+            operator="alice",
+            allowed=False,
+        )
+        self.assertTrue(result["success"])
+
+    def test_regular_user_list_agents_only_visible(self) -> None:
+        async def scenario():
+            with patch.object(
+                ops_tools,
+                "_published_codes",
+                new=AsyncMock(return_value={"a-2"}),
+            ):
+                from bocomadp.products import ops_tools as mod
+
+                return await mod.list_agents()
+
+        _, result = self._run(scenario, operator="alice", allowed=False)
+        self.assertTrue(result["success"])
+        self.assertEqual(
+            {item["agent_code"] for item in result["items"]},
+            {"a-1", "a-2"},
+        )
+        self.assertEqual(result["scope"], "visible")
+
+    def test_regular_user_list_agents_without_published_only_own(self) -> None:
+        async def scenario():
+            with patch.object(
+                ops_tools,
+                "_published_codes",
+                new=AsyncMock(return_value=set()),
+            ):
+                from bocomadp.products import ops_tools as mod
+
+                return await mod.list_agents()
+
+        _, result = self._run(scenario, operator="alice", allowed=False)
+        self.assertEqual(
+            [item["agent_code"] for item in result["items"]], ["a-1"]
+        )
+
+    def test_regular_user_profile_own_full_and_other_published_summary(
+        self,
+    ) -> None:
+        async def own():
+            with patch.object(
+                ops_tools, "_is_published", new=AsyncMock(return_value=False)
+            ), patch.object(
+                ops_tools,
+                "_agent_concurrency",
+                new=AsyncMock(return_value={"containers": 1}),
+            ):
+                from bocomadp.products import ops_tools as mod
+
+                return await mod.get_agent_profile("a-1")
+
+        _, own_res = self._run(own, operator="alice", allowed=False)
+        self.assertTrue(own_res["success"])
+        self.assertEqual(own_res["skills"][0]["skill_code"], "doc-processing")
+        self.assertNotIn("system_prompt", own_res)
+
+        async def other_published():
+            with patch.object(
+                ops_tools, "_is_published", new=AsyncMock(return_value=True)
+            ), patch.object(
+                ops_tools,
+                "_agent_concurrency",
+                new=AsyncMock(return_value={"containers": 1}),
+            ):
+                from bocomadp.products import ops_tools as mod
+
+                return await mod.get_agent_profile("a-2")
+
+        _, pub_res = self._run(other_published, operator="alice", allowed=False)
+        self.assertTrue(pub_res["success"])
+        self.assertEqual(pub_res["scope"], "public_summary")
+        self.assertTrue(pub_res["published"])
+        self.assertNotIn("skills", pub_res)
+        self.assertNotIn("tools", pub_res)
+        self.assertNotIn("scene_code", pub_res)
+
+        async def other_unpublished():
+            with patch.object(
+                ops_tools, "_is_published", new=AsyncMock(return_value=False)
+            ):
+                from bocomadp.products import ops_tools as mod
+
+                return await mod.get_agent_profile("a-2")
+
+        _, denied = self._run(other_unpublished, operator="alice", allowed=False)
+        self.assertFalse(denied["success"])
+        self.assertIn("无权访问", denied["error"])
+
+    def test_regular_user_alerts_scoped_without_global_metrics(self) -> None:
+        history = {
+            "items": [
+                {
+                    "id": "a1",
+                    "rule_id": "r",
+                    "agent_code": "a-1",
+                    "scope": "agent:a-1",
+                    "last_seen_at": _now_iso(1),
+                },
+                {
+                    "id": "a2",
+                    "rule_id": "r",
+                    "agent_code": "a-2",
+                    "scope": "agent:a-2",
+                    "last_seen_at": _now_iso(1),
+                },
+                {
+                    "id": "a3",
+                    "rule_id": "r",
+                    "agent_code": "a-3",
+                    "scope": "agent:a-3",
+                    "last_seen_at": _now_iso(1),
+                },
+                {
+                    "id": "global",
+                    "rule_id": "g",
+                    "agent_code": "",
+                    "scope": "global",
+                    "last_seen_at": _now_iso(1),
+                },
+            ],
+            "total": 4,
+        }
+        metrics = {
+            "data_available": True,
+            "window_minutes": 15,
+            "generated_at": _now_iso(),
+            "samples": [
+                {
+                    "metric": "first_token_latency_ms",
+                    "scope": "agent:a-1",
+                    "value": 5000,
+                },
+                {
+                    "metric": "first_token_latency_ms",
+                    "scope": "agent:a-2",
+                    "value": 4000,
+                },
+                {
+                    "metric": "first_token_latency_ms",
+                    "scope": "agent:a-3",
+                    "value": 3000,
+                },
+                {
+                    "metric": "concurrency_utilization",
+                    "scope": "global",
+                    "value": 0.2,
+                },
+            ],
+        }
+
+        async def scenario():
+            with patch.object(
+                ops_tools,
+                "_visible_codes",
+                new=AsyncMock(return_value={"a-1", "a-2"}),
+            ), patch(
+                "bocomadp.alerting.store.list_history",
+                new=AsyncMock(return_value=history),
+            ), patch(
+                "bocomadp.alerting.metrics.collect",
+                new=AsyncMock(return_value=metrics),
+            ):
+                from bocomadp.products import ops_tools as mod
+
+                return await mod.get_agent_alerts()
+
+        _, result = self._run(scenario, operator="alice", allowed=False)
+        self.assertTrue(result["success"])
+        self.assertEqual(
+            [item["id"] for item in result["items"]], ["a1", "a2"]
+        )
+        scopes = {
+            item["scope"] for item in result["metrics"]["samples"]
+        }
+        self.assertEqual(scopes, {"agent:a-1", "agent:a-2"})
+        self.assertNotIn("global", scopes)
+        self.assertEqual(result["scope"], "visible")
+
+        async def denied():
+            with patch.object(
+                ops_tools,
+                "_can_view_agent",
+                new=AsyncMock(return_value=False),
+            ):
+                from bocomadp.products import ops_tools as mod
+
+                return await mod.get_agent_alerts(agent_code="a-3")
+
+        _, denied_result = self._run(denied, operator="alice", allowed=False)
+        self.assertFalse(denied_result["success"])
+        self.assertIn("无权查看", denied_result["error"])
+
+    def test_regular_user_runtime_requires_visible_agent(self) -> None:
+        from bocomadp.adapters.bocomagent.concurrency import concurrency_config
+        from bocomadp.adapters.bocomagent.session_slot import (
+            session_slot_workspace as slot_mod,
+        )
+        from bocomadp.alerting import signals
+
+        runtime = MagicMock()
+        runtime.snapshot = AsyncMock(
+            return_value=[
+                {"state": "busy", "owner": "a-1"},
+                {"state": "busy", "owner": "a-2"},
+                {"state": "idle", "owner": ""},
+            ]
+        )
+
+        async def scenario():
+            with patch.object(
+                concurrency_config,
+                "get_concurrency",
+                new=AsyncMock(
+                    return_value={"target_code": "a-1", "containers": 2}
+                ),
+            ), patch.object(
+                concurrency_config,
+                "scene_containers",
+                new=AsyncMock(return_value=2),
+            ), patch.object(
+                signals, "redis_available", new=AsyncMock(return_value=True)
+            ), patch.object(
+                slot_mod, "slot_mode_enabled", return_value=True
+            ), patch.object(
+                slot_mod, "current_slot_runtime", return_value=runtime
+            ), patch.object(
+                ops_tools, "_is_published", new=AsyncMock(return_value=False)
+            ):
+                from bocomadp.products import ops_tools as mod
+
+                return await mod.get_runtime_status("a-1")
+
+        _, result = self._run(scenario, operator="alice", allowed=False)
+        self.assertTrue(result["success"])
+        self.assertEqual(result["scope"], "user_summary")
+        self.assertEqual(result["slots"]["agent_busy"], 1)
+        self.assertNotIn("max_containers", result)
+        self.assertNotIn("global_limits", result)
+        self.assertNotIn("redis_available", result)
+        self.assertNotIn("busy_by_owner", result["slots"])
+        self.assertTrue(result["platform_available"])
+
+        async def no_code():
+            from bocomadp.products import ops_tools as mod
+
+            return await mod.get_runtime_status()
+
+        _, no_code_result = self._run(no_code, operator="alice", allowed=False)
+        self.assertFalse(no_code_result["success"])
+        self.assertIn("请指定", no_code_result["error"])
+
+        async def denied():
+            with patch.object(
+                ops_tools, "_is_published", new=AsyncMock(return_value=False)
+            ):
+                from bocomadp.products import ops_tools as mod
+
+                return await mod.get_runtime_status("a-2")
+
+        _, denied_result = self._run(denied, operator="alice", allowed=False)
+        self.assertFalse(denied_result["success"])
+        self.assertIn("无权查看", denied_result["error"])
+
+    def test_session_errors_allowed_for_regular_user(self) -> None:
+        client = _FakeManageClient()
+        _, result = self._run(
+            lambda: ops_tools.get_session_errors(session_id="s1"),
+            operator="alice",
+            allowed=False,
+            client=client,
+        )
+        self.assertTrue(result["success"])
+        self.assertIn("m-err", [item["message_id"] for item in result["items"]])
 
     def test_anonymous_rejected(self) -> None:
         _, result = self._run(
