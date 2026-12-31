@@ -122,6 +122,8 @@ services:
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
       CONFIG_SOURCE: database
       CONFIG_SEED_FROM_FILES: "true"
+      # 微应用注册中心（内网 jumpcloud）续约开关；无内网环境设为 false 关闭后台续约
+      MICROAPP_REGISTRATION_ENABLED: ${MICROAPP_REGISTRATION_ENABLED:-true}
       BOCOMADP_STORAGE_BACKEND: mysql
       BOCOMADP_BOOTSTRAP_ADMIN: ${BOCOMADP_BOOTSTRAP_ADMIN:-zhenggong}
       BOCOMADP_SDK_BASE_URL: http://127.0.0.1:8012

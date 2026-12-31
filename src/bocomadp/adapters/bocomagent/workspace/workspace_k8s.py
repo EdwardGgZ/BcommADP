@@ -586,8 +586,8 @@ def _install_slot_release_middleware() -> None:
 
     original = middleware_registry.build_agent_middlewares
 
-    def build_with_slot_release(agent_code: str | None, ctx: Any) -> list[Any]:
-        items = list(original(agent_code, ctx) or [])
+    def build_with_slot_release(ctx: Any) -> list[Any]:
+        items = list(original(ctx) or [])
         session_id = str(getattr(ctx, "session_id", "") or "")
         if session_id:
             from .slot_release import SlotReleaseMiddleware

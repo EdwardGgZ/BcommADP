@@ -29,7 +29,12 @@ from bocomagent.common.bizlog.log_bridge import install_log_bridge  # noqa: E402
 from micro_config import MICROAPP_CONFIG  # noqa: E402
 
 install_log_polish()
-begin_renew_micro_app_ins(MICROAPP_CONFIG)
+# 微应用注册中心仅内网可达；本地/无内网环境通过部署参数关闭，避免续约线程刷错误日志。
+_microapp_registration = os.environ.get(
+    "MICROAPP_REGISTRATION_ENABLED", "true"
+).strip().lower() not in {"0", "false", "no", "off"}
+if _microapp_registration:
+    begin_renew_micro_app_ins(MICROAPP_CONFIG)
 install_log_bridge()
 
 # ============================================================ Stage 1

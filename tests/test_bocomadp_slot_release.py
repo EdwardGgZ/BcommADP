@@ -138,8 +138,8 @@ class SlotReleaseInstallationTests(unittest.TestCase):
         base_mw = object()
         calls: list[tuple] = []
 
-        def fake_build(agent_code, ctx):
-            calls.append((agent_code, ctx))
+        def fake_build(ctx):
+            calls.append(ctx)
             return [base_mw]
 
         try:
@@ -148,8 +148,8 @@ class SlotReleaseInstallationTests(unittest.TestCase):
                 w._install_slot_release_middleware()
                 wrapped = reg.build_agent_middlewares
 
-                built = wrapped("agent-1", SimpleNamespace(session_id="s9"))
-                built_no_session = wrapped("agent-1", SimpleNamespace())
+                built = wrapped(SimpleNamespace(session_id="s9"))
+                built_no_session = wrapped(SimpleNamespace())
                 self.assertEqual(built[:1], [base_mw])
                 self.assertEqual(len(built), 2)
                 self.assertIsInstance(built[-1], SlotReleaseMiddleware)
