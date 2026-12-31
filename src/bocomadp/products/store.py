@@ -48,6 +48,8 @@ TABLES: dict[str, str] = {
     "usage_records": "platform_usage_records",
     "uploads": "platform_uploads",
     "system_prompts": "platform_system_prompts",
+    "prompt_templates": "platform_prompt_templates",
+    "agent_prompt_bindings": "platform_agent_prompt_bindings",
     "alert_rules": "platform_alert_rules",
     "alert_events": "platform_alert_events",
     "alert_settings": "platform_alert_settings",
@@ -115,6 +117,10 @@ _COLUMNS: dict[str, tuple[str, ...]] = {
     "usage_records": ("id", "user_id", "agent_code", "created_at", "updated_at", "payload"),
     "uploads": ("id", "user_id", "created_at", "updated_at", "payload"),
     "system_prompts": ("id", "agent_code", "created_at", "updated_at", "payload"),
+    "prompt_templates": ("id", "user_id", "created_at", "updated_at", "payload"),
+    "agent_prompt_bindings": (
+        "id", "agent_code", "user_id", "created_at", "updated_at", "payload",
+    ),
     "alert_rules": ("id", "user_id", "created_at", "updated_at", "payload"),
     "alert_events": ("id", "user_id", "created_at", "updated_at", "payload"),
     "alert_settings": ("id", "user_id", "created_at", "updated_at", "payload"),
@@ -597,6 +603,18 @@ CREATE TABLE IF NOT EXISTS platform_system_prompts (
     id VARCHAR(255) NOT NULL, agent_code VARCHAR(255) NOT NULL,
     created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
     payload JSON NOT NULL, PRIMARY KEY (id), UNIQUE KEY uq_psp_agent (agent_code)
+);
+CREATE TABLE IF NOT EXISTS platform_prompt_templates (
+    id VARCHAR(64) NOT NULL, user_id VARCHAR(255) NOT NULL DEFAULT '',
+    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
+    payload JSON NOT NULL, PRIMARY KEY (id)
+);
+CREATE TABLE IF NOT EXISTS platform_agent_prompt_bindings (
+    id VARCHAR(100) NOT NULL, agent_code VARCHAR(100) NOT NULL,
+    user_id VARCHAR(255) NOT NULL DEFAULT '',
+    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
+    payload JSON NOT NULL, PRIMARY KEY (id),
+    UNIQUE KEY uq_papb_agent (agent_code)
 );
 CREATE TABLE IF NOT EXISTS platform_alert_rules (
     id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,

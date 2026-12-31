@@ -16,6 +16,7 @@ from ..sdk.manage_client import ManageClient, ManageClientError
 from ..services.agent_service import AgentService, AgentServiceError
 from ..services.skill_service import SkillService, SkillServiceError
 from .ownership import OwnershipError, require_agent_owner
+from .store import get_product_repository
 
 TOOL_NAMES = (
     "platform_list_agents",
@@ -48,7 +49,14 @@ UPDATE_AGENT_SCHEMA: dict[str, Any] = {
         "agent_code": {"type": "string", "description": "目标智能体 agent_code"},
         "name": {"type": "string", "description": "智能体名称"},
         "description": {"type": "string", "description": "智能体描述"},
-        "system_prompt": {"type": "string", "description": "系统提示词"},
+        "system_prompt": {
+            "type": "string",
+            "description": (
+                "系统提示词，必须按模板分块书写：必填 ## 角色定位、## 业务范围与边界，"
+                "可选 ## 输出规范、## 工具与知识使用、## 示例；"
+                "## 安全与拒答与 ## 输入边界由平台固定拼接，无需填写"
+            ),
+        },
         "model_name": {"type": "string", "description": "模型名"},
         "skills": {
             "type": "array",
@@ -109,6 +117,10 @@ SET_AGENT_TOOLS_SCHEMA: dict[str, Any] = {
 
 def _client() -> ManageClient:
     return ManageClient(SdkAdapterSettings.from_env())
+
+
+def _repository() -> Any:
+    return get_product_repository()
 
 
 def _skill_service(client: ManageClient) -> SkillService:
@@ -194,7 +206,7 @@ async def list_agents(
     if not operator:
         return _err("无法识别当前用户身份")
     try:
-        result = await AgentService(_client()).list_agents(
+        result = await AgentService(_client(), _repository()).list_agents(
             keyword=keyword or None,
             limit=limit,
             offset=offset,
@@ -212,7 +224,7 @@ async def get_agent(agent_code: str) -> str:
     try:
         code = normalize_agent_code(agent_code)
         client = _client()
-        service = AgentService(client)
+        service = AgentService(client, _repository())
         await _require_access(service, code, operator)
         detail = await _profile_detail(
             service, code, operator=operator, skill_service=_skill_service(client)
@@ -264,7 +276,7 @@ async def update_agent(
     try:
         code = normalize_agent_code(agent_code)
         client = _client()
-        service = AgentService(client)
+        service = AgentService(client, _repository())
         skill_service = _skill_service(client)
         await _require_access(service, code, operator)
         private_codes: list[str] = []
@@ -302,7 +314,7 @@ async def list_tools_for_agent(agent_code: str) -> str:
     try:
         code = normalize_agent_code(agent_code)
         client = _client()
-        service = AgentService(client)
+        service = AgentService(client, _repository())
         await _require_access(service, code, operator)
         profile = await service.get_profile(code)
         agent = profile.get("agent") or {}
@@ -359,7 +371,7 @@ async def set_agent_tools(
         local_tools = [item.strip() for item in local_tools]
     try:
         code = normalize_agent_code(agent_code)
-        service = AgentService(_client())
+        service = AgentService(_client(), _repository())
         await _require_access(service, code, operator)
         if tools is not None:
             await service.update_profile(code, {"tools": tools})
