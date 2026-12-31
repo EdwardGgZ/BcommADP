@@ -13,6 +13,15 @@ from pydantic import BaseModel, Field
 
 from ..config import SdkAdapterSettings
 from ..products.identity import platform_router
+from ..products.prompt_templates import (
+    DEFAULT_TEMPLATE_ID,
+    PromptTemplateError,
+    bind_agent_prompt_template,
+    default_scene_prompt,
+    get_prompt_template,
+    validate_and_compose,
+)
+from ..products.store import get_product_repository
 from ..identity import parse_sdk_identity
 from ..scenarios import NamingError, assert_no_version_suffix, scene_lock
 from ..scenarios.naming import scene_agent_code
@@ -95,6 +104,16 @@ async def ensure_scene_agent(
             "name": payload.name,
             "scene_code": scene_code,
         }
+        repo = get_product_repository()
+        try:
+            template = await get_prompt_template(
+                DEFAULT_TEMPLATE_ID, repository=repo
+            )
+            agent_payload["system_prompt"] = validate_and_compose(
+                template, default_scene_prompt(payload.name, scene_code)
+            )
+        except PromptTemplateError as exc:
+            raise HTTPException(status_code=422, detail=exc.as_detail()) from exc
 
         client = service.client
         try:
@@ -125,6 +144,12 @@ async def ensure_scene_agent(
             )
         except AgentVersionServiceError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
+        await bind_agent_prompt_template(
+            agent_code,
+            DEFAULT_TEMPLATE_ID,
+            user_id="",
+            repository=repo,
+        )
 
         return SceneAgentResponse(
             scene_code=scene_code,

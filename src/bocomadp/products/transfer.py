@@ -14,9 +14,18 @@ from typing import Any
 
 from fastapi import HTTPException, Request
 
+from ..ids import is_builtin_agent
 from ..sdk.manage_client import ManageClientError
 from . import identity, market, ownership
 from .ownership import OwnershipError
+from .prompt_templates import (
+    DEFAULT_TEMPLATE_ID,
+    PromptTemplateError,
+    bind_agent_prompt_template,
+    get_agent_prompt_template_id,
+    get_prompt_template,
+    validate_and_compose,
+)
 from .store import get_product_repository, new_id, now_iso
 
 logger = logging.getLogger("bocomadp.transfer")
@@ -104,6 +113,9 @@ async def _platform_segment(agent_codes: list[str]) -> dict[str, dict[str, Any]]
             src = dict(markets[0].get("payload") or {})
             profile = {key: src.get(key, "") for key in _PROFILE_FIELDS}
         concurrency = await concurrency_config.get_concurrency(code)
+        template_id = await get_agent_prompt_template_id(
+            code, repository=repo
+        )
         segment[code] = {
             "profile": profile,
             "concurrency": {
@@ -111,6 +123,7 @@ async def _platform_segment(agent_codes: list[str]) -> dict[str, dict[str, Any]]
                     "containers", concurrency_config.default_scene_containers()
                 ),
             },
+            "prompt_template_id": template_id or DEFAULT_TEMPLATE_ID,
         }
     return segment
 
@@ -132,6 +145,42 @@ async def export_config(agent_codes: list[str], *, operator: str) -> dict[str, A
     }
 
 
+async def _compose_import_prompts(
+    sdk_package: dict[str, Any], segment: dict[str, Any]
+) -> list[tuple[str, str]]:
+    """导入前逐条校验提示词并拼接输入边界，返回待写入的模板绑定。"""
+    repo = get_product_repository()
+    bindings: list[tuple[str, str]] = []
+    agents = sdk_package.get("agents") or []
+    for item in agents:
+        if not isinstance(item, dict):
+            continue
+        code = str(
+            item.get("agent_code") or item.get("agentCode") or ""
+        ).strip()
+        info = segment.get(code) if isinstance(segment, dict) else None
+        template_id = str(
+            (info or {}).get("prompt_template_id") or ""
+        ).strip() or DEFAULT_TEMPLATE_ID
+        prompt = item.get("system_prompt")
+        if prompt is None and isinstance(item.get("config"), dict):
+            prompt = item["config"].get("system_prompt")
+        if code and is_builtin_agent(code):
+            continue
+        try:
+            template = await get_prompt_template(template_id, repository=repo)
+            composed = validate_and_compose(template, prompt)
+        except PromptTemplateError as exc:
+            label = code or "(未命名)"
+            raise TransferError(
+                f"配置包中智能体 {label} 的系统提示词校验失败：{exc.message}"
+            ) from exc
+        item["system_prompt"] = composed
+        if code:
+            bindings.append((code, template_id))
+    return bindings
+
+
 async def import_config(package: Any, *, operator: str) -> dict[str, Any]:
     """导入配置包：SDK 部分落库，平台部分落待发布草稿态，不自动上架。"""
     data = _validate_package(package)
@@ -148,10 +197,21 @@ async def import_config(package: Any, *, operator: str) -> dict[str, Any]:
                 normalize_tool_name(name) for name in item["local_tools"]
             ]
     segment = data.get(PLATFORM_KEY) or {}
+    bindings = await _compose_import_prompts(sdk_package, segment)
 
     import_result = await _manage_client().import_agents(
         sdk_package, operator=operator
     )
+    succeeded = _succeeded_codes(import_result)
+    repo = get_product_repository()
+    for code, template_id in bindings:
+        if code in succeeded:
+            await bind_agent_prompt_template(
+                code,
+                template_id,
+                user_id=operator,
+                repository=repo,
+            )
     drafted = await _draft_platform_targets(segment, import_result, operator=operator)
     return {
         **import_result,
