@@ -25,7 +25,7 @@ import zipfile
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from ..adapters.bocomagent import get_skill_hub
+from ..adapters import get_skill_hub
 from ..ids import normalize_agent_code
 from ..sdk.manage_client import ManageClient, ManageClientError
 

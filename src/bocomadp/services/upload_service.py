@@ -14,7 +14,7 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 from typing import Any
 
-from ..adapters.bocomagent import get_runtime_config, get_workspace_files
+from ..adapters import get_runtime_config, get_workspace_files
 from ..config import PlatformSettings, SdkAdapterSettings
 from ..sdk.manage_client import ManageClient, ManageClientError
 from ..products.store import get_product_repository, new_id, now_iso
@@ -149,9 +149,7 @@ class UploadService:
             size = len(content)
             url = _download_url(session_id, filename, agent_code)
             storage = "local"
-            extra = {"path": str(target)}
-
-            extra["kind"] = "document"
+            extra = {"path": str(target), "kind": "document"}
 
         workspace_port = self._workspace or get_workspace_files()
         if session_id and workspace_port.enabled():

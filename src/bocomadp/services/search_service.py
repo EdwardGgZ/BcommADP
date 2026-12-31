@@ -20,7 +20,7 @@ from typing import Any
 
 import httpx
 
-from ..adapters.bocomagent import get_runtime_config
+from ..adapters import get_runtime_config
 from ..config import PlatformSettings
 
 logger = logging.getLogger("bocomadp.search")

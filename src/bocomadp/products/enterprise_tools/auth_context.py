@@ -27,7 +27,7 @@ class ResolvedAuth:
 
 def _session_params() -> dict[str, str]:
     try:
-        from ...adapters.bocomagent import get_session_context
+        from ...adapters import get_session_context
 
         return get_session_context().params() or {}
     except Exception:

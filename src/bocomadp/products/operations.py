@@ -15,7 +15,7 @@ from urllib.parse import quote, unquote
 from fastapi import File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 
-from ..adapters.bocomagent import get_runtime_config, get_workspace_files
+from ..adapters import get_runtime_config, get_workspace_files
 from ..capabilities import get_backend
 from ..config import PlatformSettings, SdkAdapterSettings
 from ..sdk.manage_client import (

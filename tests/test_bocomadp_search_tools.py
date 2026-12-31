@@ -285,7 +285,7 @@ class SearchToolAndRouteTests(unittest.TestCase):
             state=SimpleNamespace(user=SimpleNamespace(user_id="alice"))
         )
         with patch.object(knowledge, "get_product_repository", return_value=_Repo()), patch.object(
-            knowledge, "SearchService", return_value=_FakeService()
+            knowledge, "get_knowledge_port", return_value=_FakeService()
         ):
             result = asyncio.run(
                 knowledge.search_kb("kb-1", {"query": "余额"}, request)

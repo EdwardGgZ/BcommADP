@@ -122,7 +122,7 @@ def _hitl_available() -> bool:
     日志里没有任何错误。starter 不硬依赖 hitl 包：取不到一律按未启用处理。
     """
     try:
-        from bocomadp.adapters.bocomagent import get_hitl_status
+        from bocomadp.adapters import get_hitl_status
 
         return bool(get_hitl_status().enabled())
     except Exception:  # noqa: BLE001 - 包不存在 / 未装配
@@ -160,7 +160,7 @@ async def _is_user_confirmed(tool_call_id: str) -> bool:
     if not tool_call_id:
         return False
     try:
-        from bocomadp.adapters.bocomagent import get_hitl_status
+        from bocomadp.adapters import get_hitl_status
 
         status = await get_hitl_status().pending_status(tool_call_id)
     except Exception as exc:  # noqa: BLE001 - 未装配/存储异常不得放行
@@ -365,7 +365,7 @@ class ToolPermissionMiddleware(MiddlewareBase):
             return cached[1]
 
         # 延迟导入：适配层缺失时只在真正需要机构判定时暴露失败
-        from bocomadp.adapters.bocomagent import get_user_org
+        from bocomadp.adapters import get_user_org
 
         names = await get_user_org().branch_names(user_code)
         logger.info(

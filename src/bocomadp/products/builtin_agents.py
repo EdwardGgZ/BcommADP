@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from ..adapters.bocomagent import get_agent_directory
+from ..adapters import get_agent_directory
 from ..config import PlatformSettings
 from ..ids import AGENT_CREATOR_CODE, OPS_ASSISTANT_CODE
 

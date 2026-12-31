@@ -49,7 +49,7 @@ class PrivateSkillsMiddleware(MiddlewareBase):
         if self._user_id and self._user_id.lower() != "anonymous":
             return self._user_id
         try:
-            from bocomadp.adapters.bocomagent import get_session_context
+            from bocomadp.adapters import get_session_context
 
             return get_session_context().user_id()
         except Exception:  # noqa: BLE001 - 身份读取失败按无私有技能处理

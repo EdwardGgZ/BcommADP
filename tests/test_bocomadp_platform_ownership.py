@@ -451,7 +451,7 @@ class KnowledgeOwnershipTests(_BaseCase):
                 return_value=self.repo,
             ),
             patch.object(
-                product_knowledge, "SearchService", return_value=_Search()
+                product_knowledge, "get_knowledge_port", return_value=_Search()
             ),
         ):
             created = self._call(

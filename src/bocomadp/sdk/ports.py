@@ -212,11 +212,6 @@ class WorkspaceFilesPort(Protocol):
         ...
 
 
-    def skills_dir(self) -> str:
-        """返回技能包共享目录的绝对路径（可写）。"""
-        ...
-
-
 @runtime_checkable
 class BootstrapPort(Protocol):
     """框架装配自检。"""
@@ -227,4 +222,26 @@ class BootstrapPort(Protocol):
 
     def agent_factory_count(self) -> int:
         """返回已注册的 Agent 工厂数量。"""
+        ...
+
+
+@runtime_checkable
+class KnowledgePort(Protocol):
+    """平台自定义知识库检索端口（框架中立）。
+
+    与 SDK 原生 ``config.knowledge`` 装配的 ``cross_search`` 工具职责不同：
+    本端口是平台侧统一检索入口，供知识库管理路由与运行期检索工具共用；
+    返回结构与 ``SearchService`` 一致，服务不可用时降级返回不可用结果。
+    """
+
+    async def search_knowledge(
+        self, query: str, *, user_code: str = ""
+    ) -> dict[str, Any]:
+        """知识库混合检索，返回命中片段与来源信息。"""
+        ...
+
+    async def search_faq(
+        self, query: str, *, user_code: str = ""
+    ) -> dict[str, Any]:
+        """FAQ 检索，只召回 FAQ 类型知识。"""
         ...

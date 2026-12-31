@@ -15,7 +15,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from ..adapters.bocomagent import get_session_context
+from ..adapters import get_session_context
 from ..config import SdkAdapterSettings
 from ..ids import OPS_ASSISTANT_CODE, normalize_agent_code
 from ..sdk.manage_client import ManageClient, ManageClientError

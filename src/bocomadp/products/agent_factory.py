@@ -11,7 +11,7 @@ import json
 import secrets
 from typing import Any
 
-from ..adapters.bocomagent import get_session_context
+from ..adapters import get_session_context
 from ..config import PlatformSettings, SdkAdapterSettings
 from ..scenarios import UNSCOPED_SCENE, generated_agent_code
 from ..sdk.manage_client import ManageClient, ManageClientError

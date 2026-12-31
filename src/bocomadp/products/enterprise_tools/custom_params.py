@@ -8,7 +8,7 @@ from typing import Any
 def get_custom_params() -> dict[str, Any]:
     """返回当前会话的请求级参数；未透传时返回空字典。"""
     try:
-        from ...adapters.bocomagent import get_session_context
+        from ...adapters import get_session_context
 
         raw = get_session_context().params().get("custom_params")
     except Exception:

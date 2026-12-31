@@ -19,7 +19,7 @@ from typing import Any
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from ..adapters.bocomagent import get_agent_config_policy
+from ..adapters import get_agent_config_policy
 from ..ids import normalize_agent_code
 from ..services.agent_service import AgentService, AgentServiceError
 from ..sdk.manage_client import ManageClientError

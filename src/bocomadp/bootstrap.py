@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 
-from .adapters.bocomagent import get_bootstrap
+from .adapters import get_bootstrap
 
 logger = logging.getLogger("bocomadp.bootstrap")
 

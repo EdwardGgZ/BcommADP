@@ -18,7 +18,7 @@ from typing import Any
 import httpx
 from fastapi import File, Form, HTTPException, Request, UploadFile
 
-from ..services.search_service import SearchService
+from ..adapters import get_knowledge_port
 from .enterprise_tools.config.knowledge_space_config import (
     get_knowledge_space_config,
 )
@@ -401,11 +401,11 @@ async def delete_document(
 async def search_kb(
     kb_id: str, payload: dict[str, Any], request: Request
 ) -> dict[str, Any]:
-    """统一走 ``SearchService`` 知识库检索，返回命中片段与来源。"""
+    """统一走 ``KnowledgePort`` 知识库检索，返回命中片段与来源。"""
     await _require_kb(kb_id, request)
     query = str(payload.get("query") or payload.get("question") or "").strip()
     if not query:
         raise HTTPException(status_code=400, detail="missing query")
-    return await SearchService().search_knowledge(
+    return await get_knowledge_port().search_knowledge(
         query, user_code=current_user(request)
     )

@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from ..adapters.bocomagent import get_session_context
+from ..adapters import get_session_context
 from ..config import PlatformSettings, SdkAdapterSettings
 from ..ids import normalize_agent_code
 from ..sdk.manage_client import ManageClient, ManageClientError

@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from ..adapters.bocomagent import get_agent_config_policy
+from ..adapters import get_agent_config_policy
 from ..ids import (
     from_agent_code,
     is_builtin_agent,
