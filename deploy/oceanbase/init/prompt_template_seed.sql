@@ -10,25 +10,8 @@
 -- init.d 脚本执行时无默认库上下文，显式切入平台库（01-databases.sql 已按字母序先建库）
 USE bocomadp;
 
--- ── 建表 DDL（与 src/bocomadp/products/store.py 的 _DDL 保持一致）──
--- 说明：后端 MySqlProductRepository.initialize 启动时会幂等执行同样语句，
---       手动执行只是提前建表；重复执行无副作用（IF NOT EXISTS）。
-
--- 提示词模板表（独立通用，不与场景码绑定）
-CREATE TABLE IF NOT EXISTS platform_prompt_templates (
-    id VARCHAR(64) NOT NULL, user_id VARCHAR(255) NOT NULL DEFAULT '',
-    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id)
-);
-
--- 智能体与模板绑定表（id = agent_code，payload 存 {"prompt_template_id": ...}）
-CREATE TABLE IF NOT EXISTS platform_agent_prompt_bindings (
-    id VARCHAR(100) NOT NULL, agent_code VARCHAR(100) NOT NULL,
-    user_id VARCHAR(255) NOT NULL DEFAULT '',
-    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id),
-    UNIQUE KEY uq_papb_agent (agent_code)
-);
+-- 表结构由基线脚本 03-bocomadp-platform.sql 预建（进程启动只校验表存在，不建表/改表），
+-- 本脚本仅写入默认模板种子数据。
 
 -- ── 默认模板种子数据 ────────────────────────────────────────
 

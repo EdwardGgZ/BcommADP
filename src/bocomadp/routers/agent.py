@@ -23,7 +23,7 @@ from ..products.identity import (
 from ..products.market import attach_publish_state, delete_agent_with_review
 from ..products.orchestration import OrchestrationError, OrchestrationService
 from ..products.ownership import OwnershipError, require_agent_owner
-from ..products.prompt_templates import PromptTemplateError
+from ..products.prompt_templates import PromptTemplateError, default_agent_prompt
 from ..products.store import get_product_repository
 from ..scenarios import (
     NamingError,
@@ -150,6 +150,15 @@ def _skill_http_error(exc: Exception) -> HTTPException:
     if isinstance(exc, ManageClientError):
         return _as_http_error(exc)
     raise exc
+
+
+def _ensure_system_prompt(body: dict[str, Any], agent_code: str) -> None:
+    """创建时未填写提示词则写入符合默认模板的初始提示词。"""
+    if str(body.get("system_prompt") or "").strip():
+        return
+    name = str(body.get("name") or "").strip() or agent_code
+    description = str(body.get("description") or "").strip()
+    body["system_prompt"] = default_agent_prompt(name, description)
 
 
 def _sdk_payload(payload: dict[str, Any], scene_code: str) -> dict[str, Any]:
@@ -384,6 +393,7 @@ async def create_agent_with_generated_code(
     body.pop("agent_code", None)
     for attempt in range(3):
         agent_code = generated_agent_code(name, scene_code)
+        _ensure_system_prompt(body, agent_code)
         try:
             result = await _service().create_agent(agent_code, body, operator=operator)
         except (ManageClientError, AgentServiceError, PromptTemplateError) as exc:
@@ -414,6 +424,7 @@ async def _create_agent(
 ) -> dict[str, Any]:
     body = _sdk_payload(payload, scene_code)
     body.pop("agent_code", None)
+    _ensure_system_prompt(body, agent_code)
     try:
         result = await _service().create_agent(agent_code, body, operator=operator)
     except (ManageClientError, AgentServiceError, PromptTemplateError) as exc:

@@ -19,6 +19,7 @@ from ..ids import (
 from ..products.prompt_templates import (
     DEFAULT_TEMPLATE_ID,
     bind_agent_prompt_template,
+    default_agent_prompt,
     get_agent_prompt_template_id,
     get_binding_map,
     get_prompt_template,
@@ -440,6 +441,11 @@ class AgentService:
             key: source[key] for key in _COPYABLE_AGENT_FIELDS if key in source
         }
         overrides_body = dict(overrides or {})
+        if not str(payload.get("system_prompt") or "").strip():
+            payload["system_prompt"] = default_agent_prompt(
+                str(payload.get("name") or new_agent_code or ""),
+                str(payload.get("description") or ""),
+            )
         template_id = str(
             overrides_body.pop("prompt_template_id", "") or ""
         ).strip()

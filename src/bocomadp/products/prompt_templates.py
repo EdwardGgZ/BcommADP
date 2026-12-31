@@ -438,6 +438,21 @@ def validate_and_compose(
     return "\n\n".join(parts)
 
 
+def default_agent_prompt(name: str, description: str = "") -> str:
+    """为前端新建但尚未填写提示词的智能体生成符合模板的默认提示词。"""
+    label = str(name or "").strip() or "智能体助手"
+    desc = str(description or "").strip() or "负责承接用户的业务咨询并按职责范围提供处理指引"
+    return (
+        "## 角色定位\n"
+        f"你是“{label}”，{desc}，需要准确理解用户诉求并给出可执行、可核验的业务答复。\n\n"
+        "## 业务范围与边界\n"
+        f"只处理与“{label}”职责相关的业务问题，不处理与职责无关的请求，也不提供超出授权的业务办理或信息查询；"
+        "遇到不明确的需求先向用户澄清，不臆测业务规则。\n\n"
+        "## 输出规范\n"
+        "使用简洁、准确、可执行的中文作答，先给出结论再分条说明，不编造不确定的业务信息。"
+    )
+
+
 def default_scene_prompt(name: str, scene_code: str = "") -> str:
     """为平台自动注册的场景专用智能体生成符合模板的默认提示词。"""
     scene = str(scene_code or "").strip() or "通用"
@@ -602,6 +617,7 @@ __all__ = [
     "PromptTemplateError",
     "TEMPLATES_DOMAIN",
     "bind_agent_prompt_template",
+    "default_agent_prompt",
     "default_member_prompt",
     "default_scene_prompt",
     "default_template",

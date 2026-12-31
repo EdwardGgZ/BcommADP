@@ -436,6 +436,31 @@ class TestAgentSceneRoutes(unittest.TestCase):
         self.assertEqual(agent_service.calls[0][2]["status"], 1)
         self.assertEqual(version_service.records, [])
 
+    def test_create_fills_default_prompt_when_omitted(self) -> None:
+        agent_service = _FakePlatformAgentService()
+
+        async def run() -> httpx.Response:
+            with (
+                patch.object(agent_routes, "_service", return_value=agent_service),
+                patch.object(agent_routes, "_version_service", return_value=_FakeVersionService()),
+                patch.object(agent_routes, "bind_scene", new_callable=AsyncMock),
+            ):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=self._app()),
+                    base_url="http://test",
+                    headers={"X-User-ID": "admin"},
+                ) as client:
+                    return await client.post(
+                        "/platform/agents",
+                        json={"name": "默认提示词助手", "agent_code": "default-prompt-agent"},
+                    )
+
+        response = asyncio.run(run())
+        self.assertEqual(response.status_code, 200)
+        prompt = agent_service.calls[0][2]["system_prompt"]
+        self.assertIn("## 角色定位", prompt)
+        self.assertIn("## 业务范围与边界", prompt)
+
     def test_create_without_name_is_rejected_when_generating(self) -> None:
         async def run() -> httpx.Response:
             with patch.object(

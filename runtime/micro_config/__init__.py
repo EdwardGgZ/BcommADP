@@ -14,7 +14,7 @@ SDK 在 ``common.config`` 模块级就构造 ``settings`` 单例，晚注册读�
 1.3.1 的 ``bocomagent.app.config`` 兼容垫片与 ``BAGENT_ENV_FILE`` 依赖已移除。
 
 环境按 ``ENV`` 直接匹配 ``microapp_config_{ENV}.py``（如 ``ENV=prd`` →
-``microapp_config_prd.py``）；不设 = sit；不再提供 ``.env.*`` 文件。
+``microapp_config_prd.py``）；不设 = local（本地 mock）；不再提供 ``.env.*`` 文件。
 
 对外出口（PEP 562 惰性，导入模块本身不触发配置加载）：
 
@@ -26,7 +26,7 @@ import os
 import re
 from pathlib import Path
 
-_DEFAULT_ENV = "sit"
+_DEFAULT_ENV = "local"
 _ENV_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 
 
