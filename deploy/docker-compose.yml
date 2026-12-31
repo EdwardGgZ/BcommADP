@@ -105,13 +105,12 @@ services:
       PORT: 8012
       TZ: Asia/Shanghai
       BAGENT_CONFIG_DIR: /app/runtime/agent_configs
-      # OceanBase（MySQL 模式）：SDK 运行态与平台管理端共用实例，库各自维护
+      # 数据库、Redis 与沙箱配置由平台部署 env 提供（deploy/.env），SDK 直接复用同名环境变量
       OB_MYSQL_HOST:
       OB_MYSQL_PORT:
       OB_MYSQL_DATABASE:
       OB_MYSQL_USER:
       OB_MYSQL_PASSWORD:
-      # 平台管理端存储（platform_* 表），平台自有变量与数据库
       BOCOMADP_DB_HOST:
       BOCOMADP_DB_PORT:
       BOCOMADP_DB_DATABASE:
@@ -120,8 +119,6 @@ services:
       REDIS_HOST:
       REDIS_PORT:
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
-      CONFIG_SOURCE:
-      CONFIG_SEED_FROM_FILES:
       # 微应用注册中心（内网 jumpcloud）续约开关；无内网环境设为 false 关闭后台续约
       MICROAPP_REGISTRATION_ENABLED: ${MICROAPP_REGISTRATION_ENABLED:-true}
       BOCOMADP_STORAGE_BACKEND: mysql

@@ -71,22 +71,8 @@ app_env = {
 
     # =============================================================================
     # ③ 存储（OceanBase（MySQL 模式） / Redis，compose 本地容器）
+    # 连接与认证由平台部署 env 提供，SDK 直接复用同名环境变量，此处不重复声明。
     # =============================================================================
-    'OB_MYSQL_HOST': 'oceanbase',
-    'OB_MYSQL_PORT': '2881',
-    'OB_MYSQL_DATABASE': 'bocomagent',
-    'OB_MYSQL_USER': 'root@test',
-    'OB_MYSQL_PASSWORD': 'bocomadp',
-
-    'BOCOMADP_DB_HOST': 'oceanbase',
-    'BOCOMADP_DB_PORT': '2881',
-    'BOCOMADP_DB_DATABASE': 'bocomadp',
-    'BOCOMADP_DB_USER': 'root@test',
-    'BOCOMADP_DB_PASSWORD': 'bocomadp',
-
-    'REDIS_HOST': 'redis',
-    'REDIS_PORT': '6379',
-    # Redis 认证密码由部署参数 deploy/.env 的 REDIS_PASSWORD 统一注入。
 
     # =============================================================================
     # ④ 工具与中间件
@@ -119,11 +105,9 @@ app_env = {
 
     # =============================================================================
     # ⑨ Workspace 沙箱与检索
+    # 沙箱开关、目录、后端与隔离模式由平台部署 env 提供（deploy/.env），
+    # SDK 直接复用同名环境变量，此处不重复声明。
     # =============================================================================
-    'WORKSPACE_ENABLED': 'true',
-    'WORKSPACE_BASEDIR': '/tmp/finx-workspaces',
-    'WORKSPACE_BACKEND': 'k8s',
-    'WORKSPACE_ISOLATION': 'session',
     'ONLINE_SEARCH_API_BASE_URL': '',
     'ONLINE_SEARCH_API_TIMEOUT': '15',
 

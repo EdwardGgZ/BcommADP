@@ -75,28 +75,8 @@ app_env = {
     # AMAP_API_KEY=
     # =============================================================================
     # ③ 存储（OceanBase（MySQL 模式） / Redis）
+    # 连接与认证由平台部署 env 提供，SDK 直接复用同名环境变量，此处不重复声明。
     # -----------------------------------------------------------------------------
-    # --- OceanBase（MySQL 模式；运行态主库：users/sessions/messages/scene_config/webhook_config）--
-    # 测试环境：连接 compose 的 OceanBase 服务（端口 2881）；表由 deploy/oceanbase/init/ DDL 预建，进程只校验不建表
-    'OB_MYSQL_HOST': 'oceanbase',
-    'OB_MYSQL_PORT': '2881',
-    'OB_MYSQL_DATABASE': 'bocomagent',
-    'OB_MYSQL_USER': 'root@test',
-    'OB_MYSQL_PASSWORD': 'bocomadp',
-
-    # --- 平台管理端存储（platform_* 表；平台自有库与变量）---
-    'BOCOMADP_DB_HOST': 'oceanbase',
-    'BOCOMADP_DB_PORT': '2881',
-    'BOCOMADP_DB_DATABASE': 'bocomadp',
-    'BOCOMADP_DB_USER': 'root@test',
-    'BOCOMADP_DB_PASSWORD': 'bocomadp',
-
-    # --- Redis（短期记忆/意图缓存/配置热更新；）
-    'REDIS_HOST': 'redis',
-    'REDIS_PORT': '6379',
-    # Redis 认证密码由部署参数 deploy/.env 的 REDIS_PASSWORD 统一注入
-    # （compose 同时配置 redis --requirepass 与 platform 环境变量），不在本文件重复声明。
-
     # REDIS_MODE=standalone                 # standalone / sentinel
     # 哨兵模式（REDIS_MODE=sentinel 时生效，此时 HOST/PORT 被忽略）：
     # REDIS_SENTINEL_NODES=10.0.0.1:26379,10.0.0.2:26379
@@ -174,26 +154,8 @@ app_env = {
     # =============================================================================
     # ⑨ Workspace 沙箱与检索
     # -----------------------------------------------------------------------------
-    # 全局开关：与 Agent 配置 config_json.workspace.enabled 同时为 true 才启用
-    'WORKSPACE_ENABLED': 'true',
-    'WORKSPACE_BASEDIR': '/tmp/finx-workspaces',
-    # 生产使用 K8s 沙箱隔离（参考原平台）；后续切换 SDK opentrek_http 只改配置
-    'WORKSPACE_BACKEND': 'k8s',
-    'WORKSPACE_ISOLATION': 'session',
-    # K8s 沙箱配置（ADP_K8S_ 前缀）
-    # ADP_K8S_KUBECONFIG=/path/to/kubeconfig
-    # ADP_K8S_NAMESPACE=agentscope
-    # ADP_K8S_IMAGE=python:3.11-slim
-    # ADP_K8S_IMAGE_PULL_POLICY=IfNotPresent
-    # ADP_K8S_RESOURCES_CPU_REQUEST=500m
-    # ADP_K8S_RESOURCES_CPU_LIMIT=500m
-    # ADP_K8S_RESOURCES_MEM_REQUEST=1Gi
-    # ADP_K8S_RESOURCES_MEM_LIMIT=1Gi
-    # ADP_K8S_STORAGE_CLASS=
-    # ADP_K8S_STORAGE_SIZE=10Gi
-    # ADP_K8S_DELETE_PVC_ON_CLOSE=false
-    # ADP_K8S_TTL=1800
-    # ADP_K8S_SWEEP_INTERVAL=300
+    # 沙箱开关、目录、后端与隔离模式由平台部署 env 提供（deploy/.env），
+    # SDK 直接复用同名环境变量，此处不重复声明。
     # 外部联网检索服务（platform_online_search）；留空时工具返回不可用提示
     'ONLINE_SEARCH_API_BASE_URL': '',
     'ONLINE_SEARCH_API_TIMEOUT': '15',

@@ -121,7 +121,7 @@ PYTHONPATH=src python -m unittest discover -s tests -t . -p 'test_bocomadp_*.py'
 
 - `runtime/agent_configs/`：agents.yml、skills.yml、remote_expose.yml 及意图/HITL/技能资产。
 - `runtime/middlewares/`、`runtime/plugins/`、`runtime/tools/`、`runtime/models/`：平台侧扩展点；中间件按 1.3.5 registry 协议由 `MIDDLEWARE_MODULES` 点名模块路径、参数内化在 `_DEFAULTS`，无 `middlewares.yml`。
-- `runtime/micro_config/microapp_config_{ENV}.py`（当前有 sit / uat / local / prd）：运行时配置真实源（导出 `microapp_config` 与 `app_env`，经 `register_app_env` 注入 `AppEnvSource`，不写 `os.environ`）；`ENV` 直接匹配同名 `microapp_config_<env>.py`（不设默认 sit），`uat` 与 `sit` 逻辑一致，`local` 外部服务指向 `deploy/mock` 本地 mock 服务，不再读取 `.env.*`。
+- `runtime/micro_config/microapp_config_{ENV}.py`（当前有 sit / uat / local / prd）：业务/SDK 外部服务配置真实源（导出 `microapp_config` 与 `app_env`，经 `register_app_env` 注入 `AppEnvSource`，不写 `os.environ`）；`ENV` 直接匹配同名 `microapp_config_<env>.py`（不设默认 sit），`uat` 与 `sit` 逻辑一致，`local` 外部服务指向 `deploy/mock` 本地 mock 服务；数据库、Redis、沙箱与模型接入由平台部署 env（`deploy/.env`）提供，SDK 直接复用同名环境变量，不再读取 `.env.*`。
 - `runtime/main.py`：SDK app + 平台管理路由的启动入口。
 
 前后端分离部署（推荐）：
