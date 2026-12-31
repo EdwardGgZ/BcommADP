@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "audit_report": {
+      "name": "audit_report",
+      "description": "audit_report MCP —— 无状态 HTTP 接入（原 bocomadp/mcp/custom/mobile_bank.py，已改名 audit_report 并改测试环境地址）",
+      "baseUrl": "http://12.244.163.169:8089/mcp",
+      "headers": {},
+      "timeout": 30.0,
+      "type": "streamable_http"
+    }
+  }
+}
