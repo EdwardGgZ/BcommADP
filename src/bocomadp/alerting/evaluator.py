@@ -10,6 +10,8 @@
 - **恢复**：条件不再命中且**指标可用**时标记 ``resolved`` 并发一次恢复通知；
 - **数据不可用**（``data_available=false``）时既不触发也不恢复——"没数据"
   不能被当成"已恢复"；
+- **规则禁用**：规则被禁用后显式 resolve 其活跃告警并发恢复通知，
+  避免告警悬挂在 ``active``（禁用规则的指纹仍计入 evaluated，stale 扫描不会碰它）；
 - **陈旧告警**：本轮未评估到的活跃告警（目标占用归零/窗口滑出）视为恢复；
 - 评估任务自身异常不崩，连续失败 3 次发一次自监控通知（每小时最多一次）。
 """
@@ -112,6 +114,21 @@ class AlertEvaluator:
                 fp = store.fingerprint(str(rule_id), scope)
                 evaluated.add(fp)
                 if not rule.get("enabled", True):
+                    # 规则已禁用：显式恢复其活跃告警，避免告警悬挂在 active。
+                    if not dry_run:
+                        existing = await store.find_open(fp)
+                        if existing is not None:
+                            closed = await store.resolve(
+                                fp,
+                                message=(
+                                    f"{rule.get('name')}：规则已禁用，自动恢复"
+                                ),
+                            )
+                            if closed is not None:
+                                resolved.append(closed)
+                                await notifier.notify(
+                                    "alert.resolved", closed, settings=settings
+                                )
                     continue
                 hit = rules_mod.evaluate_condition(rule, sample.get("value"))
                 if hit is None:

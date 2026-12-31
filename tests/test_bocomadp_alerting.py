@@ -821,6 +821,17 @@ class EvaluatorTests(_Base):
         result, _ = self._run([_sample(0.95)], rules=rules)
         self.assertEqual(result["fired"], [])
 
+    def test_disabling_rule_resolves_open_alert(self) -> None:
+        self._run([_sample(0.9)])
+        self.assertEqual(len(asyncio.run(store_mod.list_active())), 1)
+        result, notified = self._run(
+            [_sample(0.9)], rules=[_rule(enabled=False)]
+        )
+        self.assertEqual(result["fired"], [])
+        self.assertEqual(len(result["resolved"]), 1)
+        self.assertEqual(notified[-1]["event"], "alert.resolved")
+        self.assertEqual(asyncio.run(store_mod.list_active()), [])
+
     def test_agent_exception_threshold_applies(self) -> None:
         rules = [
             _rule(),

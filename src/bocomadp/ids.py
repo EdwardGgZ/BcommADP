@@ -21,7 +21,7 @@ from_agent_code = validate_agent_code
 #: 平台内置智能体：由平台配置供给，只服务平台内置入口，不进入用户可见的
 #: 开发列表与市场，也不参与发布审批。
 #: - ``_agent-creator``：智能工作台助手（测试为智能体工厂，生产为流程介绍助手）；
-#: - ``_ops-assistant``：使用问题排障助手（仅审核员/管理员可用）。
+#: - ``_ops-assistant``：使用问题排障助手（所有已登录用户可用，工具按角色裁剪数据）。
 AGENT_CREATOR_CODE = "_agent-creator"
 OPS_ASSISTANT_CODE = "_ops-assistant"
 BUILTIN_AGENT_CODES: frozenset[str] = frozenset(

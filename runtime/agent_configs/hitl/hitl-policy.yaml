@@ -61,3 +61,7 @@ rules:
 
   # 高危命令：即使有人把它改成 allow，bypass_immune 也会强制 ASK
   - { match: "dangerous_bash", action: ask, risk: high, bypass_immune: true, reason: "高危命令必须人工确认" }
+
+  # ===== 平台内置工具 =====
+  # 排障助手只读诊断工具：全部只读查询，自动放行，避免每个诊断步骤都弹人工确认
+  - { match: "platform_ops_*", action: allow, reason: "排障助手只读诊断工具自动放行" }
