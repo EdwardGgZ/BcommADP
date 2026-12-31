@@ -20,6 +20,7 @@ from bocomadp import (
     normalize_agent_code,
     to_agent_code,
 )
+from bocomadp.sdk.manage_client import ManageFileResponse
 
 
 class TestAgentCodeMapping(unittest.TestCase):
@@ -68,18 +69,26 @@ class TestManageClient(unittest.TestCase):
 
         asyncio.run(run())
 
-        self.assertEqual(seen["url"], "http://sdk.test/api/manage/agents")
+        self.assertEqual(
+            seen["url"], "http://sdk.test/api/manage/resource/create"
+        )
         self.assertEqual(seen["headers"]["x-admin-token"], "secret-token")
         self.assertEqual(
             seen["payload"],
-            {"agent_name": "测试助手", "agent_code": "agent-1"},
+            {
+                "resource": "agents",
+                "agent_name": "测试助手",
+                "agent_code": "agent-1",
+            },
         )
 
-    def test_get_profile_uses_agent_code_in_path(self) -> None:
-        seen: dict[str, str] = {}
+    def test_get_profile_posts_code1(self) -> None:
+        seen: dict[str, object] = {}
 
         def handler(request: httpx.Request) -> httpx.Response:
             seen["url"] = str(request.url)
+            seen["method"] = request.method
+            seen["payload"] = json.loads(request.content)
             return httpx.Response(200, json={"agent_code": "agent-1"})
 
         async def run() -> None:
@@ -94,10 +103,12 @@ class TestManageClient(unittest.TestCase):
 
         asyncio.run(run())
 
+        self.assertEqual(seen["method"], "POST")
         self.assertEqual(
             seen["url"],
-            "http://sdk.test/api/manage/agents/agent-1/profile",
+            "http://sdk.test/api/manage/agents/profile/get",
         )
+        self.assertEqual(seen["payload"], {"code1": "agent-1"})
 
     def test_manage_client_raises_on_error(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
@@ -115,6 +126,133 @@ class TestManageClient(unittest.TestCase):
                 self.assertEqual(exc_info.exception.status_code, 404)
 
         asyncio.run(run())
+
+
+class TestManageFileEndpoints(unittest.TestCase):
+    def test_view_scoped_posts_json_and_returns_binary(self) -> None:
+        seen: dict[str, object] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen["url"] = str(request.url)
+            seen["headers"] = dict(request.headers)
+            seen["payload"] = json.loads(request.content)
+            return httpx.Response(
+                200,
+                content=b"%PDF",
+                headers={
+                    "content-type": "application/pdf",
+                    "content-disposition": "attachment; filename*=UTF-8''a.pdf",
+                },
+            )
+
+        async def run() -> None:
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(handler)
+            ) as http_client:
+                client = ManageClient(
+                    SdkAdapterSettings(base_url="http://sdk.test"), http_client
+                )
+                result = await client.view_multimodal_scoped(
+                    "alice",
+                    "s1",
+                    "季度报告.pdf",
+                    download=True,
+                    identity_headers={"guwp-token": "t", "host": "ignore"},
+                )
+                self.assertIsInstance(result, ManageFileResponse)
+                self.assertEqual(result.content, b"%PDF")
+                self.assertEqual(result.media_type, "application/pdf")
+                self.assertIn("a.pdf", result.content_disposition)
+
+        asyncio.run(run())
+
+        self.assertEqual(
+            seen["url"], "http://sdk.test/api/multimodal/view/scoped"
+        )
+        self.assertEqual(
+            seen["payload"],
+            {
+                "userId": "alice",
+                "sessionId": "s1",
+                "objectName": "季度报告.pdf",
+                "download": True,
+            },
+        )
+        headers = seen["headers"]
+        self.assertEqual(headers["guwp-token"], "t")
+        self.assertNotEqual(headers.get("host"), "ignore")
+
+    def test_session_outputs_use_fixed_post_and_identity_headers(self) -> None:
+        seen: list[dict[str, object]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(
+                {
+                    "url": str(request.url),
+                    "headers": dict(request.headers),
+                    "payload": json.loads(request.content),
+                }
+            )
+            if str(request.url).endswith("/outputs/download"):
+                if len(seen) == 3:
+                    return httpx.Response(
+                        200,
+                        json={
+                            "sessionId": "s1",
+                            "viewPath": "alice/s1/report.md",
+                        },
+                    )
+                return httpx.Response(
+                    200,
+                    content=b"report",
+                    headers={"content-type": "application/octet-stream"},
+                )
+            return httpx.Response(
+                200, json={"sessionId": "s1", "items": []}
+            )
+
+        async def run() -> None:
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(handler)
+            ) as http_client:
+                client = ManageClient(
+                    SdkAdapterSettings(base_url="http://sdk.test"), http_client
+                )
+                headers = {"guwp-token": "t", "x-other": "drop"}
+                await client.list_session_outputs(
+                    "s1", agent_code="agent-1", identity_headers=headers
+                )
+                binary = await client.download_session_output(
+                    "s1", "report.md", agent_code="agent-1",
+                    identity_headers=headers,
+                )
+                as_json = await client.download_session_output(
+                    "s1", "report.md", agent_code="agent-1",
+                    identity_headers=headers,
+                )
+                self.assertIsInstance(binary, ManageFileResponse)
+                self.assertEqual(binary.content, b"report")
+                self.assertEqual(as_json["viewPath"], "alice/s1/report.md")
+
+        asyncio.run(run())
+
+        self.assertEqual(
+            seen[0]["url"], "http://sdk.test/api/sessions/outputs"
+        )
+        self.assertEqual(
+            seen[0]["payload"], {"sessionId": "s1", "agentCode": "agent-1"}
+        )
+        self.assertEqual(
+            seen[1]["url"], "http://sdk.test/api/sessions/outputs/download"
+        )
+        self.assertEqual(
+            seen[1]["payload"],
+            {"sessionId": "s1", "name": "report.md", "agentCode": "agent-1"},
+        )
+        for call in seen:
+            headers = call["headers"]
+            self.assertEqual(headers["guwp-token"], "t")
+            self.assertNotIn("x-other", {key.lower() for key in headers})
 
 
 class TestPlatformSettings(unittest.TestCase):

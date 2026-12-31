@@ -29,9 +29,9 @@ def agent_item_to_sdk_config(item: dict[str, Any]) -> dict[str, Any]:
         or item.get("local_tools")
         or [],
     }
-    # SDK 文件模式只认顶层四块；config_json 是平台/DB 模式下的同一组配置，
+    # SDK 文件模式只认顶层五块；config_json 是平台/DB 模式下的同一组配置，
     # 展开成顶层键，避免写出 SDK 不读的嵌套 config_json。
-    config_blocks = ("memory", "context", "workspace", "knowledge")
+    config_blocks = ("memory", "context", "workspace", "knowledge", "telemetry")
     for key in config_blocks:
         value = (item.get("config_json") or {}).get(key)
         if value is None:

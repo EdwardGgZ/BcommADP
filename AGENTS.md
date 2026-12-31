@@ -27,7 +27,7 @@ openspec/
 
 ## 本期基线（不可随意变更）
 
-- SDK：固定基线 `bocom-euvd-bocomagent==1.3.5`、`agentscope==2.0.11`（`BocomAgentFramework` tag `v1.3.5` 的行内定制发行包，导入名仍为 `bocomagent`）；由内网 PyPI 源 `BOCOM_WHEEL_INDEX`（默认 `http://afty.bocomm.tst/repo/api/pypi/pypi-public/simple`）安装，`wheels/` 仅放补充依赖 whl。升级 SDK 需单独变更并回归 `adapters/bocomagent`。
+- SDK：固定基线 `bocom-euvd-bocomagent==1.3.5`、`agentscope==2.0.11`（`BocomAgentFramework` tag `v1.3.5` 的行内定制发行包，导入名仍为 `bocomagent`）；SDK whl 随仓库放在 `wheels/bocom_euvd_bocomagent-1.3.5-py3-none-any.whl`。`deploy/Dockerfile` 用于外网全量构建（SDK 从本地 `wheels/` 安装，其余依赖走默认公网源）；`deploy/Dockerfile.sdk-update` 仅更新 SDK 版本，兼容内网/外网/本地依赖（`DEP_SOURCE=internal|public|local`）。升级 SDK 需替换本地 whl、单独变更并回归 `adapters/bocomagent`。
 - 实施顺序：环境 → 契约 → 能力 → 割接；按条目推进，进度以 `tasks.md` 勾选为准。
 - 存储：与 SDK 一致使用 OceanBase（MySQL 模式，本地 `quay.io/oceanbase/oceanbase-ce:4.4.2-lts` / 2881），生产切换只改连接配置；Redis 6379 + `mock/start.sh --all`。SDK 运行态库 `bocomagent`（`OB_MYSQL_*`）、平台管理端库 `bocomadp`（`BOCOMADP_DB_*`，`platform_*` 表），同一实例各自维护。SDK 1.3.x 的 `DATETIME(6) DEFAULT (now())` 在 OceanBase 4.4 非法，由 `src/bocomadp/adapters/bocomagent/oceanbase_ddl.py` 在 `infra.boot` 前注册 DDL 兼容（不改 whl）。配置以 `runtime/micro_config/microapp_config_{sit,uat,prd}.py` 的 `app_env` 为真实源（1.3.5 已由 dotenv 迁到 py 字典，经 `register_app_env` 注入 `AppEnvSource`，不写 `os.environ`；`uat` 与 `sit` 逻辑一致），按 `ENV` 自动选择；不再提供 local 配置与 `.env.*` 文件，本地手册旧段落不作为依据。
 - 范围外：TTS、渠道 Channel、行内真实基础设施与微应用通道联调。
@@ -37,7 +37,7 @@ openspec/
 - 目标 SDK 以 whl 形式消费；不改 whl 内路由、中间件、装配时序，不改框架运行态与 6 张管理态表结构。
 - 企业能力通过 `agent_configs/`、`models/*.yaml`、`runtime/micro_config/microapp_config_*.py`（`app_env`）、`src/tools/*.py`、`src/plugins/`、`src/middlewares/` 等允许扩展点接入。
 - 任何脱离 `app.main` 的自定义装配必须先调用 `patch_toolkit()`，并断言 `agent_factories > 0`。
-- SDK 固定 1.3.5 内网基线；升级用 `deploy/Dockerfile.sdk-update` 从内网 PyPI 同步或离线 whl 替换，升级后回归 `src/bocomadp/adapters/bocomagent` 与 `tests/test_sdk_boundary.py`。
+- SDK 固定 1.3.5 本地 whl 基线；升级替换 `wheels/` 中的 SDK whl 后用 `deploy/Dockerfile.sdk-update` 替换（`DEP_SOURCE=internal` 走固定内网依赖源，`DEP_SOURCE=local` 仅用本地 wheels/，`WITH_DEPS=0` 不解析依赖）或全量重建，升级后回归 `src/bocomadp/adapters/bocomagent` 与 `tests/test_sdk_boundary.py`。
 - 发布分支已完成 MCP 2.x 改造，禁止重复实施。
 
 ## 平台操作流程（产品约定）
@@ -89,6 +89,6 @@ openspec/
 - 规则模型：字段仅 `rule_id`/`name`/`scope`/`agent_code`/`metric`/`op`/`threshold`/`severity`/`enabled`/`description`；身份 `rule_id`+`agent_code`，`scope=agent` 例外规则整条替换同 `rule_id` 全局规则，身份字段创建后不可改（PATCH 传入 422）；`threshold` 非负有限数值（拒绝 `NaN`/`Infinity`）；规则级 `for_occurrences`/`cooldown_minutes` 等防抖/冷却字段一律 422；损坏规则不覆盖审核员自定义规则。
 - 指标字典（7 个，由 `GET /rules` 的 `available_metrics` 提供）：`concurrency_utilization`（gauge/ratio）、`concurrency_throttled`（counter/count）、`loop_utilization`（gauge/ratio）、`loop_exceeded`（counter/count）、`first_token_latency_ms`（gauge/ms）、`tool_call_failed`（counter/count）、`knowledge_search_failed`（counter/count）。内置默认 8 条规则首次启动播种，评估周期默认 30s，统计窗口默认 5 分钟。
 - 告警事件：`fingerprint = rule_id:scope`，活跃与恢复同表（`platform_alert_events`），按 `status`（`active`/`resolved`，历史兼容 `acked`/`muted`）区分；`*_at` 为 UTC 无时区 ISO，前端按 UTC 解析。webhook 只发白名单字段，事件 `alert.fired`/`alert.resolved`/`alert.evaluator_unhealthy`；`alert.fired` 按部署参数 `ADP_ALERT_NOTIFY_COOLDOWN_SECONDS`（默认 300s，0 不抑制）全局冷却，首次命中立即通知，`alert.resolved` 不去重。
-- 部署参数（`ADP_ALERT_*`）：`ENABLED=true`、`INTERVAL_SECONDS=30`、`WINDOW_MINUTES=5`、`NOTIFY_COOLDOWN_SECONDS=300`、`WEBHOOK_URL` 空（仅日志）、`WEBHOOK_TIMEOUT=5`、`HISTORY_LIMIT=500`、`CONCURRENCY_WARN_RATIO=0.8`、`LOOP_WARN_RATIO=0.8`、`FIRST_TOKEN_WARN_MS=3000`。探针件需 `app_env` 的 `MIDDLEWARE_MODULES` 含模块路径 `middlewares.alert_probe`（1.3.5 registry 协议：无 `middlewares.yml`、无 `:build`、参数内化在模块 `_DEFAULTS`）。三张平台表（`platform_alert_rules`/`platform_alert_events`/`platform_alert_settings`）由 `products/store.py` 幂等建表。
+- 部署参数（`ADP_ALERT_*`）：`ENABLED=true`、`INTERVAL_SECONDS=30`、`WINDOW_MINUTES=5`、`NOTIFY_COOLDOWN_SECONDS=300`、`WEBHOOK_URL` 空（仅日志）、`WEBHOOK_TIMEOUT=5`、`HISTORY_LIMIT=500`、`CONCURRENCY_WARN_RATIO=0.8`、`LOOP_WARN_RATIO=0.8`、`FIRST_TOKEN_WARN_MS=3000`。探针件需 `app_env` 的 `MIDDLEWARE_MODULES` 含模块路径 `middlewares.alert_probe`（1.3.5 registry 协议：无 `middlewares.yml`、无 `:build`、参数内化在模块 `_DEFAULTS`）。三张平台表（`platform_alert_rules`/`platform_alert_events`/`platform_alert_settings`）由 `deploy/oceanbase/init/03-bocomadp-platform.sql` 预建，进程只校验不建表。
 - 排障助手：内置 `_ops-assistant`，仅审核员/管理员可用，普通用户创建会话/发消息 403；6 个只读诊断工具 `platform_ops_*` 对非 operator 返回 `success=false`；工具输出必须脱敏凭证、Bearer 令牌与查询密钥，`?User=` 直连管理员入口按 `adp_direct_user` 识别操作者。
 - 前端（`agent_platform`）对应「运维管理 → 告警管理 / 告警历史」：经 `src/services/monitorManageAPI.js` 调 `/api/alerts/*`，规则列表/表单按上述字段与身份不可改约束渲染，展示 `version` 与 `source`，写操作带 `expected_version`、409 后重新拉取；历史页支持 `agent_code`/`agent_name`/`metric`/`severity`/`status`/`rule_id` 筛选与 `limit`/`offset` 分页，统计窗口可运行期调整，导出为前端本地 CSV。

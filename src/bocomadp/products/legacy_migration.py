@@ -101,7 +101,6 @@ def parse_legacy_cross_search_config(row: dict[str, Any]) -> dict[str, Any]:
     )
     return {
         "enabled": bool(space_codes),
-        "user_code": str(row.get("user_code") or "").strip(),
         "search_type": str(row.get("search_type") or "0").strip() or "0",
         "space_codes": list(dict.fromkeys(space_codes)),
         "text_top_n": int(text_top_n) if text_top_n is not None else None,

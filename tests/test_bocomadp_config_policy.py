@@ -1,4 +1,4 @@
-"""配置块边界测试：SDK 四块模型是配置结构的唯一真源。"""
+"""配置块边界测试：SDK 五块模型是配置结构的唯一真源。"""
 
 from __future__ import annotations
 
@@ -44,6 +44,32 @@ class TestConfigPolicy(unittest.TestCase):
                 {"memory": {"injection_enabled": True, "typo": 1}},
                 agent_code="agent-1",
             )
+        with self.assertRaises(ValueError):
+            get_agent_config_policy().validate(
+                {"telemetry": {"content_enabled": True, "typo": 1}},
+                agent_code="agent-1",
+            )
+
+    def test_runtime_app_env_raises_native_agent_concurrency_default(self) -> None:
+        from micro_config import APP_CONFIG
+
+        self.assertGreaterEqual(APP_CONFIG.DEFAULT_MAX_RUNNING, 1000)
+
+    def test_memory_and_telemetry_support_boolean_shorthand(self) -> None:
+        disabled = get_agent_config_policy().validate(
+            {"memory": False, "telemetry": True}, agent_code="agent-1"
+        )
+        self.assertFalse(disabled["memory"]["injection_enabled"])
+        self.assertFalse(disabled["memory"]["extraction_enabled"])
+        self.assertTrue(disabled["telemetry"]["content_enabled"])
+
+        enabled = get_agent_config_policy().validate(
+            {"memory": True, "telemetry": {"content_enabled": False}},
+            agent_code="agent-1",
+        )
+        self.assertTrue(enabled["memory"]["injection_enabled"])
+        self.assertTrue(enabled["memory"]["extraction_enabled"])
+        self.assertFalse(enabled["telemetry"]["content_enabled"])
 
 
 class TestAgentServiceBoundary(unittest.TestCase):
@@ -102,6 +128,7 @@ class TestAgentServiceBoundary(unittest.TestCase):
             calls,
             [
                 {
+                    "code1": "agent-1",
                     "config": {
                         "memory": {
                             "injection_enabled": True,

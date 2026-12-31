@@ -1,15 +1,16 @@
 """平台侧操作日志与 Workspace 文件门面。
 
-Workspace 默认代理 SDK 原生 ``/api/sessions/{id}/outputs``；切到
-``platform`` 后端时回落到本地 ``runtime/workspace`` 文件目录。
-操作日志是 SDK 缺失能力，借鉴原平台由平台侧自建存储。
+Workspace 默认代理 SDK 固定 POST ``/api/sessions/outputs`` 与
+``/api/sessions/outputs/download``；切到 ``platform`` 后端时回落到本地
+``runtime/workspace`` 文件目录。操作日志是 SDK 缺失能力，借鉴原平台由
+平台侧自建存储。
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 from fastapi import File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response
@@ -17,7 +18,11 @@ from fastapi.responses import FileResponse, Response
 from ..adapters.bocomagent import get_runtime_config, get_workspace_files
 from ..capabilities import get_backend
 from ..config import PlatformSettings, SdkAdapterSettings
-from ..sdk.manage_client import ManageClient, ManageClientError
+from ..sdk.manage_client import (
+    ManageClient,
+    ManageClientError,
+    ManageFileResponse,
+)
 from ..services.upload_service import UploadService, UploadServiceError, safe_segment
 from .identity import current_user, platform_router
 from .ownership import (
@@ -116,23 +121,92 @@ def _attachment_response(filename: str, content: bytes) -> Response:
     )
 
 
+def _manage_file_response(result: ManageFileResponse) -> Response:
+    headers = (
+        {"Content-Disposition": result.content_disposition}
+        if result.content_disposition
+        else None
+    )
+    return Response(
+        content=result.content,
+        media_type=result.media_type,
+        headers=headers,
+    )
+
+
+def _view_locator(result: Any) -> tuple[str, str, str] | None:
+    """从 SDK 文件响应/定位串解析三段式 (userId, sessionId, objectName)。"""
+    if not isinstance(result, dict):
+        return None
+    raw = str(
+        result.get("viewUrl") or result.get("viewPath") or result.get("downloadUrl") or ""
+    ).strip()
+    if not raw:
+        return None
+    if "/view/" in raw:
+        raw = raw.split("/view/", 1)[1].split("?", 1)[0]
+    parts = raw.split("/", 2)
+    if len(parts) != 3 or not all(parts):
+        return None
+    return tuple(unquote(part) for part in parts)  # type: ignore[return-value]
+
+
+async def _resolve_sdk_file_result(
+    result: Any,
+    *,
+    identity_headers: dict[str, str] | None = None,
+) -> Any:
+    """SDK 下载返回二进制时直接交付；返回 viewPath JSON 时再经 POST view 取字节。"""
+    if isinstance(result, ManageFileResponse) or not isinstance(result, dict):
+        return result
+    locator = _view_locator(result)
+    if locator is None:
+        return result
+    try:
+        return await _client().view_multimodal_scoped(
+            *locator,
+            download=True,
+            identity_headers=identity_headers,
+        )
+    except ManageClientError as exc:
+        raise HTTPException(status_code=502, detail=exc.detail) from exc
+
+
 def _sdk_outputs_supported() -> bool:
     """SDK 原生会话产物路由只支持 OpenTrek 系后端。"""
     backend = PlatformSettings.from_env().workspace_backend
     return backend in ("opentrek", "opentrek_http")
 
 
-async def _sdk_outputs(session_id: str) -> dict[str, Any] | None:
+async def _sdk_outputs(
+    session_id: str,
+    agent_code: str = "",
+    identity_headers: dict[str, str] | None = None,
+) -> dict[str, Any] | None:
     try:
-        result = await _client().list_session_outputs(session_id)
+        result = await _client().list_session_outputs(
+            session_id,
+            agent_code=agent_code,
+            identity_headers=identity_headers,
+        )
     except ManageClientError as exc:
         if exc.status_code == 400:
             return None
         raise HTTPException(status_code=502, detail=exc.detail) from exc
-    if isinstance(result, list):
-        return {"items": result, "total": len(result)}
-    items = result.get("items") or result.get("outputs") or []
-    return {"items": items, "total": result.get("total", len(items))}
+    raw_items = (
+        result
+        if isinstance(result, list)
+        else (result.get("items") or result.get("outputs") or [])
+    )
+    items = _output_items(
+        [item for item in raw_items if isinstance(item, dict)],
+        session_id=session_id,
+        agent_code=agent_code,
+    )
+    total = len(items) if isinstance(result, list) else int(
+        result.get("total", len(items))
+    )
+    return {"items": items, "total": total}
 
 
 @router.get("/workspace/files")
@@ -143,7 +217,9 @@ async def list_workspace_files(
         if not session_id:
             return {"items": [], "total": 0}
         if _sdk_outputs_supported():
-            result = await _sdk_outputs(session_id)
+            result = await _sdk_outputs(
+                session_id, agent_code, dict(request.headers)
+            )
             if result is not None:
                 return result
         files = await get_workspace_files().list_outputs(
@@ -173,11 +249,24 @@ async def download_workspace_file(
     safe = Path(path).name
     if get_backend("workspace") == "sdk":
         if _sdk_outputs_supported():
+            headers = dict(request.headers)
             try:
-                return await _client().download_session_output(session_id, path)
+                result = await _client().download_session_output(
+                    session_id,
+                    path,
+                    agent_code=agent_code,
+                    identity_headers=headers,
+                )
             except ManageClientError as exc:
                 if exc.status_code not in (400, 404):
                     raise HTTPException(status_code=502, detail=exc.detail) from exc
+            else:
+                result = await _resolve_sdk_file_result(
+                    result, identity_headers=headers
+                )
+                if isinstance(result, ManageFileResponse):
+                    return _manage_file_response(result)
+                return result
         content = await get_workspace_files().read_output(
             user_id=current_user(request),
             agent_code=agent_code,
@@ -196,7 +285,7 @@ async def download_workspace_file(
 
 async def _require_upload_file_access(
     *, session_id: str, filename: str, request: Request
-) -> None:
+) -> dict[str, Any]:
     operator = current_user(request)
     repository = get_product_repository()
     record = None
@@ -209,7 +298,7 @@ async def _require_upload_file_access(
             record = item
             break
     try:
-        await require_record_access(
+        return await require_record_access(
             record,
             operator,
             resource="上传文件",
@@ -229,15 +318,38 @@ async def download_uploaded_file(
     agent_code: str = "",
     session_id: str = "",
     filename: str = "",
-) -> FileResponse:
+) -> Any:
     from .knowledge import BLOB_ROOT
 
     if not session_id or not filename:
         raise HTTPException(status_code=400, detail="missing session_id or filename")
     name = Path(filename).name
-    await _require_upload_file_access(
+    record = await _require_upload_file_access(
         session_id=session_id, filename=name, request=request
     )
+    payload = record.get("payload") or {}
+    if payload.get("storage") == "oss":
+        headers = dict(request.headers)
+        view_path = str(payload.get("view_path") or "").strip()
+        try:
+            if view_path:
+                result = await _client().view_multimodal_scoped(
+                    *tuple(view_path.split("/", 2)),
+                    download=True,
+                    identity_headers=headers,
+                )
+            else:
+                file_id = str(payload.get("file_id") or "").strip()
+                if not file_id:
+                    raise HTTPException(status_code=404, detail="file not found")
+                result = await _client().view_multimodal_file(
+                    file_id, identity_headers=headers
+                )
+        except ManageClientError as exc:
+            if exc.status_code == 404:
+                raise HTTPException(status_code=404, detail="file not found") from exc
+            raise HTTPException(status_code=502, detail=exc.detail) from exc
+        return _manage_file_response(result)
     target = BLOB_ROOT / safe_segment(session_id) / name
     if not target.exists():
         raise HTTPException(status_code=404, detail="file not found")

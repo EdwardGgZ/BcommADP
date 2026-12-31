@@ -63,7 +63,7 @@ class LocalToolBindingTests(unittest.TestCase):
                     200,
                     json={"items": [{"toolCode": "contact_search"}]},
                 )
-            if url.endswith("/api/manage/agents/agent-1/profile"):
+            if url.endswith("/api/manage/agents/profile/get"):
                 return httpx.Response(
                     200,
                     json={
@@ -72,13 +72,11 @@ class LocalToolBindingTests(unittest.TestCase):
                         "tools": [],
                     },
                 )
-            if url.endswith("/api/manage/agents/agent-1"):
-                if request.method == "GET":
-                    return httpx.Response(
-                        200,
-                        json={"item": {"agentCode": "agent-1", "localTools": []}},
-                    )
-                return httpx.Response(200, json={"item": {"agentCode": "agent-1"}})
+            if url.endswith("/api/manage/resource/update"):
+                return httpx.Response(
+                    200,
+                    json={"resource": "agents", "item": {"agentCode": "agent-1"}},
+                )
             return httpx.Response(404, json={"detail": "not found"})
 
         async def run() -> None:
@@ -96,10 +94,12 @@ class LocalToolBindingTests(unittest.TestCase):
         asyncio.run(run())
         update = [
             call for call in calls
-            if call["method"] == "PUT"
-            and call["url"].endswith("/api/manage/agents/agent-1")
+            if call["method"] == "POST"
+            and call["url"].endswith("/api/manage/resource/update")
         ]
         self.assertEqual(len(update), 1)
+        self.assertEqual(update[0]["body"]["resource"], "agents")
+        self.assertEqual(update[0]["body"]["code1"], "agent-1")
         self.assertEqual(update[0]["body"]["local_tools"], ["contact_search"])
 
 
@@ -136,7 +136,6 @@ class LegacySettingsMigrationTests(unittest.TestCase):
             config,
             {
                 "enabled": True,
-                "user_code": "9501173",
                 "search_type": "0",
                 "space_codes": ["SP00000011"],
                 "text_top_n": 5,

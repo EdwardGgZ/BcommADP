@@ -37,6 +37,7 @@ class TestConfigMount(unittest.TestCase):
                     "config_json": {
                         "memory": {"injection_enabled": True, "extraction_enabled": False},
                         "knowledge": {"enabled": True, "space_codes": ["SP1"]},
+                        "telemetry": True,
                     },
                 }
             ],
@@ -57,6 +58,7 @@ class TestConfigMount(unittest.TestCase):
         self.assertEqual(
             agent["knowledge"], {"enabled": True, "space_codes": ["SP1"]}
         )
+        self.assertTrue(agent["telemetry"])
         self.assertNotIn("config_json", agent)
         self.assertEqual(plan.skills[0]["name"], "skill-a")
 

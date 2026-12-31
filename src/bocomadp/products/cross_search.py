@@ -37,7 +37,6 @@ class KnowledgeConfigPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool = True
-    user_code: str = ""
     search_type: str = "0"
     space_codes: list[str] = Field(default_factory=list)
     text_top_n: int | None = Field(default=None, ge=1)

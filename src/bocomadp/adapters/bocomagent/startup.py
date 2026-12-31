@@ -22,7 +22,7 @@ class DatabaseReadyStartup(StartupStep):
     critical = True
 
     def order(self) -> int:
-        # 早于 infra.boot(100) 的 init_db，避免 DB 未就绪时 critical 失败
+        # 早于 infra.boot(100) 的数据库校验，避免 DB 未就绪时 critical 失败
         return 98
 
     async def init(self, ctx: StartupContext) -> None:
@@ -52,7 +52,7 @@ class EnvMcpConfigStartup(StartupStep):
     """按部署参数渲染环境相关 MCP 配置（euvd-memory / amap）。"""
 
     name = "bocomadp.env_mcp_config"
-    description = "把 .env.sit/.env.prd 中的 MCP 地址与凭证渲染为 SDK MCP 配置"
+    description = "把 app_env/平台环境变量中的 MCP 地址与凭证渲染为 SDK MCP 配置"
 
     def order(self) -> int:
         # manage.tables=200 会按文件灌库，渲染必须早于它
@@ -172,6 +172,31 @@ class WorkspacePrewarmStartup(StartupStep):
                 await task
         await close_session_slot_workspace()
         await close_k8s_workspaces()
+
+
+class PlatformTablesStartup(StartupStep):
+    """校验平台管理端 platform_* 表已按 DDL 预建（生产不做运行时建表）。"""
+
+    name = "bocomadp.platform_tables"
+    description = "校验平台管理端表（只查不建）"
+    critical = True
+
+    def order(self) -> int:
+        # infra.boot=100 之后、bootstrap_admin(210) 之前
+        return 115
+
+    async def init(self, ctx: StartupContext) -> None:
+        from ...config import PlatformSettings
+
+        if PlatformSettings.from_env().storage_backend != "mysql":
+            return
+        from ...products.store import get_product_repository
+        from ...storage import get_repository
+
+        for repository in (get_product_repository(), get_repository()):
+            initialize = getattr(repository, "initialize", None)
+            if initialize is not None:
+                await initialize()
 
 
 class BootstrapAdminStartup(StartupStep):

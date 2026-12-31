@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "tpss-bmps": {
+      "name": "信托产品档案 MCP",
+      "description": "信托产品档案 MCP —— 按内网网关约定带 Jumpcloud-Env: BASE（原 bocomadp/mcp/custom/tpss_bmps.py）",
+      "baseUrl": "http://12.244.115.99:8096/TPSS.TPSS-BMPS.V-1.0/mcp",
+      "headers": {
+        "Jumpcloud-Env": "BASE"
+      },
+      "timeout": 30.0,
+      "type": "streamable_http"
+    }
+  }
+}

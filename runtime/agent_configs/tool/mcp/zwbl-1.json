@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "zwbl-1": {
+      "name": "zwbl-1 MCP",
+      "description": "zwbl-1 MCP —— EAGP Agent 网关，guwp-token 请求期动态注入（原 bocomadp/mcp/custom/zwbl.py）",
+      "baseUrl": "http://12.244.131.228/EAGP.EAGP-AGENT.V-1.0/mcp?packageKey=6ac33cb959714eb18e14cd095e034cbf",
+      "headers": {
+        "agent-key": "9505639f-9c9a-44d2-ba3c-b4e673a99099",
+        "guwp-token": "__GUWP_TOKEN_DYNAMIC__"
+      },
+      "timeout": 30.0,
+      "type": "streamable_http"
+    }
+  }
+}

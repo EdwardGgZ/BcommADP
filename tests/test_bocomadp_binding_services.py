@@ -26,7 +26,8 @@ from bocomadp import (
 from bocomadp.products import tool_access
 
 SETTINGS = SdkAdapterSettings(base_url="http://sdk.test")
-PROFILE_URL = "http://sdk.test/api/manage/agents/agent-1/profile"
+PROFILE_GET_URL = "http://sdk.test/api/manage/agents/profile/get"
+PROFILE_UPDATE_URL = "http://sdk.test/api/manage/agents/profile/update"
 LOCAL_TOOLS_URL = "http://sdk.test/api/manage/local-tools"
 
 Call = tuple[str, str, dict[str, Any] | None]
@@ -35,14 +36,17 @@ Call = tuple[str, str, dict[str, Any] | None]
 def _profile_handler(
     profile: dict[str, Any], calls: list[Call]
 ) -> Any:
-    """GET 返回当前 profile，PUT 覆盖并记录。"""
+    """profile/get 返回当前 profile，profile/update 覆盖并记录。"""
 
     def handler(request: httpx.Request) -> httpx.Response:
         payload = json.loads(request.content) if request.content else None
-        calls.append((request.method, str(request.url), payload))
-        if request.method == "GET":
+        url = str(request.url)
+        calls.append((request.method, url, payload))
+        if url == PROFILE_GET_URL:
             return httpx.Response(200, json=profile)
-        profile.update(payload or {})
+        body = dict(payload or {})
+        body.pop("code1", None)
+        profile.update(body)
         return httpx.Response(200, json={"ok": True})
 
     return handler
@@ -68,10 +72,18 @@ class TestBindingServices(unittest.TestCase):
         self.assertEqual(
             calls,
             [
-                ("GET", PROFILE_URL, None),
-                ("PUT", PROFILE_URL, {"skills": ["skill-a"]}),
-                ("GET", PROFILE_URL, None),
-                ("PUT", PROFILE_URL, {"skills": []}),
+                ("POST", PROFILE_GET_URL, {"code1": "agent-1"}),
+                (
+                    "POST",
+                    PROFILE_UPDATE_URL,
+                    {"code1": "agent-1", "skills": ["skill-a"]},
+                ),
+                ("POST", PROFILE_GET_URL, {"code1": "agent-1"}),
+                (
+                    "POST",
+                    PROFILE_UPDATE_URL,
+                    {"code1": "agent-1", "skills": []},
+                ),
             ],
         )
 
@@ -99,17 +111,18 @@ class TestBindingServices(unittest.TestCase):
             calls,
             [
                 ("GET", LOCAL_TOOLS_URL, None),
-                ("GET", PROFILE_URL, None),
+                ("POST", PROFILE_GET_URL, {"code1": "agent-1"}),
                 (
-                    "PUT",
-                    PROFILE_URL,
+                    "POST",
+                    PROFILE_UPDATE_URL,
                     {
+                        "code1": "agent-1",
                         "tools": [
                             {
                                 "tool_code": "mcp-a",
                                 "tool_filter": {"tools": ["search"]},
                             }
-                        ]
+                        ],
                     },
                 ),
             ],

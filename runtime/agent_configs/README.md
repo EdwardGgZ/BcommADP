@@ -36,13 +36,16 @@ agent_configs/
 
 ## tool/ 工具域
 
-- `mcp/*.json`：动态枚举加载，每个文件是一个 MCP server bundle（`mcpServers` schema）。
-  - `custom_business_mcps.json`：原平台自定义业务 HTTP MCP（`mobile-bank` / `nfds-aiscene` /
-    `nfds-aiscene-pam` / `tpss-bmps`），按 SDK `baseUrl` + `type: streamableHttp` 声明；
+- `mcp/*.json`：动态枚举加载，每个文件是一个 MCP server bundle（`mcpServers` schema），**一个 MCP 一个 JSON 文件**。
+  - 业务 MCP 7 个：`audit_report`（原 `mobile-bank`，改名并换测试环境地址）/ `nfds-aiscene` / `nfds-aiscene-pam` /
+    `tpss-bmps` / `in-line-tool-gateway` / `zwbl-1` / `MNITqueryCuslnfoOnline`，按 SDK `baseUrl` + `type: streamable_http` 声明；
+    行内网关类（后 3 个）带 `agent-key` 与 `guwp-token: __GUWP_TOKEN_DYNAMIC__` 占位符（请求期换真实令牌）。
+    原 `custom_business_mcps.json` 已删除（4 条合一文件，与单文件重复定义）；
   - `browser_use.json`：Playwright stdio MCP，需部署镜像安装 Node.js/npx 后把 `isActive` 改为 `true`；
-  - `_env_mcps.json`：启动期由 `EnvMcpConfigStartup` 按 `.env.sit`/`.env.prd` 渲染的生成文件
+  - `_env_mcps.json`：启动期由 `EnvMcpConfigStartup` 按 `app_env`/平台环境变量渲染的生成文件
     （`euvd-memory` / `amap`），不入库；`euvd-memory` 使用 SDK 原生 `__GUWP_TOKEN_DYNAMIC__`
-    占位符实现请求期 token 与上下文头注入。
+    占位符实现请求期 token 与上下文头注入。**注意：记忆功能实际走 SDK 原生 `MemoryMiddleware`
+    （见下文记忆配置节），`MEMORY_MCP_*` 仅在显式配置时才生成该 MCP 条目，默认不产出。**
 - `tool_name_mapping.json`：MCP 工具/本地工具/技能名的中文展示映射（`tool_display.py`）
 
 ## 记忆配置（`agents.yml` 的 `memory` 块）

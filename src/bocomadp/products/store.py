@@ -12,7 +12,12 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Protocol, runtime_checkable
 
-from ..storage.mysql import dsn_from_env
+from ..storage.mysql import (
+    PLATFORM_SCHEMA_SCRIPT,
+    dsn_from_env,
+    missing_tables,
+    table_validation_error,
+)
 
 
 def new_id() -> str:
@@ -55,7 +60,8 @@ TABLES: dict[str, str] = {
     "alert_settings": "platform_alert_settings",
 }
 
-# 各表实际列（由本模块 _DDL 幂等建表，历史 MySQL init 脚本已移除）。
+# 各表实际列（DDL 真源见 deploy/oceanbase/init/03-bocomadp-platform.sql，
+# 进程启动只校验表存在，不做运行时建表/改表）。
 # insert 时只写存在的列，其余字段进 payload。
 _COLUMNS: dict[str, tuple[str, ...]] = {
     "credentials": ("id", "user_id", "created_at", "updated_at", "payload"),
@@ -228,7 +234,7 @@ class InMemoryProductRepository:
 
 
 class MySqlProductRepository:
-    """基于 SQLAlchemy async 的产品仓储，启动时幂等建表。"""
+    """基于 SQLAlchemy async 的产品仓储，启动时只校验平台表是否齐备。"""
 
     def __init__(self, dsn: str | None = None) -> None:
         self._dsn = dsn or dsn_from_env()
@@ -248,16 +254,12 @@ class MySqlProductRepository:
             self._session_factory = async_sessionmaker(
                 engine, expire_on_commit=False
             )
-            from sqlalchemy import text
-
             try:
-                async with engine.begin() as conn:
-                    for statement in _DDL.split(";"):
-                        if statement.strip():
-                            await conn.execute(text(statement))
-                    from .migrations import run_migrations
-
-                    await run_migrations(conn)
+                missing = await missing_tables(engine, tuple(TABLES.values()))
+                if missing:
+                    raise table_validation_error(
+                        missing, PLATFORM_SCHEMA_SCRIPT
+                    )
             except Exception:
                 await engine.dispose()
                 self._engine = None
@@ -462,177 +464,6 @@ def _require_sqlalchemy() -> tuple[Any, Any, Any]:
     return create_async_engine, async_sessionmaker, None
 
 
-_DDL = """
-CREATE TABLE IF NOT EXISTS platform_credentials (
-    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
-    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id), KEY ix_pc_user (user_id)
-);
-CREATE TABLE IF NOT EXISTS platform_knowledge_bases (
-    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
-    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id), KEY ix_pkb_user (user_id)
-);
-CREATE TABLE IF NOT EXISTS platform_knowledge_documents (
-    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
-    knowledge_base_id VARCHAR(255) NOT NULL, status VARCHAR(16) NOT NULL DEFAULT 'pending',
-    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id), KEY ix_pkd_kb (knowledge_base_id), KEY ix_pkd_status (status)
-);
-CREATE TABLE IF NOT EXISTS platform_mcps (
-    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL, name VARCHAR(255) NOT NULL,
-    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id), UNIQUE KEY uq_pmcp_user_name (user_id, name)
-);
-CREATE TABLE IF NOT EXISTS platform_skills (
-    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL, name VARCHAR(255) NOT NULL,
-    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id), UNIQUE KEY uq_pskill_user_name (user_id, name)
-);
-CREATE TABLE IF NOT EXISTS platform_agent_skills (
-    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL, agent_code VARCHAR(255) NOT NULL,
-    skill_code VARCHAR(255) NOT NULL,
-    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id),
-    UNIQUE KEY uq_pas_agent_skill (agent_code, skill_code),
-    KEY ix_pas_user (user_id)
-);
-CREATE TABLE IF NOT EXISTS platform_orchestration_owners (
-    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
-    intent_type VARCHAR(200) NOT NULL, scene_code VARCHAR(100) NOT NULL DEFAULT 'unscoped',
-    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id),
-    UNIQUE KEY uq_poo_intent (intent_type), KEY ix_poo_user (user_id),
-    KEY ix_poo_scene (scene_code)
-);
-CREATE TABLE IF NOT EXISTS platform_schedules (
-    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL, agent_code VARCHAR(255) NOT NULL,
-    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id), KEY ix_psched_user (user_id)
-);
-CREATE TABLE IF NOT EXISTS platform_hub_cards (
-    id VARCHAR(255) NOT NULL, hub_id VARCHAR(100) NOT NULL, card_type VARCHAR(16) NOT NULL,
-    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id), KEY ix_phub_type (hub_id, card_type)
-);
-CREATE TABLE IF NOT EXISTS platform_operation_logs (
-    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL, agent_code VARCHAR(255),
-    action VARCHAR(100) NOT NULL, created_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id), KEY ix_pol_created (created_at)
-);
-CREATE TABLE IF NOT EXISTS platform_agent_credentials (
-    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
-    agent_code VARCHAR(255) NOT NULL, credential_id VARCHAR(255) NOT NULL,
-    created_at DATETIME(6) NOT NULL, payload JSON NOT NULL,
-    PRIMARY KEY (id), UNIQUE KEY uq_pac_agent_cred (agent_code, credential_id)
-);
-CREATE TABLE IF NOT EXISTS platform_users (
-    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
-    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id), UNIQUE KEY uq_pu_user (user_id)
-);
-CREATE TABLE IF NOT EXISTS platform_roles (
-    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
-    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id), UNIQUE KEY uq_prole_user (user_id)
-);
-CREATE TABLE IF NOT EXISTS platform_market_agents (
-    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
-    agent_code VARCHAR(255) NOT NULL, status VARCHAR(32) NOT NULL DEFAULT 'draft',
-    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id), UNIQUE KEY uq_pma_agent (agent_code)
-);
-CREATE TABLE IF NOT EXISTS platform_market_reviews (
-    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
-    agent_code VARCHAR(255) NOT NULL, status VARCHAR(32) NOT NULL DEFAULT 'pending',
-    review_type VARCHAR(16) NOT NULL DEFAULT 'publish',
-    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id), UNIQUE KEY uq_pmr_agent_type (agent_code, review_type)
-);
-CREATE TABLE IF NOT EXISTS platform_reviewers (
-    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
-    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id), UNIQUE KEY uq_prev_user (user_id)
-);
-CREATE TABLE IF NOT EXISTS platform_templates (
-    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
-    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id)
-);
-CREATE TABLE IF NOT EXISTS platform_template_categories (
-    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
-    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id)
-);
-CREATE TABLE IF NOT EXISTS platform_concurrency_limits (
-    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
-    target_type VARCHAR(32) NOT NULL DEFAULT 'agent',
-    target_code VARCHAR(255) NOT NULL,
-    scene_code VARCHAR(100) NOT NULL DEFAULT 'unscoped',
-    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id),
-    UNIQUE KEY uq_pcl_target (target_type, target_code),
-    KEY ix_pcl_scene (scene_code)
-);
-CREATE TABLE IF NOT EXISTS platform_concurrency_settings (
-    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
-    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id)
-);
-CREATE TABLE IF NOT EXISTS platform_session_targets (
-    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
-    session_id VARCHAR(255) NOT NULL,
-    target_type VARCHAR(32) NOT NULL DEFAULT 'agent',
-    target_code VARCHAR(255) NOT NULL,
-    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id),
-    UNIQUE KEY uq_pst_session (session_id)
-);
-CREATE TABLE IF NOT EXISTS platform_usage_records (
-    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
-    agent_code VARCHAR(255) NOT NULL,
-    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id), KEY ix_pur_agent (agent_code), KEY ix_pur_created (created_at)
-);
-CREATE TABLE IF NOT EXISTS platform_uploads (
-    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
-    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id)
-);
-CREATE TABLE IF NOT EXISTS platform_system_prompts (
-    id VARCHAR(255) NOT NULL, agent_code VARCHAR(255) NOT NULL,
-    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id), UNIQUE KEY uq_psp_agent (agent_code)
-);
-CREATE TABLE IF NOT EXISTS platform_prompt_templates (
-    id VARCHAR(64) NOT NULL, user_id VARCHAR(255) NOT NULL DEFAULT '',
-    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id)
-);
-CREATE TABLE IF NOT EXISTS platform_agent_prompt_bindings (
-    id VARCHAR(100) NOT NULL, agent_code VARCHAR(100) NOT NULL,
-    user_id VARCHAR(255) NOT NULL DEFAULT '',
-    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id),
-    UNIQUE KEY uq_papb_agent (agent_code)
-);
-CREATE TABLE IF NOT EXISTS platform_alert_rules (
-    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
-    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id)
-);
-CREATE TABLE IF NOT EXISTS platform_alert_events (
-    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
-    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id),
-    KEY ix_pae_created (created_at), KEY ix_pae_updated (updated_at)
-);
-CREATE TABLE IF NOT EXISTS platform_alert_settings (
-    id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
-    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
-    payload JSON NOT NULL, PRIMARY KEY (id)
-);
-"""
 
 
 _repository: ProductRepository | None = None

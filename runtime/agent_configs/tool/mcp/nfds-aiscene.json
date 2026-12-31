@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "nfds-aiscene": {
+      "name": "智能场景 MCP",
+      "description": "智能场景 MCP —— 无状态 HTTP 接入（原 bocomadp/mcp/custom/nfds_aiscene.py）",
+      "baseUrl": "http://12.244.108.141:4000/NFDS.NFDS-AISCENE.V-1.0/mcp",
+      "headers": {},
+      "timeout": 30.0,
+      "type": "streamable_http"
+    }
+  }
+}

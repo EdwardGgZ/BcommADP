@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "in-line-tool-gateway": {
+      "name": "行内工具网关 MCP",
+      "description": "行内工具网关 MCP —— guwp-token 请求期动态注入（原 bocomadp/mcp/custom/in_line_tool_gateway.py）",
+      "baseUrl": "http://127.0.0.1:8080/EAGP.EAGP-AGENT.V-1.0/mcp?packageKey=de3bd395546109607edf83e8366ff8a1",
+      "headers": {
+        "agent-key": "b905e9a2-848c-4143-8585-af71ac31c6ac",
+        "guwp-token": "__GUWP_TOKEN_DYNAMIC__"
+      },
+      "timeout": 30.0,
+      "type": "streamable_http"
+    }
+  }
+}

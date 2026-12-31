@@ -230,7 +230,7 @@ async def get_agent(agent_code: str, request: Request) -> dict[str, Any]:
 
 @router.get("/{agent_code}/profile")
 async def get_agent_profile(agent_code: str, request: Request) -> dict[str, Any]:
-    """读取 SDK profile：基础配置 + 四块配置 + 技能/工具绑定。"""
+    """读取 SDK profile：基础配置 + 五块配置 + 技能/工具绑定。"""
     await _require_owner(agent_code, request)
     try:
         profile = await _service().get_profile(agent_code)

@@ -11,6 +11,7 @@ from .products.knowledge import router as knowledge_router
 from .products.identity import router as identity_router
 from .products.market import router as market_router
 from .products.operations import router as operations_router
+from .products.ops_routing import router as ops_routing_router
 from .products.prompt_templates import router as prompt_templates_router
 from .products.schedules import router as schedules_router
 from .products.skillhub import router as skillhub_router
@@ -44,6 +45,7 @@ def create_platform_app() -> FastAPI:
     app.include_router(tools_router)
     app.include_router(schedules_router)
     app.include_router(operations_router)
+    app.include_router(ops_routing_router)
     app.include_router(skillhub_router)
     app.include_router(system_prompts_router)
     app.include_router(prompt_templates_router)

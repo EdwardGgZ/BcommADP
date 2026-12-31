@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 from pathlib import Path
 from unittest import TestCase
@@ -31,21 +32,19 @@ def _rows_by_code(root: Path) -> dict[str, dict]:
 
 
 class CustomMcpConfigTests(TestCase):
-    def test_static_business_mcps_match_legacy_definitions(self) -> None:
+    def test_business_mcps_one_file_per_mcp(self) -> None:
+        """7 个业务 MCP 一文件一条（原 custom_business_mcps.json 已删除）。"""
         rows = _rows_by_code(CONFIG_ROOT)
         expected = {
-            "mobile-bank": "http://53.92.28.254:8200/mcp",
+            "audit_report": "http://12.244.163.169:8089/mcp",
             "nfds-aiscene": (
-                "http://fds-chn-slb-7012.bocomm.com:4000/"
-                "NFDS.NFDS-AISCENE.V-1.0/mcp"
+                "http://12.244.108.141:4000/NFDS.NFDS-AISCENE.V-1.0/mcp"
             ),
             "nfds-aiscene-pam": (
-                "http://fds-chn-slb-7012.bocomm.com:4000/"
-                "NFDS.NFDS-AISCENE.V-1.0/pam/mcp"
+                "http://12.244.108.141:4000/NFDS.NFDS-AISCENE.V-1.0/pam/mcp"
             ),
             "tpss-bmps": (
-                "http://tpbs-chn-slb-7083.bocomm.com:8096/"
-                "TPSS.TPSS-BMPS.V-1.0/mcp"
+                "http://12.244.115.99:8096/TPSS.TPSS-BMPS.V-1.0/mcp"
             ),
         }
         for code, base_url in expected.items():
@@ -54,11 +53,17 @@ class CustomMcpConfigTests(TestCase):
             self.assertEqual(row["tool_type"], "mcp_http")
             self.assertEqual(row["status"], 1)
             self.assertEqual(row["tool_config"]["baseUrl"], base_url)
-            self.assertEqual(row["tool_config"]["type"], "streamableHttp")
+            self.assertEqual(row["tool_config"]["type"], "streamable_http")
         self.assertEqual(
             rows["tpss-bmps"]["tool_config"]["headers"],
             {"Jumpcloud-Env": "BASE"},
         )
+
+    def test_gateway_mcps_use_placeholder_token(self) -> None:
+        for code in ("in-line-tool-gateway", "zwbl-1", "MNITqueryCuslnfoOnline"):
+            headers = _rows_by_code(CONFIG_ROOT)[code]["tool_config"]["headers"]
+            self.assertIn("agent-key", headers)
+            self.assertEqual(headers["guwp-token"], "__GUWP_TOKEN_DYNAMIC__")
 
     def test_browser_use_stdio_is_declared_but_inactive(self) -> None:
         row = _rows_by_code(CONFIG_ROOT)["browser-use"]
@@ -138,6 +143,29 @@ class EnvMcpConfigTests(TestCase):
             render_env_mcps({}, root)
             self.assertFalse(target.exists())
             self.assertEqual(_rows_by_code(root), {})
+
+    def test_render_reads_app_env_with_process_env_override(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app_env = {
+                "MEMORY_MCP_URL": "http://mem.local/mcp",
+                "MEMORY_MCP_AGENT_KEY": "from-app-env",
+                "AMAP_API_KEY": "",
+            }
+            with patch(
+                "bocomagent.common.config_source.app_env_values",
+                return_value=app_env,
+            ), patch.dict(
+                os.environ,
+                {"MEMORY_MCP_AGENT_KEY": "from-process-env"},
+                clear=False,
+            ):
+                servers = render_env_mcps(root=root)
+                self.assertEqual(
+                    servers["euvd-memory"]["headers"]["agent-key"],
+                    "from-process-env",
+                )
+                self.assertNotIn("amap", servers)
 
     def test_startup_step_runs_before_manage_seed(self) -> None:
         self.assertLess(EnvMcpConfigStartup().order(), 200)

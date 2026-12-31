@@ -2,8 +2,9 @@
 
 SDK 1.3.x 运行态表的微秒时间戳列编译为 ``DATETIME(6) DEFAULT (now())``：
 MySQL 8 接受该写法，OceanBase 4.4 只接受 ``DEFAULT CURRENT_TIMESTAMP(6)``。
-本模块在 SDK ``create_all`` 前重写这类默认值子句，列类型与精度保持不变，
-仅替换语义等价的默认值表达式，不修改 SDK 代码或运行态表结构。
+运行态 DDL 由 DBA 按 ``deploy/oceanbase/init/`` 人工执行（SQL 使用
+``CURRENT_TIMESTAMP(6)``）；本模块保留为 SDK ORM 元数据在 OceanBase 上执行
+``create_all``/DDL 时的方言兼容，列类型与精度保持不变，不修改 SDK 代码或表结构。
 """
 
 from __future__ import annotations

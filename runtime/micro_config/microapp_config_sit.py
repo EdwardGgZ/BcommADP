@@ -60,7 +60,9 @@ app_env = {
     'MEMORY_SWEEP_INTERVAL_SECONDS': '5',
     # 提取 token 预算（超预算丢弃最旧）
     'MEMORY_MAX_TOKENS': '90000',
-    'LOG_LEVEL': 'INFO',
+    # SDK 1.3.5 原生智能体并发闸机默认 10 路；平台并发由容器配额/session-slot 控制，
+    # 抬高默认上限避免额外限流；需要单智能体限流时在 agent_concurrency_config 表配置
+    'DEFAULT_MAX_RUNNING': '1000',
 
     # =============================================================================
     # ② 部署参数驱动的 MCP（euvd-memory / amap）
@@ -75,7 +77,7 @@ app_env = {
     # ③ 存储（OceanBase（MySQL 模式） / Redis）
     # -----------------------------------------------------------------------------
     # --- OceanBase（MySQL 模式；运行态主库：users/sessions/messages/scene_config/webhook_config）--
-    # 测试环境：连接 compose 的 OceanBase 服务（端口 2881）；表由启动期 init_db 自动创建
+    # 测试环境：连接 compose 的 OceanBase 服务（端口 2881）；表由 deploy/oceanbase/init/ DDL 预建，进程只校验不建表
     'OB_MYSQL_HOST': 'oceanbase',
     'OB_MYSQL_PORT': '2881',
     'OB_MYSQL_DATABASE': 'bocomagent',
@@ -148,8 +150,8 @@ app_env = {
     # =============================================================================
     # ⑦ 日志
     # -----------------------------------------------------------------------------
-    # 级别：DEBUG / INFO / WARNING / ERROR / CRITICAL（默认 INFO，非法值回落 INFO）
-    # LOG_LEVEL=DEBUG
+    # 级别由 microapp_config["logger.level"] 统一控制（sit=DEBUG / uat=INFO / prd=WARNING），
+    # 不再通过 app_env 的 LOG_LEVEL 配置
     # 目录：biz-observability.json 的落盘位置（JSON 格式，100MB × 10 份滚动），
     # 默认自动选择（源码 → bocom-agentscope/logs，whl → bocom-starter/logs）：
     # LOG_DIR=D:/logs/bocom-agentscope
@@ -216,8 +218,7 @@ app_env = {
     'KNOWLEDGE_SPACE_API_URL': 'http://12.244.113.82/EUVD.EUVD-OPENAPI.V-1.0/queryPageKnSpace.do',
     'KNOWLEDGE_PERSONAL_CATEGORY_API_URL': 'http://12.244.113.82/EUVD.EUVD-OPENAPI.V-1.0/queryCategorysByPage.do',
     'CROSS_SEARCH_API_URL': 'http://12.244.113.82/EUVD.EUVD-ADAPTER.V-1.0/searchKnowledgeStandard.do',
-    'KNOWLEDGE_USER_CODE': '',
-    'KNOWLEDGE_PARAMS': '{"caller":"VD2026000","searchType":"0","textTopN":5,"vectorTopN":5,"qaType":[0,1],"attachFlag":1,"rerankFlag":1,"rerankTopN":5,"rerankRuleCode":"RR0005","vectorMinScore":0.54,"userCode":"9501173"}',
+    'KNOWLEDGE_PARAMS': '{"caller":"VD2026000","searchType":"0","textTopN":5,"vectorTopN":5,"qaType":[0,1],"attachFlag":1,"rerankFlag":1,"rerankTopN":5,"rerankRuleCode":"RR0005","vectorMinScore":0.54}',
 
     # ==================== FAQ 短路（知识服务平台） ====================
     'FAQ_ENABLED': 'true',

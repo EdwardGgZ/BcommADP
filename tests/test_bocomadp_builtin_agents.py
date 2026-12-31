@@ -85,6 +85,8 @@ class BuiltinAgentAlignmentTests(unittest.TestCase):
         self.assertEqual(ops["skills"], [])
         self.assertIsNone(ops["config"]["workspace"])
         self.assertIn("排障", ops["system_prompt"])
+        self.assertIn("所有已登录用户", ops["system_prompt"])
+        self.assertIn("普通用户", ops["system_prompt"])
         self.assertIn("审核员/管理员", ops["system_prompt"])
         self.assertIn("只读", ops["system_prompt"])
 

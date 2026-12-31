@@ -1,7 +1,7 @@
 """Agent 配置块的 SDK 模型校验。
 
 SDK 的 ``agent_config.config_json`` 只认识 memory / context / workspace /
-knowledge 四块，且各块是严格模型（``extra="forbid"``）。平台在写入前调用
+knowledge / telemetry 五块，且各块是严格模型（``extra="forbid"``）。平台在写入前调用
 框架自己的解析函数校验并归一化，保证 SDK 是配置结构与字段的唯一真源。
 
 配置数据本身仍一律经 manage API 读写；本适配器只借用框架类型，不碰框架
@@ -14,11 +14,11 @@ from typing import Any
 
 from pydantic import ValidationError
 
-_CONFIG_BLOCKS = ("memory", "context", "workspace", "knowledge")
+_CONFIG_BLOCKS = ("memory", "context", "workspace", "knowledge", "telemetry")
 
 
 class BocomAgentConfigPolicy:
-    """按 SDK 1.3.1 策略模型校验配置块。"""
+    """按 SDK 1.3.5 策略模型校验配置块。"""
 
     def validate(
         self, config: dict[str, Any], *, agent_code: str = ""
@@ -53,6 +53,7 @@ class BocomAgentConfigPolicy:
         from bocomagent.config_runtime.spec.agent_spec import (
             parse_context_policy,
             parse_memory_policy,
+            parse_telemetry_policy,
         )
 
         try:
@@ -66,6 +67,7 @@ class BocomAgentConfigPolicy:
                     "memory": parse_memory_policy,
                     "context": parse_context_policy,
                     "knowledge": parse_knowledge_policy,
+                    "telemetry": parse_telemetry_policy,
                 }
                 parsed = parsers[block](raw, agent_code)
         except (ValidationError, RuntimeError, TypeError) as exc:
