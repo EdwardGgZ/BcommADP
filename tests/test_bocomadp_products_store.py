@@ -70,7 +70,7 @@ class PlatformSchemaTests(unittest.TestCase):
             storage_mysql.EXPECTED_TABLES
         )
         self.assertIn("USE bocomadp;", text)
-        self.assertEqual(len(expected), 30)
+        self.assertEqual(len(expected), 32)
         self.assertEqual(names, expected)
 
     def test_session_targets_schema_registered(self) -> None:

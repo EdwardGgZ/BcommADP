@@ -144,6 +144,18 @@ CREATE TABLE IF NOT EXISTS platform_system_prompts (
     created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
     payload JSON NOT NULL, PRIMARY KEY (id), UNIQUE KEY uq_psp_agent (agent_code)
 );
+CREATE TABLE IF NOT EXISTS platform_prompt_templates (
+    id VARCHAR(64) NOT NULL, user_id VARCHAR(255) NOT NULL DEFAULT '',
+    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
+    payload JSON NOT NULL, PRIMARY KEY (id)
+);
+CREATE TABLE IF NOT EXISTS platform_agent_prompt_bindings (
+    id VARCHAR(100) NOT NULL, agent_code VARCHAR(100) NOT NULL,
+    user_id VARCHAR(255) NOT NULL DEFAULT '',
+    created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
+    payload JSON NOT NULL, PRIMARY KEY (id),
+    UNIQUE KEY uq_papb_agent (agent_code)
+);
 CREATE TABLE IF NOT EXISTS platform_alert_rules (
     id VARCHAR(255) NOT NULL, user_id VARCHAR(255) NOT NULL,
     created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,

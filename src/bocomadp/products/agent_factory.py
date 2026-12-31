@@ -17,6 +17,11 @@ from ..scenarios import UNSCOPED_SCENE, generated_agent_code
 from ..sdk.manage_client import ManageClient, ManageClientError
 from ..services.agent_service import AgentService, AgentServiceError
 from ..services.skill_service import SkillService, SkillServiceError
+from .prompt_templates import (
+    DEFAULT_TEMPLATE_ID,
+    default_member_prompt,
+)
+from .store import get_product_repository
 from .orchestration import (
     EXECUTABLE_PATTERNS,
     MAX_ROUNDS_PATTERNS,
@@ -71,7 +76,11 @@ CREATE_AGENT_APP_SCHEMA: dict[str, Any] = {
                     "description": {"type": "string", "description": "成员职责说明"},
                     "system_prompt": {
                         "type": "string",
-                        "description": "成员系统提示词，明确职责与输出要求",
+                        "description": (
+                            "成员系统提示词，必须按模板分块书写：必填 Markdown 二级标题"
+                            "## 角色定位、## 业务范围与边界，"
+                            "可选 ## 输出规范、## 工具与知识使用、## 示例；每个板块需填写具体内容。"
+                        ),
                     },
                     "model_name": {"type": "string", "description": "可选模型名"},
                     "skills": {
@@ -139,7 +148,10 @@ def auto_select_pattern(requirement: str, member_count: int) -> str:
 
 
 def _service() -> AgentService:
-    return AgentService(ManageClient(SdkAdapterSettings.from_env()))
+    return AgentService(
+        ManageClient(SdkAdapterSettings.from_env()),
+        get_product_repository(),
+    )
 
 
 def _orchestration_service() -> OrchestrationService:
@@ -194,11 +206,12 @@ async def _create_member(
     description = str(member.get("description") or "").strip()
     system_prompt = str(member.get("system_prompt") or "").strip()
     if not system_prompt:
-        system_prompt = f"你是{name}。{description}".strip()
+        system_prompt = default_member_prompt(name, description)
     payload: dict[str, Any] = {
         "name": name,
         "description": description,
         "system_prompt": system_prompt,
+        "prompt_template_id": DEFAULT_TEMPLATE_ID,
         "agent_type": "NORMAL",
         "status": 1,
         "scene_code": "",

@@ -62,6 +62,7 @@ from bocomadp.products.ops_routing import router as ops_routing_router  # noqa: 
 from bocomadp.products.schedules import router as schedules_router  # noqa: E402
 from bocomadp.products.skillhub import router as skillhub_router  # noqa: E402
 from bocomadp.products.system_prompts import router as system_prompts_router  # noqa: E402
+from bocomadp.products.prompt_templates import router as prompt_templates_router  # noqa: E402
 from bocomadp.products.orchestration import router as orchestration_router  # noqa: E402
 from bocomadp.products.tools import router as tools_router  # noqa: E402
 from bocomadp.products.tts import router as tts_router  # noqa: E402
@@ -106,6 +107,7 @@ app.include_router(operations_router)
 app.include_router(ops_routing_router)
 app.include_router(skillhub_router)
 app.include_router(system_prompts_router)
+app.include_router(prompt_templates_router)
 app.include_router(orchestration_router)
 app.include_router(usage_router)
 app.include_router(tts_router)

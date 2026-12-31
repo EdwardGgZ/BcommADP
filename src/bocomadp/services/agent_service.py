@@ -16,6 +16,14 @@ from ..ids import (
     normalize_agent_code,
     to_agent_code,
 )
+from ..products.prompt_templates import (
+    DEFAULT_TEMPLATE_ID,
+    bind_agent_prompt_template,
+    get_agent_prompt_template_id,
+    get_binding_map,
+    get_prompt_template,
+    validate_and_compose,
+)
 from ..sdk.manage_client import ManageClient
 
 
@@ -87,10 +95,50 @@ def _to_platform_keys(value: Any) -> Any:
 
 
 class AgentService:
-    """对外使用平台字段，内部调用 SDK manage API。"""
+    """对外使用平台字段，内部调用 SDK manage API。
 
-    def __init__(self, client: ManageClient) -> None:
+    ``repository`` 为平台产品仓储（``products.store``）；传入时用于读取
+    提示词模板和持久化「智能体 → 模板」绑定。为兼容不涉及平台存储的调用方，
+    未传入时仅使用内置默认模板做校验且不写绑定。
+    """
+
+    def __init__(self, client: ManageClient, repository: Any | None = None) -> None:
         self.client = client
+        self.repository = repository
+
+    async def _resolve_template_id(self, template_id: str) -> dict[str, Any]:
+        return await get_prompt_template(
+            template_id, repository=self.repository
+        )
+
+    async def _validate_prompt(
+        self, template_id: str, system_prompt: Any
+    ) -> tuple[str, str]:
+        tid = str(template_id or "").strip() or DEFAULT_TEMPLATE_ID
+        template = await self._resolve_template_id(tid)
+        return tid, validate_and_compose(template, system_prompt)
+
+    async def _bound_template_id(self, agent_code: str) -> str:
+        if self.repository is None:
+            return ""
+        try:
+            return await get_agent_prompt_template_id(
+                agent_code, repository=self.repository
+            )
+        except Exception:  # noqa: BLE001 - 绑定读取失败不阻断详情读取
+            return ""
+
+    async def _bind_template(
+        self, agent_code: str, template_id: str, *, operator: str = ""
+    ) -> None:
+        if self.repository is None or not template_id:
+            return
+        await bind_agent_prompt_template(
+            agent_code,
+            template_id,
+            user_id=operator,
+            repository=self.repository,
+        )
 
     @staticmethod
     def _unwrap_item(result: Any) -> dict[str, Any]:
@@ -212,12 +260,28 @@ class AgentService:
             ]
         start = max(offset, 0)
         end = start + max(limit, 0)
-        return {"total": len(visible), "items": visible[start:end]}
+        page = visible[start:end]
+        if self.repository is not None and page:
+            try:
+                binding_map = await get_binding_map(
+                    self.repository,
+                    [str(item.get("agent_code") or "") for item in page],
+                )
+            except Exception:  # noqa: BLE001 - 绑定读取失败不阻断列表
+                binding_map = {}
+            for item in page:
+                item["prompt_template_id"] = binding_map.get(
+                    str(item.get("agent_code") or ""), ""
+                )
+        return {"total": len(visible), "items": page}
 
     async def get_agent(self, agent_code: str) -> dict[str, Any]:
         normalized = normalize_agent_code(agent_code)
         result = await self.client.get_agent(normalized)
-        return self.to_platform(self._unwrap_item(result))
+        item = self.to_platform(self._unwrap_item(result))
+        if self.repository is not None:
+            item["prompt_template_id"] = await self._bound_template_id(normalized)
+        return item
 
     async def create_agent(
         self,
@@ -227,27 +291,108 @@ class AgentService:
         operator: str | None = None,
     ) -> dict[str, Any]:
         normalized = normalize_agent_code(agent_code)
+        body = dict(payload)
+        requested_template_id = str(
+            body.pop("prompt_template_id", "") or ""
+        ).strip()
+        template_id = ""
+        composed_prompt: str | None = None
+        if not is_builtin_agent(normalized):
+            template_id = requested_template_id or DEFAULT_TEMPLATE_ID
+            template_id, composed_prompt = await self._validate_prompt(
+                template_id, body.get("system_prompt")
+            )
+            body["system_prompt"] = composed_prompt
         result = await self.client.create_agent(
-            normalized, self.to_sdk(payload), operator=operator
+            normalized, self.to_sdk(body), operator=operator
         )
         await get_runtime_sync().reload_agent(normalized)
-        return self.to_platform(self._unwrap_item(result))
+        item = self.to_platform(self._unwrap_item(result))
+        if composed_prompt is not None:
+            # SDK 响应未回传提示词时补全，保证前端拿到的是实际生效的完整提示词
+            item["system_prompt"] = composed_prompt
+        if template_id:
+            await self._bind_template(
+                normalized, template_id, operator=operator or ""
+            )
+        item["prompt_template_id"] = template_id
+        return item
 
     async def update_agent(
         self, agent_code: str, payload: dict[str, Any]
     ) -> dict[str, Any]:
         normalized = normalize_agent_code(agent_code)
+        body = dict(payload)
+        requested_template_id = str(
+            body.pop("prompt_template_id", "") or ""
+        ).strip()
+        builtin = is_builtin_agent(normalized)
+        existing_template_id = (
+            "" if builtin else await self._bound_template_id(normalized)
+        )
+        template_id = existing_template_id
+        composed_prompt: str | None = None
+        if not builtin:
+            if "system_prompt" in body:
+                unchanged_legacy = False
+                if not requested_template_id and not existing_template_id:
+                    # 前端常整包提交（含原 system_prompt）。历史未绑定模板的智能体
+                    # 若提示词与当前一致，视为未修改提示词，放行且不建立绑定。
+                    current = await self.get_agent(normalized)
+                    if str(body.get("system_prompt") or "") == str(
+                        current.get("system_prompt") or ""
+                    ):
+                        unchanged_legacy = True
+                        template_id = ""
+                if not unchanged_legacy:
+                    template_id = (
+                        requested_template_id
+                        or existing_template_id
+                        or DEFAULT_TEMPLATE_ID
+                    )
+                    template_id, composed_prompt = await self._validate_prompt(
+                        template_id, body.get("system_prompt")
+                    )
+                    body["system_prompt"] = composed_prompt
+            elif requested_template_id:
+                template_id = requested_template_id
+                current = await self.get_agent(normalized)
+                template_id, composed_prompt = await self._validate_prompt(
+                    template_id, current.get("system_prompt")
+                )
+                body["system_prompt"] = composed_prompt
         result = await self.client.update_agent(
-            normalized, self.to_sdk(payload)
+            normalized, self.to_sdk(body)
         )
         await get_runtime_sync().reload_agent(normalized)
-        return self.to_platform(self._unwrap_item(result))
+        item = self.to_platform(self._unwrap_item(result))
+        if composed_prompt is not None:
+            item["system_prompt"] = composed_prompt
+        elif not item.get("system_prompt"):
+            # SDK 更新响应未回传完整字段时补读当前提示词，避免前端误清空编辑区
+            try:
+                current = await self.get_agent(normalized)
+                if current.get("system_prompt"):
+                    item["system_prompt"] = current["system_prompt"]
+            except Exception:  # noqa: BLE001 - 补全失败不阻断更新响应
+                pass
+        if template_id and not builtin:
+            if requested_template_id or not existing_template_id:
+                await self._bind_template(normalized, template_id)
+        item["prompt_template_id"] = template_id
+        return item
 
     async def get_profile(self, agent_code: str) -> dict[str, Any]:
-        result = await self.client.get_profile(normalize_agent_code(agent_code))
+        normalized = normalize_agent_code(agent_code)
+        result = await self.client.get_profile(normalized)
         if not isinstance(result, dict):
             raise AgentServiceError("unexpected manage profile response")
-        return _to_platform_keys(result)
+        profile = _to_platform_keys(result)
+        if self.repository is not None:
+            profile["prompt_template_id"] = await self._bound_template_id(
+                normalized
+            )
+        return profile
 
     async def update_profile(
         self, agent_code: str, payload: dict[str, Any]
@@ -294,8 +439,17 @@ class AgentService:
         payload = {
             key: source[key] for key in _COPYABLE_AGENT_FIELDS if key in source
         }
-        if overrides:
-            payload.update(overrides)
+        overrides_body = dict(overrides or {})
+        template_id = str(
+            overrides_body.pop("prompt_template_id", "") or ""
+        ).strip()
+        if not template_id:
+            template_id = str(
+                source.get("prompt_template_id") or ""
+            ).strip() or DEFAULT_TEMPLATE_ID
+        if overrides_body:
+            payload.update(overrides_body)
+        payload["prompt_template_id"] = template_id
         return await self.create_agent(
             to_agent_code(new_agent_code), payload, operator=operator
         )

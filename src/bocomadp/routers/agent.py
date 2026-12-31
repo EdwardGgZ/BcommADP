@@ -23,6 +23,8 @@ from ..products.identity import (
 from ..products.market import attach_publish_state, delete_agent_with_review
 from ..products.orchestration import OrchestrationError, OrchestrationService
 from ..products.ownership import OwnershipError, require_agent_owner
+from ..products.prompt_templates import PromptTemplateError
+from ..products.store import get_product_repository
 from ..scenarios import (
     NamingError,
     UNSCOPED_SCENE,
@@ -48,7 +50,10 @@ logger = logging.getLogger("bocomadp.agent_routes")
 
 
 def _service() -> AgentService:
-    return AgentService(ManageClient(SdkAdapterSettings.from_env()))
+    return AgentService(
+        ManageClient(SdkAdapterSettings.from_env()),
+        get_product_repository(),
+    )
 
 
 def _orchestration_service() -> OrchestrationService:
@@ -73,6 +78,8 @@ def _version_service() -> AgentVersionService:
 def _as_http_error(exc: Exception) -> HTTPException:
     if isinstance(exc, ManageClientError):
         return HTTPException(status_code=502, detail=exc.detail)
+    if isinstance(exc, PromptTemplateError):
+        return HTTPException(status_code=422, detail=exc.as_detail())
     if isinstance(exc, AgentServiceError):
         return HTTPException(status_code=400, detail=str(exc))
     if isinstance(exc, AgentVersionServiceError):
@@ -126,7 +133,7 @@ async def _require_owner(
         )
     except OwnershipError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
-    except (ManageClientError, AgentServiceError) as exc:
+    except (ManageClientError, AgentServiceError, PromptTemplateError) as exc:
         raise _as_http_error(exc) from exc
     return operator, agent
 
@@ -181,7 +188,7 @@ async def list_agents(
             keyword=keyword,
             owner=owner,
         )
-    except (ManageClientError, AgentServiceError) as exc:
+    except (ManageClientError, AgentServiceError, PromptTemplateError) as exc:
         raise _as_http_error(exc) from exc
     items = result.get("items", [])
     try:
@@ -209,6 +216,8 @@ async def check_agent_code(agent_code: str) -> dict[str, Any]:
         raise _as_http_error(exc) from exc
     except AgentServiceError as exc:
         raise _as_http_error(exc) from exc
+    except PromptTemplateError as exc:
+        raise _as_http_error(exc) from exc
     return {"agent_code": code, "available": False}
 
 
@@ -225,7 +234,7 @@ async def get_agent_profile(agent_code: str, request: Request) -> dict[str, Any]
     await _require_owner(agent_code, request)
     try:
         profile = await _service().get_profile(agent_code)
-    except (ManageClientError, AgentServiceError) as exc:
+    except (ManageClientError, AgentServiceError, PromptTemplateError) as exc:
         raise _as_http_error(exc) from exc
     return _with_skill_display_names(profile)
 
@@ -238,7 +247,7 @@ async def update_agent_profile(
     operator, _ = await _require_owner(agent_code, request)
     try:
         result = await _service().update_profile(agent_code, payload)
-    except (ManageClientError, AgentServiceError) as exc:
+    except (ManageClientError, AgentServiceError, PromptTemplateError) as exc:
         raise _as_http_error(exc) from exc
     return result
 
@@ -377,11 +386,9 @@ async def create_agent_with_generated_code(
         agent_code = generated_agent_code(name, scene_code)
         try:
             result = await _service().create_agent(agent_code, body, operator=operator)
-        except ManageClientError as exc:
-            if exc.status_code == 409:
+        except (ManageClientError, AgentServiceError, PromptTemplateError) as exc:
+            if isinstance(exc, ManageClientError) and exc.status_code == 409:
                 continue
-            raise _as_http_error(exc) from exc
-        except AgentServiceError as exc:
             raise _as_http_error(exc) from exc
         await _after_create(agent_code, scene_code, operator)
         return result
@@ -409,13 +416,11 @@ async def _create_agent(
     body.pop("agent_code", None)
     try:
         result = await _service().create_agent(agent_code, body, operator=operator)
-    except ManageClientError as exc:
-        if exc.status_code == 409:
+    except (ManageClientError, AgentServiceError, PromptTemplateError) as exc:
+        if isinstance(exc, ManageClientError) and exc.status_code == 409:
             raise HTTPException(
                 status_code=409, detail=f"agent_code 已存在：{agent_code}"
             ) from exc
-        raise _as_http_error(exc) from exc
-    except AgentServiceError as exc:
         raise _as_http_error(exc) from exc
     await _after_create(agent_code, scene_code, operator)
     return result
@@ -439,7 +444,12 @@ async def update_agent(
             else:
                 await bind_scene(agent_code, scene_code, user_id=operator)
         return result
-    except (ManageClientError, AgentServiceError, AgentVersionServiceError) as exc:
+    except (
+        ManageClientError,
+        AgentServiceError,
+        PromptTemplateError,
+        AgentVersionServiceError,
+    ) as exc:
         raise _as_http_error(exc) from exc
 
 
@@ -522,13 +532,11 @@ async def _copy_agent(
         result = await _service().copy_agent(
             source_agent_code, new_agent_code, overrides, operator=operator
         )
-    except ManageClientError as exc:
-        if exc.status_code == 409:
+    except (ManageClientError, AgentServiceError, PromptTemplateError) as exc:
+        if isinstance(exc, ManageClientError) and exc.status_code == 409:
             raise HTTPException(
                 status_code=409, detail=f"agent_code 已存在：{new_agent_code}"
             ) from exc
-        raise _as_http_error(exc) from exc
-    except AgentServiceError as exc:
         raise _as_http_error(exc) from exc
     await _after_create(new_agent_code, scene_code, operator)
     return result

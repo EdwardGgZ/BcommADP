@@ -179,7 +179,7 @@ cd /home/zhenggong/agent_platform/deploy/4001 && docker compose -f docker-compos
 
 ## 工作台能力配置
 
-本地联调与生产切换只改配置，不写分支代码。唯一启动文件为 `deploy/docker-compose.yml`，compose 默认读取 `deploy/.env`，本地 workspace / 本地 Docker Desktop K8s / 云端生产 K8s 的差异全部写入该 `.env`（`ENV=sit|prd` 仅控制应用逻辑，不控制文件读取；生产值参考 `deploy/.env.prd` 模板）；相关变量示例见 `deploy/.env.example`：
+本地联调与生产切换只改配置，不写分支代码。唯一启动文件为 `deploy/docker-compose.yml`，compose 默认读取 `deploy/.env`，本地 workspace / 本地 Docker Desktop K8s / 云端生产 K8s 的差异全部写入该 `.env`（`ENV` 决定应用逻辑并按同名加载 `runtime/micro_config/microapp_config_{ENV}.py`；生产值参考 `deploy/.env.prd` 模板）；相关变量示例见 `deploy/.env.example`：
 
 - **Workspace 沙箱**：`WORKSPACE_ENABLED=true`、`WORKSPACE_BASEDIR`、`WORKSPACE_BACKEND`、`WORKSPACE_ISOLATION=session`。
   - 生产默认 `WORKSPACE_BACKEND=k8s`，使用 K8s Pod 沙箱隔离（沿用原平台方案，经适配层接入 `agentscope` 的 K8sWorkspace/K8sWorkspaceManager，不改 SDK whl）；需配置 `ADP_K8S_KUBECONFIG`（可选 `ADP_K8S_NAMESPACE`、`IMAGE`、`IMAGE_PULL_POLICY`、`RESOURCES_*`、`STORAGE_CLASS`、`STORAGE_SIZE`、`DELETE_PVC_ON_CLOSE`、`TTL`、`SWEEP_INTERVAL`、`EXTRA_PIP`）。缺失 kubeconfig 时启动校验告警，`ENV=prd` 拒绝启动。

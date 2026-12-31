@@ -38,6 +38,12 @@ from .orchestration import (
     OrchestrationService,
     _manage_detail,
 )
+from .prompt_templates import (
+    PromptTemplateError,
+    get_agent_prompt_template_id,
+    get_prompt_template,
+    validate_and_compose,
+)
 from .store import get_product_repository, new_id, now_iso
 
 logger = logging.getLogger("bocomadp.products.market")
@@ -60,7 +66,10 @@ MARKET_REJECTED = "rejected"
 
 
 def _service() -> AgentService:
-    return AgentService(ManageClient(SdkAdapterSettings.from_env()))
+    return AgentService(
+        ManageClient(SdkAdapterSettings.from_env()),
+        get_product_repository(),
+    )
 
 
 def _version_service():
@@ -320,6 +329,7 @@ _AGENT_SCOPED_DOMAINS: tuple[str, ...] = (
     "agent_credentials",
     "agent_skills",
     "schedules",
+    "agent_prompt_bindings",
 )
 
 
@@ -405,6 +415,8 @@ def _orchestration_service() -> OrchestrationService:
 def _orchestration_http_error(exc: Exception) -> HTTPException:
     if isinstance(exc, OrchestrationError):
         return HTTPException(status_code=exc.status_code, detail=exc.detail)
+    if isinstance(exc, PromptTemplateError):
+        return HTTPException(status_code=422, detail=exc.as_detail())
     if isinstance(exc, ManageClientError):
         status = exc.status_code if exc.status_code in (400, 404, 409) else 502
         return HTTPException(status_code=status, detail=_manage_detail(exc.detail))
@@ -784,6 +796,25 @@ async def get_review(
     return data
 
 
+async def _validate_publish_prompt(agent_code: str, repo: Any) -> None:
+    """发布审批前复检系统提示词；未绑定模板的历史智能体放行。"""
+    template_id = await get_agent_prompt_template_id(
+        agent_code, repository=repo
+    )
+    if not template_id:
+        return
+    try:
+        agent = await _service().get_agent(agent_code)
+        template = await get_prompt_template(template_id, repository=repo)
+        validate_and_compose(template, agent.get("system_prompt"))
+    except PromptTemplateError as exc:
+        raise HTTPException(status_code=422, detail=exc.as_detail()) from exc
+    except (ManageClientError, AgentServiceError) as exc:
+        raise HTTPException(
+            status_code=502, detail=f"发布前校验系统提示词失败：{exc}"
+        ) from exc
+
+
 async def _decide(
     agent_code: str,
     review_type: str,
@@ -826,6 +857,7 @@ async def _decide(
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         if target_type == "agent":
+            await _validate_publish_prompt(agent_code, repo)
             try:
                 version = await _version_service().publish_approved(
                     agent_code,
@@ -1004,6 +1036,7 @@ _MEMBER_SNAPSHOT_FIELDS = (
     "agent_type",
     "description",
     "system_prompt",
+    "prompt_template_id",
     "model_name",
     "local_tools",
     "config_json",
@@ -1209,6 +1242,8 @@ async def _copy_template_agent(
             raise HTTPException(status_code=502, detail=exc.detail) from exc
         except AgentServiceError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except PromptTemplateError as exc:
+            raise HTTPException(status_code=422, detail=exc.as_detail()) from exc
         return candidate, result
     raise HTTPException(
         status_code=409, detail=f"agent_code 生成冲突：{initial}"
@@ -1247,6 +1282,8 @@ async def _create_agent_from_snapshot(
             raise HTTPException(status_code=502, detail=exc.detail) from exc
         except AgentServiceError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except PromptTemplateError as exc:
+            raise HTTPException(status_code=422, detail=exc.as_detail()) from exc
         return candidate, result
     raise HTTPException(
         status_code=409, detail=f"agent_code 生成冲突：{initial}"
@@ -1569,7 +1606,12 @@ async def use_template(
             service, orch_service, created_codes, created_intent
         )
         raise
-    except (OrchestrationError, ManageClientError, AgentServiceError) as exc:
+    except (
+        OrchestrationError,
+        ManageClientError,
+        AgentServiceError,
+        PromptTemplateError,
+    ) as exc:
         await _rollback_template_use(
             service, orch_service, created_codes, created_intent
         )
