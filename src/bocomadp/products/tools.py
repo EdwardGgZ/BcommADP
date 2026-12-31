@@ -62,6 +62,7 @@ def _frontend_skill_view(item: dict[str, Any]) -> dict[str, Any]:
 
     return {
         "id": code,
+        "skill_code": code,
         "name": code,
         "displayName": SKILL_DISPLAY_NAMES.get(code) or item.get("skill_name") or code,
         "description": item.get("description", ""),
@@ -71,6 +72,7 @@ def _frontend_skill_view(item: dict[str, Any]) -> dict[str, Any]:
         "version": item.get("version"),
         "skillDir": item.get("skill_dir"),
         "source": item.get("source") or "sdk",
+        "private": bool(item.get("private", False)),
     }
 
 
@@ -255,9 +257,13 @@ def _sdk_row_to_mcp_servers(code: str, item: dict[str, Any]) -> dict[str, dict[s
 async def list_skills(request: Request) -> dict[str, Any]:
     if get_backend("skill") == "sdk":
         try:
-            result = await _skill_service().list_skills()
+            result = await _skill_service().list_available_skills(
+                current_user(request)
+            )
         except ManageClientError as exc:
             raise _as_http_error(exc) from exc
+        except SkillServiceError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {
             "items": [_frontend_skill_view(i) for i in result["items"]],
             "total": result["total"],
@@ -540,7 +546,8 @@ async def install_skill_card(
             installed = await _skill_service().install_from_hub(
                 operator,
                 card_id,
-                name=str(body.get("name") or ""),
+                skill_code=str(body.get("skill_code") or card_id),
+                name=str(body.get("skill_name") or card_id),
                 description=str(body.get("description") or ""),
                 login_name=await current_login_name(request),
             )

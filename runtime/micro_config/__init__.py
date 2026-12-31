@@ -1,7 +1,7 @@
 """bocom-starter 环境配置装配（对齐 SDK 1.3.5 的 app_env 配置源）。
 
-配置文件 ``micro_config/microapp_config_{sit,uat,prd}.py`` 各导出两个
-**互不混用**的 dict：
+配置文件 ``micro_config/microapp_config_{ENV}.py``（当前有 sit / uat / local / prd）
+各导出两个 **互不混用** 的 dict：
 
 - ``microapp_config``：微应用注册 / 续约参数（dotted key），供宿主按需使用；
 - ``app_env``：业务 / SDK 配置（扁平 key，即原 ``.env.*`` 的内容）。Stage 1 由
@@ -13,8 +13,8 @@
 SDK 在 ``common.config`` 模块级就构造 ``settings`` 单例，晚注册读不到。
 1.3.1 的 ``bocomagent.app.config`` 兼容垫片与 ``BAGENT_ENV_FILE`` 依赖已移除。
 
-环境按 ``ENV`` 选择：sit / uat / prd（uat 与 sit 逻辑一致）；不设 = sit。
-不再提供 local 配置；环境差异由 ``ENV`` 与部署参数注入。
+环境按 ``ENV`` 直接匹配 ``microapp_config_{ENV}.py``（如 ``ENV=prd`` →
+``microapp_config_prd.py``）；不设 = sit；不再提供 ``.env.*`` 文件。
 
 对外出口（PEP 562 惰性，导入模块本身不触发配置加载）：
 
@@ -23,9 +23,11 @@ SDK 在 ``common.config`` 模块级就构造 ``settings`` 单例，晚注册读�
 """
 import importlib
 import os
+import re
 from pathlib import Path
 
 _DEFAULT_ENV = "sit"
+_ENV_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 
 
 def _resolve_here() -> Path:
@@ -39,25 +41,22 @@ def _resolve_here() -> Path:
 
 _HERE = _resolve_here()
 
-_MICROAPP_MODULES = {
-    "sit": ".microapp_config_sit",
-    "uat": ".microapp_config_uat",
-    "prd": ".microapp_config_prd",
-}
-
 
 def _resolve_env_name(env: str | None = None) -> tuple[str, str]:
-    """返回 ``(raw, env_name)``：raw 为空 = 本地开发，env_name 用于选配置模块。"""
+    """返回 ``(raw, env_name)``：raw 为空 = 本地开发，env_name 用于匹配配置模块。"""
     raw = (env if env is not None else os.getenv("ENV", "")).strip().lower()
     env_name = raw or _DEFAULT_ENV
-    if env_name not in _MICROAPP_MODULES:
-        raise ValueError(f"Unknown environment: {env_name}（仅支持 sit/uat/prd）")
+    if not _ENV_NAME_RE.match(env_name):
+        raise ValueError(
+            f"Invalid environment: {env_name!r}"
+            "（ENV 需匹配 [a-z][a-z0-9_]*，对应 microapp_config_<env>.py）"
+        )
     return raw, env_name
 
 
 def _load_config_module(env_name: str):
     """加载对应环境配置模块；缺文件 fail-fast，不静默连到别的环境的库。"""
-    module_name = _MICROAPP_MODULES[env_name]
+    module_name = f".microapp_config_{env_name}"
     try:
         return importlib.import_module(module_name, __package__)
     except ModuleNotFoundError as exc:

@@ -106,33 +106,33 @@ services:
       TZ: Asia/Shanghai
       BAGENT_CONFIG_DIR: /app/runtime/agent_configs
       # OceanBase（MySQL 模式）：SDK 运行态与平台管理端共用实例，库各自维护
-      OB_MYSQL_HOST: ${OB_MYSQL_HOST:-oceanbase}
-      OB_MYSQL_PORT: ${OB_MYSQL_PORT:-2881}
-      OB_MYSQL_DATABASE: ${OB_MYSQL_DATABASE:-bocomagent}
-      OB_MYSQL_USER: ${OB_MYSQL_USER:-root@test}
-      OB_MYSQL_PASSWORD: ${OB_MYSQL_PASSWORD:-bocomadp}
+      OB_MYSQL_HOST:
+      OB_MYSQL_PORT:
+      OB_MYSQL_DATABASE:
+      OB_MYSQL_USER:
+      OB_MYSQL_PASSWORD:
       # 平台管理端存储（platform_* 表），平台自有变量与数据库
-      BOCOMADP_DB_HOST: ${BOCOMADP_DB_HOST:-oceanbase}
-      BOCOMADP_DB_PORT: ${BOCOMADP_DB_PORT:-2881}
-      BOCOMADP_DB_DATABASE: ${BOCOMADP_DB_DATABASE:-bocomadp}
-      BOCOMADP_DB_USER: ${BOCOMADP_DB_USER:-root@test}
-      BOCOMADP_DB_PASSWORD: ${BOCOMADP_DB_PASSWORD:-bocomadp}
-      REDIS_HOST: redis
-      REDIS_PORT: 6379
+      BOCOMADP_DB_HOST:
+      BOCOMADP_DB_PORT:
+      BOCOMADP_DB_DATABASE:
+      BOCOMADP_DB_USER:
+      BOCOMADP_DB_PASSWORD:
+      REDIS_HOST:
+      REDIS_PORT:
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
-      CONFIG_SOURCE: database
-      CONFIG_SEED_FROM_FILES: "true"
+      CONFIG_SOURCE:
+      CONFIG_SEED_FROM_FILES:
       # 微应用注册中心（内网 jumpcloud）续约开关；无内网环境设为 false 关闭后台续约
       MICROAPP_REGISTRATION_ENABLED: ${MICROAPP_REGISTRATION_ENABLED:-true}
       BOCOMADP_STORAGE_BACKEND: mysql
       BOCOMADP_BOOTSTRAP_ADMIN: ${BOCOMADP_BOOTSTRAP_ADMIN:-zhenggong}
       BOCOMADP_SDK_BASE_URL: http://127.0.0.1:8012
       BOCOMADP_ADMIN_TOKEN: ${BOCOMADP_ADMIN_TOKEN:-}
-      WORKSPACE_ENABLED: ${WORKSPACE_ENABLED:-true}
-      WORKSPACE_BASEDIR: ${WORKSPACE_BASEDIR:-/tmp/finx-workspaces}
+      WORKSPACE_ENABLED:
+      WORKSPACE_BASEDIR:
       # 沙箱后端二选一：本地 Docker 池 local_docker，远程沙箱服务 k8s/opentrek_http。
-      WORKSPACE_BACKEND: ${WORKSPACE_BACKEND:-k8s}
-      WORKSPACE_ISOLATION: ${WORKSPACE_ISOLATION:-session}
+      WORKSPACE_BACKEND:
+      WORKSPACE_ISOLATION:
       # 统一容器配额：并发上限 = 容器数，启动全预热；默认 sit=10 / prd=80。
       # 调试池默认 sit=8 / prd=2；单用户单容器会话上限默认 3（0=不限）。
       ADP_MAX_CONTAINERS: ${ADP_MAX_CONTAINERS:-10}
@@ -179,29 +179,15 @@ services:
       ADP_SESSION_SLOT_S3_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
       ADP_SESSION_SLOT_S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
       ADP_SESSION_SLOT_S3_REGION: ${ADP_SESSION_SLOT_S3_REGION:-us-east-1}
-      ONLINE_SEARCH_API_BASE_URL: ${ONLINE_SEARCH_API_BASE_URL:-}
-      ONLINE_SEARCH_API_TIMEOUT: ${ONLINE_SEARCH_API_TIMEOUT:-15}
-      FAQ_ENABLED: ${FAQ_ENABLED:-true}
-      FAQ_API_BASE_URL: ${FAQ_API_BASE_URL:-http://12.244.113.82/EUVD.EUVD-ADAPTER.V-1.0/searchKnowledgeStandard.do}
-      FAQ_PARAMS: '${FAQ_PARAMS:-{"spaceCodeList": ["SP00000011"], "teamSpaceCodeList": [], "psnlSpaceCodeId": "", "caller": "VD2026000", "textTopN": 5, "vectorTopN": 5, "vectorMinScore": 0.54}}'
-      KNOWLEDGE_ENABLED: ${KNOWLEDGE_ENABLED:-true}
-      KNOWLEDGE_API_BASE_URL: ${KNOWLEDGE_API_BASE_URL:-http://12.244.113.82/EUVD.EUVD-ADAPTER.V-1.0/searchKnowledgeStandard.do}
-      KNOWLEDGE_PARAMS: '${KNOWLEDGE_PARAMS:-{"caller":"VD2026000","searchType":"0","textTopN":5,"vectorTopN":5,"qaType":[0,1],"attachFlag":1,"rerankFlag":1,"rerankTopN":5,"rerankRuleCode":"RR0005","vectorMinScore":0.54}}'
-      KNOWLEDGE_SPACE_API_URL: ${KNOWLEDGE_SPACE_API_URL:-http://12.244.113.82/EUVD.EUVD-OPENAPI.V-1.0/queryPageKnSpace.do}
-      KNOWLEDGE_PERSONAL_CATEGORY_API_URL: ${KNOWLEDGE_PERSONAL_CATEGORY_API_URL:-http://12.244.113.82/EUVD.EUVD-OPENAPI.V-1.0/queryCategorysByPage.do}
-      CROSS_SEARCH_API_URL: ${CROSS_SEARCH_API_URL:-http://12.244.113.82/EUVD.EUVD-ADAPTER.V-1.0/searchKnowledgeStandard.do}
+      # 模型接入：平台侧模型选择与凭证配置；其余 SDK 内部服务配置统一在
+      # runtime/micro_config/microapp_config_{env}.py 的 app_env 中维护。
       # 用 `-` 而非 `:-`：本地 .env 显式留空可关闭内网动态换证，回退静态 key
-      ELLM_SCENE_CODE: ${ELLM_SCENE_CODE-P2024146}
-      ELLM_MICRO_APP_ENABLE: ${ELLM_MICRO_APP_ENABLE:-false}
-      ELLM_BASE_URL: ${ELLM_BASE_URL-http://eaip-ellm-1.bocomm.com/ELLM.ELLM-ADAPTER.V-1.0/v1}
-      ELLM_API_KEY_URL: ${ELLM_API_KEY_URL-http://eaip-ellm-1.bocomm.com/ELLM.ELLM-OMSERVICE.V-1.0/createSceneApiKey.do}
+      ELLM_SCENE_CODE:
+      ELLM_MICRO_APP_ENABLE:
+      ELLM_BASE_URL:
+      ELLM_API_KEY_URL:
       ELLM_API_KEY: ${ELLM_API_KEY:-}
-      ELLM_MODEL: ${ELLM_MODEL:-DeepSeek-V4-Flash}
-      GUWP_BASE_URL: ${GUWP_BASE_URL:-}
-      GUWP_MICRO_APP_ENABLE: ${GUWP_MICRO_APP_ENABLE:-true}
-      JIAOXIN_SKILLHUB_BASE_URL: ${JIAOXIN_SKILLHUB_BASE_URL:-http://eaip-2.bocomm.com/EAGP.EAGP-BOCOMSKILL.V-1.0}
-      SKILLHUB_LOGIN_NAME: ${SKILLHUB_LOGIN_NAME:-}
-      SKILLHUB_CHANNEL: ${SKILLHUB_CHANNEL:-aioffice}
+      ELLM_MODEL:
     ports:
       - "8012:8012"
     # OceanBase 与 platform 随 compose 一起部署：等 OceanBase healthcheck 通过
